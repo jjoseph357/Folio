@@ -526,10 +526,19 @@ export async function handleDropUpload(key: string, req: Request, db: D1Database
             if (fetchedKind) {
               bytes = fetchedBuf;
               detected = fetchedKind;
-              if (!name) {
-                const urlPath = new URL(fetched.url || sharedUrl).pathname;
-                const seg = decodeURIComponent(urlPath.split('/').pop() ?? '');
-                if (seg) name = seg;
+              const disp = fetched.headers.get('content-disposition') ?? '';
+              const dispMatch =
+                disp.match(/filename\*=UTF-8''([^;\r\n]+)/i) ??
+                disp.match(/filename="?([^";\r\n]+)"?/i);
+              const urlPath = new URL(fetched.url || sharedUrl).pathname;
+              const urlSeg = decodeURIComponent(urlPath.split('/').pop() ?? '');
+              const fetchedName = dispMatch
+                ? decodeURIComponent(dispMatch[1].trim())
+                : urlSeg;
+              const genericName =
+                !name || /^(html\s*text|text|url|file|document|untitled)(\.[^.]+)?$/i.test(name.trim());
+              if (fetchedName && (genericName || /\.html?$/i.test(name.trim()))) {
+                name = fetchedName;
               }
             }
           }
