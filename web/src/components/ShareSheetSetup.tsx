@@ -13,29 +13,34 @@ import { dropUrl, fetchDrops, getDropKey, resetDropKey } from '../services/dropB
 
 /**
  * Apple-signed "Send to Folio" iCloud Shortcut (zero private keys, zero Import Questions).
- * Users install it in 1 tap, then tap "Connect to My Folio" to automatically save their
- * device's private drop link via the shortcuts://run-shortcut URL scheme.
+ * Uses "If there's no input: Get Clipboard", so tapping the single button below copies the
+ * device's private link and opens the Shortcut—users just tap "Add Shortcut" and tap the
+ * "Send to Folio" tile once to connect automatically without switching back to Folio.
  */
-const ICLOUD_SHORTCUT_URL = 'https://www.icloud.com/shortcuts/e11e2b352b8b455d81e6a947e354433c';
+const ICLOUD_SHORTCUT_URL = 'https://www.icloud.com/shortcuts/fb39da6fc316478e8591d860fffa0adc';
 
 export const ShareSheetSetup: React.FC<{ serverOnline: boolean }> = ({ serverOnline }) => {
   const [key, setKey] = useState(() => getDropKey());
   const [copied, setCopied] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [needsReconnect, setNeedsReconnect] = useState(false);
   const [testState, setTestState] = useState<'idle' | 'testing' | 'ok' | 'error'>('idle');
 
   const link = dropUrl(key);
-  const connectShortcutHref = `shortcuts://run-shortcut?name=${encodeURIComponent('Send to Folio')}&input=text&text=${encodeURIComponent(link)}`;
+  const reconnectHref = `shortcuts://run-shortcut?name=${encodeURIComponent('Send to Folio')}&input=text&text=${encodeURIComponent(link)}`;
 
-  const copyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(link);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2200);
-    } catch {
+  const copyLinkSyncSafe = () => {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(link).catch(() => undefined);
+    } else {
       const field = document.getElementById('folio-drop-link') as HTMLInputElement | null;
-      field?.select();
+      if (field) {
+        field.select();
+        document.execCommand('copy');
+      }
     }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2200);
   };
 
   const handleTestConnection = async () => {
@@ -63,7 +68,7 @@ export const ShareSheetSetup: React.FC<{ serverOnline: boolean }> = ({ serverOnl
       <div className="flex flex-col gap-3 px-4 pb-4 text-xs leading-relaxed">
         <p className="text-[var(--text-muted)]">
           Add <strong className="text-[var(--text-primary)]">Send to Folio</strong> to your iPad
-          Share Sheet in 2 taps—no editing or copy-pasting needed. After that, tap{' '}
+          Share Sheet once—then tap{' '}
           <strong className="text-[var(--text-primary)]">Share → Send to Folio</strong> in any PDF
           reader, Files, or Safari.
         </p>
@@ -75,42 +80,44 @@ export const ShareSheetSetup: React.FC<{ serverOnline: boolean }> = ({ serverOnl
           </p>
         )}
 
-        {/* 2-tap zero-paste setup */}
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <a
-            href={ICLOUD_SHORTCUT_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs font-semibold text-[var(--text-primary)] shadow-xs transition-colors hover:bg-[var(--bg-elevated)] active:scale-[0.99]"
-          >
-            <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-            <span>1. Install Shortcut</span>
-          </a>
-
-          <a
-            href={connectShortcutHref}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-2.5 text-xs font-semibold text-[var(--accent-fg)] shadow-xs transition-opacity hover:opacity-90 active:scale-[0.99]"
-          >
-            <Link2 className="h-3.5 w-3.5 shrink-0" />
-            <span>2. Connect to My Folio</span>
-          </a>
-        </div>
+        {/* Single-button install: copies link synchronously & launches the signed iCloud Shortcut */}
+        <a
+          href={ICLOUD_SHORTCUT_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={copyLinkSyncSafe}
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-xs font-semibold text-[var(--accent-fg)] shadow-xs transition-opacity hover:opacity-90 active:scale-[0.99]"
+        >
+          <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+          <span>Install &ldquo;Send to Folio&rdquo; Shortcut</span>
+        </a>
 
         <ol className="list-decimal space-y-1 pl-4 text-[11px] text-[var(--text-muted)]">
           <li>
-            Tap <strong className="text-[var(--text-primary)]">1. Install Shortcut</strong> → tap{' '}
+            Tap the button above, then tap{' '}
             <strong className="text-[var(--text-primary)]">Add Shortcut</strong>.
           </li>
           <li>
-            Return to Folio and tap{' '}
-            <strong className="text-[var(--text-primary)]">2. Connect to My Folio</strong> (saves
-            this device&apos;s private link automatically).
+            Right inside Shortcuts, tap the new{' '}
+            <strong className="text-[var(--text-primary)]">Send to Folio</strong> tile once to run
+            it (connects automatically from your clipboard—no pasting needed).
           </li>
           <li>
             Done! Tap <strong className="text-[var(--text-primary)]">Share → Send to Folio</strong>{' '}
-            on any PDF or sheet music image.
+            on any PDF or image.
           </li>
         </ol>
+
+        {needsReconnect && (
+          <a
+            href={reconnectHref}
+            onClick={() => setNeedsReconnect(false)}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--accent)]/50 bg-[var(--accent)]/12 px-3 py-2 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/20"
+          >
+            <Link2 className="h-3.5 w-3.5 shrink-0" />
+            <span>Update Shortcut with New Link</span>
+          </a>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5">
           <div className="flex items-center gap-1.5">
@@ -136,7 +143,7 @@ export const ShareSheetSetup: React.FC<{ serverOnline: boolean }> = ({ serverOnl
 
             <button
               type="button"
-              onClick={copyLink}
+              onClick={copyLinkSyncSafe}
               title="Copy your private drop link"
               className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-medium hover:bg-[var(--bg-elevated)]"
             >
@@ -147,6 +154,15 @@ export const ShareSheetSetup: React.FC<{ serverOnline: boolean }> = ({ serverOnl
               )}
               <span>{copied ? 'Copied' : 'Copy Link'}</span>
             </button>
+
+            <a
+              href={reconnectHref}
+              title="Re-link an already-installed Send to Folio shortcut"
+              className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-medium hover:bg-[var(--bg-elevated)]"
+            >
+              <Link2 className="h-3 w-3 text-[var(--text-muted)]" />
+              <span>Reconnect</span>
+            </a>
           </div>
 
           {confirmReset ? (
@@ -163,6 +179,7 @@ export const ShareSheetSetup: React.FC<{ serverOnline: boolean }> = ({ serverOnl
                 onClick={() => {
                   setKey(resetDropKey());
                   setConfirmReset(false);
+                  setNeedsReconnect(true);
                   setTestState('idle');
                 }}
                 className="rounded-xl bg-red-500/10 px-2.5 py-1 text-[11px] font-semibold text-red-500 hover:bg-red-500/15"
