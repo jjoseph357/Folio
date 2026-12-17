@@ -1,0 +1,1006 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  deletePlaylist,
+  deleteScore,
+  getScorePdf,
+  listPlaylists,
+  listScores,
+  loadSettings,
+  savePlaylist,
+  saveScoreWithPdf,
+  saveSettings,
+  updateScoreMeta,
+} from './storage/db';
+import { getUserTagLibrary, rememberUserTags } from './storage/tagLibrary';
+import {
+  ensureFolioEngine,
+  generateDemoScorePdf,
+  imagesToPdf,
+} from './wasm/engine';
+import { inspectAndThumbnailPdf } from './engine/pdfRenderer';
+import { evictScoreEngine, warmScore } from './engine/enginePool';
+import {
+  consumePendingReopenProvider,
+  handleOAuthCallbackIfPresent,
+  type CloudProvider,
+} from './services/cloudStorage';
+import {
+  checkServerHealth,
+  decodeFolioBundle,
+  dismissSharedScore,
+  encodeFolioBundle,
+  fetchFriendsAndInbox,
+  fetchSharedScore,
+  getLocalIdentity,
+  loadFriendNotes,
+  openSocialWebSocket,
+  syncProfile,
+  updateLivePresence,
+  type FriendView,
+  type LocalIdentity,
+  type SharedScoreMeta,
+} from './services/socialClient';
+import type {
+  AppSettings,
+  PlaylistRecord,
+  ScoreRecord,
+} from './types/score';
+import { LibraryView } from './components/LibraryView';
+import { ReaderView } from './components/ReaderView';
+import { ImportDialog, type BatchImportResult } from './components/ImportDialog';
+import { ExportDialog } from './components/ExportDialog';
+import { ScoreInfoModal } from './components/ScoreInfoModal';
+import { ImslpModal } from './components/ImslpModal';
+import { CloudModal } from './components/CloudModal';
+import { SocialModal } from './components/SocialModal';
+import { ShareModal } from './components/ShareModal';
+import { ConfirmDeleteDialog } from './components/ConfirmDeleteDialog';
+import { ThemePickerModal } from './components/ThemePickerModal';
+import {
+  applyThemeToDocument,
+  isValidThemeId,
+  type ThemeId,
+} from './themes/themes';
+import { safeUuid } from './utils/uuid';
+
+export const App: React.FC = () => {
+  const [ready, setReady] = useState(false);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [scores, setScores] = useState<ScoreRecord[]>([]);
+  const [playlists, setPlaylists] = useState<PlaylistRecord[]>([]);
+  const [tagVersion, setTagVersion] = useState(0);
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+
+  const availableTags = useMemo(
+    () => getUserTagLibrary(scores),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [scores, tagVersion],
+  );
+  const bumpTags = useCallback(() => setTagVersion((v) => v + 1), []);
+  const [activeScoreId, setActiveScoreId] = useState<string | null>(null);
+
+  // Modals
+  const [importOpen, setImportOpen] = useState(false);
+  const [imslpOpen, setImslpOpen] = useState(false);
+  const [cloudOpen, setCloudOpen] = useState(false);
+  const [cloudInitialProvider, setCloudInitialProvider] = useState<CloudProvider>('google-drive');
+  const [socialOpen, setSocialOpen] = useState(false);
+  const [themePickerOpen, setThemePickerOpen] = useState(false);
+  const [editingInfoScore, setEditingInfoScore] = useState<ScoreRecord | null>(null);
+  const [libraryExport, setLibraryExport] = useState<{
+    score: ScoreRecord;
+    bytes: Uint8Array;
+  } | null>(null);
+  const [sharingTarget, setSharingTarget] = useState<{
+    score: ScoreRecord;
+    bytes: Uint8Array;
+  } | null>(null);
+  const [pendingDeleteScores, setPendingDeleteScores] = useState<ScoreRecord[]>([]);
+
+  // Social / Live Presence
+  const [serverOnline, setServerOnline] = useState(false);
+  const [identity, setIdentity] = useState<LocalIdentity>(() => getLocalIdentity());
+  const [friends, setFriends] = useState<FriendView[]>([]);
+  const [inbox, setInbox] = useState<SharedScoreMeta[]>([]);
+  const [incomingBanners, setIncomingBanners] = useState<SharedScoreMeta[]>([]);
+  const [addingBannerId, setAddingBannerId] = useState<string | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const [theme, setTheme] = useState<ThemeId>(() => {
+    try {
+      const saved = localStorage.getItem('folio-theme');
+      return isValidThemeId(saved) ? saved : 'oled';
+    } catch {
+      return 'oled';
+    }
+  });
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    window.setTimeout(() => {
+      setToastMessage((cur) => (cur === msg ? null : cur));
+    }, 3600);
+  }, []);
+
+  useEffect(() => {
+    applyThemeToDocument(theme);
+    try {
+      localStorage.setItem('folio-theme', theme);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [theme]);
+
+  const handleUpdateSettings = useCallback((next: AppSettings) => {
+    setSettings(next);
+    saveSettings(next);
+  }, []);
+
+  const refreshSocial = useCallback(async (uid?: string) => {
+    const targetId = uid ?? identity.userId;
+    try {
+      const data = await fetchFriendsAndInbox(targetId);
+      setFriends(data.friends);
+      setInbox(data.inbox);
+    } catch {
+      // Ignore if server offline
+    }
+  }, [identity.userId]);
+
+  // Boot Rust WASM engine + IndexedDB library + OAuth callback check
+  useEffect(() => {
+    const oauthReturned = handleOAuthCallbackIfPresent();
+    const pendingCloud = oauthReturned ?? consumePendingReopenProvider();
+    if (pendingCloud) {
+      setCloudInitialProvider(pendingCloud);
+      setCloudOpen(true);
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        await ensureFolioEngine();
+        const [existingScores, existingPlaylists] = await Promise.all([
+          listScores(),
+          listPlaylists(),
+        ]);
+
+        let loadedScores = existingScores;
+        if (loadedScores.length === 0 && !localStorage.getItem('folio-seeded-v1')) {
+          const demoPdf = generateDemoScorePdf();
+          const demoId = safeUuid();
+          const { pageCount, thumbnailDataUrl } = await inspectAndThumbnailPdf(
+            demoPdf,
+            440,
+            demoId,
+          );
+          const now = Date.now();
+          const demoScore: ScoreRecord = {
+            id: demoId,
+            title: 'Nocturne in E Minor, Op. 12',
+            composer: 'Folio Engraved Demo',
+            arranger: '',
+            artist: '',
+            instrumentation: 'Solo Piano',
+            tags: [],
+            favorite: true,
+            playlistIds: [],
+            pageCount,
+            addedAt: now,
+            lastOpenedAt: now,
+            lastCursor: 0,
+            thumbnailDataUrl,
+            layout: {
+              pagesPerView: window.innerWidth >= 900 ? 2 : 1,
+              flipStep: 1,
+              orientation: 'horizontal',
+              flipOrder: null,
+            },
+            annotations: { strokes: [], stickers: [] },
+            jumpMarkers: [
+              {
+                id: 'demo-ds',
+                sourcePage: 4,
+                x: 0.78,
+                y: 0.945,
+                label: 'D.S. al Coda',
+                targetPage: 2,
+                targetSequenceIndex: null,
+                color: '#d97706',
+              },
+              {
+                id: 'demo-coda',
+                sourcePage: 3,
+                x: 0.78,
+                y: 0.915,
+                label: 'To Coda ⌖',
+                targetPage: 5,
+                targetSequenceIndex: null,
+                color: '#2563eb',
+              },
+            ],
+            annotationsVisible: true,
+            practiceLog: [],
+            sourceKind: 'demo',
+          };
+          await saveScoreWithPdf(demoScore, demoPdf);
+          localStorage.setItem('folio-seeded-v1', '1');
+          loadedScores = [demoScore];
+        }
+
+        if (!cancelled) {
+          setScores(loadedScores);
+          setPlaylists(existingPlaylists);
+          setReady(true);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setBootError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Connect to Folio backend (local Rust server WebSocket OR Cloudflare Worker edge polling)
+  useEffect(() => {
+    let ws: WebSocket | null = null;
+    let pollTimer: number | null = null;
+    let cancelled = false;
+    const seenShareIds = new Set<string>();
+    let initializedInbox = false;
+
+    const pollSocial = async (uid: string) => {
+      try {
+        const res = await fetchFriendsAndInbox(uid);
+        if (cancelled) return;
+        setFriends(res.friends);
+        setInbox(res.inbox);
+        if (!initializedInbox) {
+          for (const item of res.inbox) seenShareIds.add(item.id);
+          initializedInbox = true;
+        } else {
+          for (const item of res.inbox) {
+            if (!seenShareIds.has(item.id)) {
+              seenShareIds.add(item.id);
+              if (item.fromUserId !== uid) {
+                setIncomingBanners((prev) =>
+                  prev.some((b) => b.id === item.id) ? prev : [...prev, item],
+                );
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore transient network hiccups
+      }
+    };
+
+    (async () => {
+      const ok = await checkServerHealth();
+      if (cancelled || !ok) return;
+      setServerOnline(true);
+      try {
+        const synced = await syncProfile(identity);
+        if (!cancelled) {
+          setIdentity(synced);
+          await pollSocial(synced.userId);
+          ws = openSocialWebSocket(synced.userId, (event) => {
+            refreshSocial(synced.userId).catch(() => undefined);
+            if (event.type === 'shareReceived' && event.share && typeof event.share === 'object') {
+              const targetId = (event.toUserId ?? event.to_user_id) as string | null | undefined;
+              const incoming = event.share as SharedScoreMeta;
+              seenShareIds.add(incoming.id);
+              if (targetId === synced.userId && incoming.fromUserId !== synced.userId) {
+                setIncomingBanners((prev) =>
+                  prev.some((b) => b.id === incoming.id) ? prev : [...prev, incoming],
+                );
+              }
+            }
+          });
+          // When connected to Cloudflare Worker edge API (no WebSocket), poll every 12s while visible
+          if (!ws) {
+            pollTimer = window.setInterval(() => {
+              if (!document.hidden) {
+                pollSocial(synced.userId).catch(() => undefined);
+              }
+            }, 12000);
+          }
+        }
+      } catch {
+        // Ignore if server restarts
+      }
+    })();
+    return () => {
+      cancelled = true;
+      ws?.close();
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const refreshLibrary = useCallback(async () => {
+    const [updatedScores, updatedPlaylists] = await Promise.all([
+      listScores(),
+      listPlaylists(),
+    ]);
+    setScores(updatedScores);
+    setPlaylists(updatedPlaylists);
+  }, []);
+
+  // Background idle pre-warming of the top 2 most-recent scores' EXACT last-viewed pages
+  useEffect(() => {
+    if (!ready || activeScoreId !== null || scores.length === 0) return;
+    const topRecent = [...scores]
+      .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)
+      .slice(0, 2);
+
+    let cancelled = false;
+    const run = () => {
+      if (cancelled) return;
+      topRecent.forEach((s, idx) => {
+        // Hydrate & render the #1 most recent score's landing spread immediately;
+        // hydrate #2 from disk cache so it's warm without extra CPU work.
+        warmScore(s, idx === 0);
+      });
+    };
+
+    if (typeof requestIdleCallback === 'function') {
+      const id = requestIdleCallback(run, { timeout: 500 });
+      return () => {
+        cancelled = true;
+        cancelIdleCallback(id);
+      };
+    }
+    const t = window.setTimeout(run, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [ready, activeScoreId, scores]);
+
+  const handleWarmScore = useCallback((score: ScoreRecord) => {
+    warmScore(score, true);
+  }, []);
+
+  const handleOpenScore = useCallback(
+    (id: string) => {
+      const target = scores.find((s) => s.id === id);
+      if (target) {
+        warmScore(target, true);
+        const bumped = { ...target, lastOpenedAt: Date.now() };
+        updateScoreMeta(bumped).catch(() => undefined);
+        setScores((prev) => prev.map((s) => (s.id === id ? bumped : s)));
+      }
+      // Open ReaderView synchronously (0ms!) — cached GPU/disk pages paint on Frame 1
+      setActiveScoreId(id);
+    },
+    [scores],
+  );
+
+  const ingestPdfBytes = useCallback(
+    async (
+      pdfBytes: Uint8Array,
+      meta: {
+        title: string;
+        composer?: string;
+        arranger?: string;
+        artist?: string;
+        instrumentation?: string;
+        tags?: string[];
+        layout?: ScoreRecord['layout'];
+        annotations?: ScoreRecord['annotations'];
+        jumpMarkers?: ScoreRecord['jumpMarkers'];
+        sourceKind: ScoreRecord['sourceKind'];
+      },
+    ) => {
+      // Bulletproof PDF.js parsing + import-time pre-caching of Pages 1–2 to disk so Click #1 is ~5ms!
+      const scoreId = safeUuid();
+      const { pageCount, thumbnailDataUrl } = await inspectAndThumbnailPdf(
+        pdfBytes,
+        440,
+        scoreId,
+      );
+      const now = Date.now();
+      const record: ScoreRecord = {
+        id: scoreId,
+        title: meta.title || 'Untitled Score',
+        composer: meta.composer ?? '',
+        arranger: meta.arranger ?? '',
+        artist: meta.artist ?? '',
+        instrumentation: meta.instrumentation ?? '',
+        tags: meta.tags ?? [],
+        favorite: false,
+        playlistIds: [],
+        pageCount,
+        addedAt: now,
+        lastOpenedAt: now,
+        lastCursor: 0,
+        thumbnailDataUrl,
+        layout: meta.layout ?? {
+          pagesPerView: window.innerWidth >= 900 ? 2 : 1,
+          flipStep: 1,
+          orientation: 'horizontal',
+          flipOrder: null,
+        },
+        annotations: meta.annotations ?? { strokes: [], stickers: [] },
+        jumpMarkers: meta.jumpMarkers ?? [],
+        annotationsVisible: true,
+        practiceLog: [],
+        sourceKind: meta.sourceKind,
+      };
+      await saveScoreWithPdf(record, pdfBytes);
+    },
+    [],
+  );
+
+  // Bulletproof multi-file batch importer (handles multiple PDFs, images, and .folio files together!)
+  const handleImportBatch = useCallback(
+    async (
+      files: File[],
+      meta: {
+        title: string;
+        composer: string;
+        arranger: string;
+        artist: string;
+        instrumentation: string;
+        tags: string[];
+      },
+      onProgress?: (msg: string) => void,
+    ): Promise<BatchImportResult> => {
+      const pdfFiles = files.filter(
+        (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'),
+      );
+      const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+      const folioFiles = files.filter((f) => f.name.toLowerCase().endsWith('.folio'));
+
+      let importedCount = 0;
+      const failures: string[] = [];
+
+      // 1. Import each PDF independently so multiple PDFs always all succeed cleanly
+      for (let i = 0; i < pdfFiles.length; i++) {
+        const f = pdfFiles[i];
+        onProgress?.(`Importing PDF ${i + 1} of ${pdfFiles.length}: ${f.name}`);
+        try {
+          const buf = new Uint8Array(await f.arrayBuffer());
+          const derivedTitle =
+            pdfFiles.length === 1 && meta.title
+              ? meta.title
+              : f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+          await ingestPdfBytes(buf, {
+            title: derivedTitle,
+            composer: meta.composer,
+            arranger: meta.arranger,
+            artist: meta.artist,
+            instrumentation: meta.instrumentation,
+            tags: meta.tags,
+            sourceKind: 'pdf',
+          });
+          importedCount++;
+        } catch (err) {
+          failures.push(`${f.name}: ${err instanceof Error ? err.message : 'failed'}`);
+        }
+      }
+
+      // 2. Compile any images into a crisp multi-page PDF via Rust WASM
+      if (imageFiles.length > 0) {
+        onProgress?.(`Compiling ${imageFiles.length} image(s) into score PDF…`);
+        try {
+          const buffers = await Promise.all(
+            imageFiles.map(async (f) => new Uint8Array(await f.arrayBuffer())),
+          );
+          const compiledPdf = imagesToPdf(buffers);
+          const derivedTitle =
+            meta.title ||
+            imageFiles[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+          await ingestPdfBytes(compiledPdf, {
+            title: derivedTitle,
+            composer: meta.composer,
+            arranger: meta.arranger,
+            artist: meta.artist,
+            instrumentation: meta.instrumentation,
+            tags: meta.tags,
+            sourceKind: 'images',
+          });
+          importedCount++;
+        } catch (err) {
+          failures.push(`Images: ${err instanceof Error ? err.message : 'failed'}`);
+        }
+      }
+
+      // 3. Import any portable .folio score bundles (with annotations + jump buttons + flip timeline!)
+      for (const f of folioFiles) {
+        onProgress?.(`Importing ${f.name}…`);
+        try {
+          const text = await f.text();
+          const { meta: bundleMeta, pdfBytes } = decodeFolioBundle(text);
+          await ingestPdfBytes(pdfBytes, {
+            ...bundleMeta,
+            sourceKind: 'shared',
+          });
+          importedCount++;
+        } catch (err) {
+          failures.push(`${f.name}: ${err instanceof Error ? err.message : 'invalid bundle'}`);
+        }
+      }
+
+      await refreshLibrary();
+      if (importedCount > 0) {
+        showToast(
+          `Imported ${importedCount} score${importedCount === 1 ? '' : 's'}${
+            failures.length ? ` (${failures.length} failed)` : ''
+          }`,
+        );
+      }
+      return { importedCount, failures };
+    },
+    [ingestPdfBytes, refreshLibrary, showToast],
+  );
+
+  const handleQuickDropFiles = useCallback(
+    async (fileList: FileList) => {
+      showToast(`Importing ${fileList.length} file${fileList.length === 1 ? '' : 's'}…`);
+      const res = await handleImportBatch(Array.from(fileList), {
+        title: '',
+        composer: '',
+        arranger: '',
+        artist: '',
+        instrumentation: '',
+        tags: [],
+      });
+      if (res.failures.length > 0 && res.importedCount === 0) {
+        showToast(`Import failed: ${res.failures[0]}`);
+      }
+    },
+    [handleImportBatch, showToast],
+  );
+
+  const handleUpdateScore = useCallback((updated: ScoreRecord) => {
+    if (updated.tags.length > 0) {
+      rememberUserTags(updated.tags);
+    }
+    setScores((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    updateScoreMeta(updated).catch(() => undefined);
+  }, []);
+
+  const handleConfirmDeleteScores = useCallback(
+    async (ids: string[]) => {
+      for (const id of ids) {
+        evictScoreEngine(id);
+        await deleteScore(id);
+        if (activeScoreId === id) {
+          setActiveScoreId(null);
+        }
+      }
+      setPendingDeleteScores([]);
+      await refreshLibrary();
+      showToast(`Deleted ${ids.length} score${ids.length === 1 ? '' : 's'}`);
+    },
+    [activeScoreId, refreshLibrary, showToast],
+  );
+
+  const handleBulkDownload = useCallback(
+    async (targets: ScoreRecord[]) => {
+      let count = 0;
+      for (const s of targets) {
+        const bytes = await getScorePdf(s.id);
+        if (!bytes) continue;
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        const blob = new Blob([copy.buffer], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${s.title.replace(/[^a-zA-Z0-9 _-]/g, '').trim().replace(/\s+/g, '_') || 'score'}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+        count++;
+      }
+      if (count > 0) showToast(`Downloaded ${count} PDF${count === 1 ? '' : 's'}`);
+    },
+    [showToast],
+  );
+
+  const handleBulkShareBundles = useCallback(
+    async (targets: ScoreRecord[]) => {
+      if (targets.length === 1) {
+        const bytes = await getScorePdf(targets[0].id);
+        if (bytes) setSharingTarget({ score: targets[0], bytes });
+        return;
+      }
+      const files: File[] = [];
+      for (const s of targets) {
+        const bytes = await getScorePdf(s.id);
+        if (!bytes) continue;
+        const blob = encodeFolioBundle(s, bytes);
+        const filename = `${s.title.replace(/[^a-zA-Z0-9 _-]/g, '').trim().replace(/\s+/g, '_') || 'score'}.folio`;
+        files.push(new File([blob], filename, { type: 'application/json' }));
+      }
+      if (files.length === 0) return;
+
+      // One-tap multi-score AirDrop / Share Sheet on iPadOS & macOS Safari
+      try {
+        if (navigator.canShare && navigator.canShare({ files })) {
+          await navigator.share({
+            title: `${files.length} Folio Scores`,
+            files,
+          });
+          return;
+        }
+      } catch (err) {
+        if ((err as DOMException)?.name === 'AbortError') return;
+      }
+
+      for (const file of files) {
+        const url = URL.createObjectURL(file);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = file.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      }
+      showToast(`Exported ${files.length} shareable .folio files`);
+    },
+    [showToast],
+  );
+
+  const handleBulkFavorite = useCallback(
+    (targets: ScoreRecord[]) => {
+      const allFav = targets.every((s) => s.favorite);
+      for (const s of targets) {
+        handleUpdateScore({ ...s, favorite: !allFav });
+      }
+      showToast(
+        allFav
+          ? `Removed ${targets.length} from Favorites`
+          : `Added ${targets.length} to Favorites`,
+      );
+    },
+    [handleUpdateScore, showToast],
+  );
+
+  const handleBulkAddToPlaylist = useCallback(
+    (targets: ScoreRecord[], playlistId: string) => {
+      for (const s of targets) {
+        if (!s.playlistIds.includes(playlistId)) {
+          handleUpdateScore({ ...s, playlistIds: [...s.playlistIds, playlistId] });
+        }
+      }
+      showToast(`Added ${targets.length} score${targets.length === 1 ? '' : 's'} to playlist`);
+    },
+    [handleUpdateScore, showToast],
+  );
+
+  const handleCreatePlaylist = useCallback(
+    async (name: string) => {
+      const pl: PlaylistRecord = {
+        id: safeUuid(),
+        name,
+        color: '#d97706',
+        createdAt: Date.now(),
+      };
+      await savePlaylist(pl);
+      await refreshLibrary();
+    },
+    [refreshLibrary],
+  );
+
+  const handleDeletePlaylist = useCallback(
+    async (id: string) => {
+      await deletePlaylist(id);
+      await refreshLibrary();
+    },
+    [refreshLibrary],
+  );
+
+  const handleToggleScoreInPlaylist = useCallback(
+    (score: ScoreRecord, playlistId: string) => {
+      const exists = score.playlistIds.includes(playlistId);
+      const playlistIds = exists
+        ? score.playlistIds.filter((id) => id !== playlistId)
+        : [...score.playlistIds, playlistId];
+      handleUpdateScore({ ...score, playlistIds });
+    },
+    [handleUpdateScore],
+  );
+
+  const handleLibraryExport = useCallback(async (score: ScoreRecord) => {
+    const bytes = await getScorePdf(score.id);
+    if (bytes) setLibraryExport({ score, bytes });
+  }, []);
+
+  const handleOpenShare = useCallback(async (score: ScoreRecord) => {
+    const bytes = await getScorePdf(score.id);
+    if (bytes) setSharingTarget({ score, bytes });
+  }, []);
+
+  const handleImportImslp = useCallback(
+    async (pdfBytes: Uint8Array, title: string, composer: string) => {
+      await ingestPdfBytes(pdfBytes, {
+        title,
+        composer,
+        tags: ['IMSLP'],
+        sourceKind: 'imslp',
+      });
+      await refreshLibrary();
+      showToast(`Imported "${title}" from IMSLP`);
+    },
+    [ingestPdfBytes, refreshLibrary, showToast],
+  );
+
+  const handleImportCloudFile = useCallback(
+    async (bytes: Uint8Array, name: string, isImage: boolean) => {
+      const pdfBytes = isImage ? imagesToPdf([bytes]) : bytes;
+      const title = name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+      await ingestPdfBytes(pdfBytes, { title, sourceKind: 'cloud' });
+      await refreshLibrary();
+      showToast(`Imported "${title}" from Cloud`);
+    },
+    [ingestPdfBytes, refreshLibrary, showToast],
+  );
+
+  const handleAcceptSharedScore = useCallback(
+    async (meta: SharedScoreMeta, pdfBytes: Uint8Array) => {
+      await ingestPdfBytes(pdfBytes, {
+        title: meta.title,
+        composer: meta.composer,
+        arranger: meta.arranger,
+        artist: meta.artist,
+        tags: meta.tags,
+        layout: meta.layoutJson,
+        annotations: meta.annotationsJson,
+        jumpMarkers: meta.jumpMarkersJson,
+        sourceKind: 'shared',
+      });
+      await refreshLibrary();
+      showToast(`Added "${meta.title}" from ${meta.fromDisplayName}`);
+    },
+    [ingestPdfBytes, refreshLibrary, showToast],
+  );
+
+  const handleQuickAcceptBanner = useCallback(
+    async (share: SharedScoreMeta) => {
+      setAddingBannerId(share.id);
+      try {
+        const { meta, pdfBytes } = await fetchSharedScore(share.id);
+        await handleAcceptSharedScore(meta, pdfBytes);
+        await dismissSharedScore(share.id, identity.userId).catch(() => undefined);
+        setIncomingBanners((prev) => prev.filter((b) => b.id !== share.id));
+        refreshSocial(identity.userId).catch(() => undefined);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not add shared score');
+      } finally {
+        setAddingBannerId(null);
+      }
+    },
+    [handleAcceptSharedScore, identity.userId, refreshSocial, showToast],
+  );
+
+  if (bootError) {
+    return (
+      <div className="flex h-full items-center justify-center p-6 text-center">
+        <div className="max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
+          <p className="text-sm font-semibold text-red-500">
+            Failed to initialize Rust WASM engine
+          </p>
+          <p className="mt-2 text-xs text-[var(--text-muted)]">{bootError}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!ready) {
+    return (
+      <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
+        Starting Folio…
+      </div>
+    );
+  }
+
+  const activeScore = scores.find((s) => s.id === activeScoreId) ?? null;
+
+  return (
+    <>
+      {activeScore ? (
+        <ReaderView
+          score={activeScore}
+          playlists={playlists}
+          availableTags={availableTags}
+          onTagsChanged={bumpTags}
+          onUpdateScore={handleUpdateScore}
+          onShareScore={() => handleOpenShare(activeScore)}
+          onOpenThemes={() => setThemePickerOpen(true)}
+          onPresenceChange={(page) => {
+            if (!serverOnline) return;
+            updateLivePresence(
+              identity.userId,
+              page === null
+                ? null
+                : {
+                    scoreTitle: activeScore.title,
+                    composer: activeScore.composer,
+                    page,
+                    totalPages: activeScore.pageCount,
+                    updatedAt: Date.now(),
+                  },
+            );
+          }}
+          onBack={() => {
+            setActiveScoreId(null);
+            refreshLibrary();
+          }}
+        />
+      ) : (
+        <LibraryView
+          scores={scores}
+          playlists={playlists}
+          settings={settings}
+          theme={theme}
+          serverOnline={serverOnline}
+          inboxCount={inbox.length}
+          onlineFriendsCount={friends.filter((f) => f.online).length}
+          toastMessage={toastMessage}
+          onOpenThemes={() => setThemePickerOpen(true)}
+          onUpdateSettings={handleUpdateSettings}
+          onOpenScore={handleOpenScore}
+          onWarmScore={handleWarmScore}
+          onToggleFavorite={(s) =>
+            handleUpdateScore({ ...s, favorite: !s.favorite })
+          }
+          onEditScoreInfo={setEditingInfoScore}
+          onShareScore={handleOpenShare}
+          onExportScore={handleLibraryExport}
+          onRequestDeleteScores={setPendingDeleteScores}
+          onBulkDownload={handleBulkDownload}
+          onBulkShareBundles={handleBulkShareBundles}
+          onBulkFavorite={handleBulkFavorite}
+          onBulkAddToPlaylist={handleBulkAddToPlaylist}
+          onCreatePlaylist={handleCreatePlaylist}
+          onDeletePlaylist={handleDeletePlaylist}
+          onToggleScoreInPlaylist={handleToggleScoreInPlaylist}
+          onOpenImport={() => setImportOpen(true)}
+          onOpenImslp={() => setImslpOpen(true)}
+          onOpenCloud={() => setCloudOpen(true)}
+          onOpenSocial={() => {
+            setSocialOpen(true);
+            if (serverOnline) refreshSocial().catch(() => undefined);
+          }}
+          onQuickDropFiles={handleQuickDropFiles}
+        />
+      )}
+
+      <ImportDialog
+        open={importOpen}
+        availableTags={availableTags}
+        onTagsChanged={bumpTags}
+        onImportBatch={handleImportBatch}
+        onClose={() => setImportOpen(false)}
+      />
+
+      <ScoreInfoModal
+        open={editingInfoScore !== null}
+        score={editingInfoScore}
+        playlists={playlists}
+        availableTags={availableTags}
+        onTagsChanged={bumpTags}
+        onSave={handleUpdateScore}
+        onClose={() => setEditingInfoScore(null)}
+      />
+
+      <ImslpModal
+        open={imslpOpen}
+        onImportImslpPdf={handleImportImslp}
+        onClose={() => setImslpOpen(false)}
+      />
+
+      <CloudModal
+        open={cloudOpen}
+        initialProvider={cloudInitialProvider}
+        scores={scores}
+        settings={settings}
+        onUpdateSettings={handleUpdateSettings}
+        onImportCloudFile={handleImportCloudFile}
+        onQuickDropFiles={handleQuickDropFiles}
+        onClose={() => setCloudOpen(false)}
+      />
+
+      <SocialModal
+        open={socialOpen}
+        serverOnline={serverOnline}
+        identity={identity}
+        friends={friends}
+        inbox={inbox}
+        onIdentityUpdated={setIdentity}
+        onRefreshSocial={() => refreshSocial()}
+        onAcceptSharedScore={handleAcceptSharedScore}
+        onClose={() => setSocialOpen(false)}
+      />
+
+      <ShareModal
+        open={sharingTarget !== null}
+        score={sharingTarget?.score ?? null}
+        pdfBytes={sharingTarget?.bytes ?? null}
+        serverOnline={serverOnline}
+        identity={identity}
+        friends={friends}
+        onClose={() => setSharingTarget(null)}
+      />
+
+      <ConfirmDeleteDialog
+        scores={pendingDeleteScores}
+        onConfirm={handleConfirmDeleteScores}
+        onCancel={() => setPendingDeleteScores([])}
+      />
+
+      {libraryExport && (
+        <ExportDialog
+          open={true}
+          score={libraryExport.score}
+          pdfBytes={libraryExport.bytes}
+          onClose={() => setLibraryExport(null)}
+        />
+      )}
+
+      <ThemePickerModal
+        open={themePickerOpen}
+        activeTheme={theme}
+        onSelectTheme={setTheme}
+        onClose={() => setThemePickerOpen(false)}
+      />
+
+      {/* Instant live pop-up banner when a friend sends you a score */}
+      {incomingBanners.length > 0 && (
+        <div className="pointer-events-none fixed inset-x-0 top-14 z-50 flex flex-col items-center gap-2 px-3">
+          {incomingBanners.slice(0, 2).map((share) => {
+            const notes = loadFriendNotes();
+            const senderLabel = notes[share.fromUserId]
+              ? `${share.fromDisplayName || 'Friend'} (${notes[share.fromUserId]})`
+              : share.fromDisplayName || 'A friend';
+            const busy = addingBannerId === share.id;
+            return (
+              <div
+                key={share.id}
+                role="status"
+                className="pointer-events-auto flex w-full max-w-md items-center justify-between gap-3 rounded-2xl border border-[var(--accent)]/50 bg-[var(--bg-surface)]/96 px-4 py-2.5 shadow-2xl backdrop-blur-md"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                    {senderLabel} sent you &ldquo;{share.title}&rdquo;
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    {share.pageCount} page{share.pageCount === 1 ? '' : 's'} · includes annotations &amp; layout
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleQuickAcceptBanner(share)}
+                    className="rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-fg)] shadow-xs hover:opacity-90 active:scale-95 disabled:opacity-50"
+                  >
+                    {busy ? 'Adding…' : 'Add'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setIncomingBanners((prev) => prev.filter((b) => b.id !== share.id))
+                    }
+                    aria-label="Dismiss notification"
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-xs text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </>
+  );
+};

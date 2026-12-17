@@ -1,0 +1,383 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  Copy,
+  FileDown,
+  FileText,
+  Link2,
+  Loader2,
+  Send,
+  Share2,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  encodeFolioBundle,
+  loadFriendNotes,
+  shareScoreToServer,
+  type FriendView,
+  type LocalIdentity,
+} from '../services/socialClient';
+import { exportAnnotatedPdf } from '../wasm/engine';
+import type { ScoreRecord } from '../types/score';
+
+interface ShareModalProps {
+  open: boolean;
+  score: ScoreRecord | null;
+  pdfBytes: Uint8Array | null;
+  serverOnline: boolean;
+  identity: LocalIdentity;
+  friends: FriendView[];
+  onClose: () => void;
+}
+
+export const ShareModal: React.FC<ShareModalProps> = ({
+  open,
+  score,
+  pdfBytes,
+  serverOnline,
+  identity,
+  friends,
+  onClose,
+}) => {
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [sendingToId, setSendingToId] = useState<string | null>(null);
+  const [sentIds, setSentIds] = useState<Set<string>>(new Set());
+  const [shareId, setShareId] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [friendNotes, setFriendNotes] = useState<Record<string, string>>({});
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open && score && !dialog.open) {
+      setShareId(null);
+      setSendingToId(null);
+      setSentIds(new Set());
+      setFriendNotes(loadFriendNotes());
+      setError(null);
+      dialog.showModal();
+    } else if ((!open || !score) && dialog.open) {
+      dialog.close();
+    }
+  }, [open, score]);
+
+  const safeSlug = (title: string) =>
+    title
+      .replace(/[^a-zA-Z0-9 _-]/g, '')
+      .trim()
+      .replace(/\s+/g, '_') || 'score';
+
+  const triggerDownload = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  };
+
+  const handleSendToFriend = async (friend: FriendView) => {
+    if (!score || !pdfBytes) return;
+    setSendingToId(friend.userId);
+    setError(null);
+    try {
+      await shareScoreToServer(identity, score, pdfBytes, friend.userId);
+      setSentIds((prev) => new Set(prev).add(friend.userId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Share failed');
+    } finally {
+      setSendingToId(null);
+    }
+  };
+
+  const handleSendToAllFriends = async () => {
+    if (!score || !pdfBytes || friends.length === 0) return;
+    const pending = friends.filter((f) => !sentIds.has(f.userId));
+    if (pending.length === 0) return;
+    setSendingToId('all');
+    setError(null);
+    try {
+      for (const f of pending) {
+        await shareScoreToServer(identity, score, pdfBytes, f.userId);
+        setSentIds((prev) => new Set(prev).add(f.userId));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Share failed');
+    } finally {
+      setSendingToId(null);
+    }
+  };
+
+  const handleCreateCode = async () => {
+    if (!score || !pdfBytes) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const created = await shareScoreToServer(identity, score, pdfBytes, null);
+      setShareId(created.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create share code');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAirDropFolioBundle = async () => {
+    if (!score || !pdfBytes) return;
+    setError(null);
+    const blob = encodeFolioBundle(score, pdfBytes);
+    const filename = `${safeSlug(score.title)}.folio`;
+    const file = new File([blob], filename, { type: 'application/json' });
+
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ title: score.title, files: [file] });
+        return;
+      }
+    } catch (err) {
+      if ((err as DOMException)?.name === 'AbortError') return;
+    }
+    triggerDownload(blob, filename);
+  };
+
+  const handleAirDropAnnotatedPdf = async () => {
+    if (!score || !pdfBytes) return;
+    setBusy(true);
+    setError(null);
+    try {
+      let outBytes = pdfBytes;
+      const hasMarks =
+        score.annotationsVisible &&
+        (score.annotations.strokes.length > 0 || score.annotations.stickers.length > 0);
+      if (hasMarks) {
+        try {
+          outBytes = exportAnnotatedPdf(pdfBytes, score.annotations, {
+            includeAnnotations: true,
+            customPageOrder: null,
+          });
+        } catch {
+          outBytes = pdfBytes;
+        }
+      }
+      const copy = new Uint8Array(outBytes.byteLength);
+      copy.set(outBytes);
+      const blob = new Blob([copy.buffer], { type: 'application/pdf' });
+      const filename = `${safeSlug(score.title)}.pdf`;
+      const file = new File([blob], filename, { type: 'application/pdf' });
+
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ title: score.title, files: [file] });
+      } else {
+        triggerDownload(blob, filename);
+      }
+    } catch (err) {
+      if ((err as DOMException)?.name !== 'AbortError') {
+        setError(err instanceof Error ? err.message : 'Could not share PDF');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const supportsNativeFileShare =
+    typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+  return (
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: 'any' } as Record<string, string>)}
+      aria-labelledby="share-dialog-title"
+      onClose={onClose}
+      className="folio-dialog"
+    >
+      {score && (
+        <div className="flex flex-col gap-5 p-6">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Share2 className="h-4 w-4 text-[var(--accent)]" />
+              <h1 id="share-dialog-title" className="text-base font-semibold">
+                Share "{score.title}"
+              </h1>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <p className="text-xs text-[var(--text-muted)]">
+            AirDrop or share a full editable <code>.folio</code> bundle (annotations, jump buttons, flip timeline, tags) or a universal annotated PDF.
+          </p>
+
+          {/* Direct Send to Friends (1-click per friend + Send to All) */}
+          {serverOnline && friends.length > 0 && (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[var(--text-muted)]">
+                  Send directly to a Friend
+                </span>
+                {friends.length > 1 && (
+                  <button
+                    type="button"
+                    disabled={
+                      busy ||
+                      Boolean(sendingToId) ||
+                      !pdfBytes ||
+                      friends.every((f) => sentIds.has(f.userId))
+                    }
+                    onClick={handleSendToAllFriends}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-all active:scale-95 disabled:opacity-50 ${
+                      friends.every((f) => sentIds.has(f.userId))
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]'
+                    }`}
+                  >
+                    {sendingToId === 'all' ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : friends.every((f) => sentIds.has(f.userId)) ? (
+                      <Check className="h-3 w-3" />
+                    ) : (
+                      <Users className="h-3 w-3" />
+                    )}
+                    <span>
+                      {sendingToId === 'all'
+                        ? 'Sending…'
+                        : friends.every((f) => sentIds.has(f.userId))
+                          ? 'Sent to All'
+                          : `Send to All (${friends.length})`}
+                    </span>
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {friends.map((f) => {
+                  const note = friendNotes[f.userId];
+                  const isSent = sentIds.has(f.userId);
+                  const isSending =
+                    sendingToId === f.userId || (sendingToId === 'all' && !isSent);
+                  return (
+                    <div
+                      key={f.userId}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="text-xs font-semibold">
+                          {f.displayName.trim() || f.friendCode}
+                          {f.instrument ? (
+                            <span className="ml-1.5 font-normal text-[var(--text-muted)]">
+                              {f.instrument}
+                            </span>
+                          ) : null}
+                        </span>
+                        {note && (
+                          <p className="truncate text-[11px] text-[var(--text-muted)]">
+                            Note: {note}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy || Boolean(sendingToId) || !pdfBytes}
+                        onClick={() => handleSendToFriend(f)}
+                        className={`inline-flex min-w-[74px] shrink-0 items-center justify-center gap-1 rounded-lg px-3 py-1 text-xs font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+                          isSent
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
+                        }`}
+                      >
+                        {isSending ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : isSent ? (
+                          <Check className="h-3 w-3" />
+                        ) : (
+                          <Send className="h-3 w-3" />
+                        )}
+                        <span>{isSending ? 'Sending' : isSent ? 'Sent' : 'Send'}</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* One-Tap AirDrop / Native Share + Share ID */}
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              disabled={busy || !pdfBytes}
+              onClick={handleAirDropFolioBundle}
+              className="flex items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40"
+            >
+              <FileDown className="h-4 w-4" />
+              {supportsNativeFileShare
+                ? 'AirDrop / Share .folio Bundle (Editable)'
+                : 'Download .folio Bundle (Editable)'}
+            </button>
+
+            <button
+              type="button"
+              disabled={busy || !pdfBytes}
+              onClick={handleAirDropAnnotatedPdf}
+              className="flex items-center justify-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-2.5 text-xs font-semibold hover:border-[var(--accent)] disabled:opacity-40"
+            >
+              <FileText className="h-4 w-4 text-[var(--accent)]" />
+              {supportsNativeFileShare
+                ? 'AirDrop / Share Annotated PDF (Universal)'
+                : 'Download Annotated PDF (Universal)'}
+            </button>
+
+            {serverOnline && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold">Folio Share ID</p>
+                  <p className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                    {shareId ?? 'Generate a code any Folio user can paste'}
+                  </p>
+                </div>
+                {shareId ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(shareId).catch(() => undefined);
+                      setCopied(true);
+                      window.setTimeout(() => setCopied(false), 1500);
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-semibold"
+                  >
+                    {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copied ? 'Copied' : 'Copy'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy || !pdfBytes}
+                    onClick={handleCreateCode}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-semibold hover:opacity-85 disabled:opacity-40"
+                  >
+                    <Link2 className="h-3.5 w-3.5" /> Create ID
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {error && (
+            <div className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+              {error}
+            </div>
+          )}
+        </div>
+      )}
+    </dialog>
+  );
+};

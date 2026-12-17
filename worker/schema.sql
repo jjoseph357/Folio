@@ -1,0 +1,38 @@
+-- Folio Friends, Live Presence, and Shared Scores (Cloudflare D1 SQLite)
+
+CREATE TABLE IF NOT EXISTS profiles (
+  user_id TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL DEFAULT '',
+  instrument TEXT NOT NULL DEFAULT '',
+  friend_code TEXT NOT NULL UNIQUE,
+  last_seen_at INTEGER NOT NULL DEFAULT 0,
+  playing_json TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_profiles_friend_code ON profiles(friend_code);
+
+CREATE TABLE IF NOT EXISTS friendships (
+  user_id TEXT NOT NULL,
+  friend_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, friend_id)
+);
+
+CREATE TABLE IF NOT EXISTS shares (
+  id TEXT PRIMARY KEY,
+  from_user_id TEXT NOT NULL,
+  from_display_name TEXT NOT NULL,
+  to_user_id TEXT,
+  meta_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_shares_to_user ON shares(to_user_id, created_at DESC);
+
+-- PDFs stored in 512 KB chunks so multi-MB scores fit cleanly inside D1's per-row size limit
+CREATE TABLE IF NOT EXISTS share_pdf_chunks (
+  share_id TEXT NOT NULL,
+  chunk_idx INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (share_id, chunk_idx)
+);

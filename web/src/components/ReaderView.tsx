@@ -1,0 +1,2125 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  ChevronLeft,
+  ChevronRight,
+  Coffee,
+  Download,
+  Grid2x2,
+  LayoutGrid,
+  Maximize2,
+  Mic,
+  Minimize2,
+  Palette,
+  RotateCcw,
+  Share2,
+  SlidersHorizontal,
+  Star,
+  Timer,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import {
+  acquireScoreEngine,
+  ensureScoreLoaded,
+  getCachedPdfBytes,
+  releasePinnedScore,
+} from '../engine/enginePool';
+import {
+  computePrefetchPlan,
+  resolveJump,
+  stepBackward,
+  stepForward,
+  visibleSpread,
+} from '../wasm/engine';
+import {
+  CameraHandsFreeController,
+  loadScorePassageTemplates,
+  loadVoicePhraseTemplates,
+  MicrophoneHandsFreeController,
+  saveScorePassageTemplates,
+  saveVoicePhraseTemplates,
+  type AudioTriggerTemplate,
+  type CameraGestureMode,
+  type CameraMetrics,
+  type MicTriggerMode,
+} from '../services/handsFree';
+import {
+  clampFlipStep,
+  DEFAULT_METRONOME,
+  STICKER_PRESETS,
+  type AnnotationMode,
+  type BeatAccent,
+  type InkStroke,
+  type JumpMarker,
+  type LayoutConfig,
+  type MetronomeConfig,
+  type PageAnnotations,
+  type PlaylistRecord,
+  type PracticeAttempt,
+  type ScoreRecord,
+  type StickerItem,
+  type StickerPreset,
+  type TextLabelItem,
+} from '../types/score';
+import { PageCanvas } from './PageCanvas';
+import { AnnotationDock, type EraserMode } from './AnnotationDock';
+import { LayoutModal } from './LayoutModal';
+import { JumpMarkerModal } from './JumpMarkerModal';
+import { TextLabelModal } from './TextLabelModal';
+import { ExportDialog } from './ExportDialog';
+import { HandsFreeModal } from './HandsFreeModal';
+import { ScoreInfoModal } from './ScoreInfoModal';
+import { MetronomePanel } from './MetronomePanel';
+import { PageOverviewModal } from './PageOverviewModal';
+import { safeUuid } from '../utils/uuid';
+
+interface ReaderViewProps {
+  score: ScoreRecord;
+  playlists: PlaylistRecord[];
+  availableTags: string[];
+  onTagsChanged: () => void;
+  onUpdateScore: (updated: ScoreRecord) => void;
+  onShareScore: () => void;
+  onOpenThemes: () => void;
+  onPresenceChange: (page: number | null) => void;
+  onBack: () => void;
+}
+
+export const ReaderView: React.FC<ReaderViewProps> = ({
+  score,
+  playlists,
+  availableTags,
+  onTagsChanged,
+  onUpdateScore,
+  onShareScore,
+  onOpenThemes,
+  onPresenceChange,
+  onBack,
+}) => {
+  // Acquire warm pooled engine synchronously (0ms on revisit or pre-warmed score!)
+  const engine = useMemo(() => acquireScoreEngine(score.id), [score.id]);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const spreadContainerRef = useRef<HTMLDivElement | null>(null);
+  const pageStripRef = useRef<HTMLDivElement | null>(null);
+  const topBarScrollRef = useRef<HTMLDivElement | null>(null);
+  const pageStripCenteredOnceRef = useRef(false);
+  const [topBarScroll, setTopBarScroll] = useState({
+    canLeft: false,
+    canRight: false,
+    thumbLeftPct: 0,
+    thumbWidthPct: 100,
+  });
+  const swipeStart = useRef<{ x: number; y: number; t: number } | null>(null);
+
+  const [docReady, setDocReady] = useState<boolean>(() => engine.isLoaded);
+  const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(() =>
+    getCachedPdfBytes(score.id),
+  );
+  const [docError, setDocError] = useState<string | null>(null);
+  const [cursor, setCursor] = useState(score.lastCursor || 0);
+  const [focusMode, setFocusMode] = useState(false);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+
+  // Zoom & Pan state (works seamlessly for both reading and precision Apple Pencil annotations)
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [isPinching, setIsPinching] = useState(false);
+  const [hintPill, setHintPill] = useState<string | null>(null);
+  const [pageJumpOpen, setPageJumpOpen] = useState(false);
+  const [pageJumpDraft, setPageJumpDraft] = useState('');
+  const hintTimerRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressFiredRef = useRef(false);
+  const zoomRef = useRef(1);
+  zoomRef.current = zoom;
+  const panRef = useRef({ x: 0, y: 0 });
+  panRef.current = pan;
+  const isPinchingRef = useRef(false);
+  const activeTouchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStartRef = useRef<{
+    dist: number;
+    zoom: number;
+    originCenterX: number;
+    originCenterY: number;
+    focalX: number;
+    focalY: number;
+  } | null>(null);
+  const pinchRafRef = useRef<number | null>(null);
+  const pendingPinchTransformRef = useRef<{ zoom: number; pan: { x: number; y: number } } | null>(
+    null,
+  );
+  const panDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originPanX: number;
+    originPanY: number;
+    moved: boolean;
+  } | null>(null);
+
+  // Metronome & practice session state
+  const [sessionId] = useState(() => safeUuid());
+  const [metronomeOpen, setMetronomeOpen] = useState(false);
+  const [metronomeRunning, setMetronomeRunning] = useState(false);
+  const [beatFlash, setBeatFlash] = useState<BeatAccent | null>(null);
+
+  // Annotation state
+  const [annotationMode, setAnnotationMode] = useState<AnnotationMode>('off');
+  const [strokeColor, setStrokeColor] = useState('#dc2626');
+  const [strokeWidth, setStrokeWidth] = useState(0.0042);
+  const [eraserMode, setEraserMode] = useState<EraserMode>('area');
+  const [eraserRadius, setEraserRadius] = useState(0.022);
+  const [pencilOnly, setPencilOnly] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('folio-palm-rejection-v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('folio-palm-rejection-v1', pencilOnly ? '1' : '0');
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [pencilOnly]);
+  const [activeSticker, setActiveSticker] = useState<StickerPreset>(STICKER_PRESETS[3]);
+  const [undoStack, setUndoStack] = useState<PageAnnotations[]>([]);
+  const [redoStack, setRedoStack] = useState<PageAnnotations[]>([]);
+
+  // Jump history & highlight feedback
+  const [jumpBackStack, setJumpBackStack] = useState<number[]>([]);
+  const [highlightedPage, setHighlightedPage] = useState<number | null>(null);
+
+  // Modals
+  const [layoutOpen, setLayoutOpen] = useState(false);
+  const [overviewOpen, setOverviewOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [handsFreeOpen, setHandsFreeOpen] = useState(false);
+  const [editingJump, setEditingJump] = useState<JumpMarker | null>(null);
+  const [pendingJumpPos, setPendingJumpPos] = useState<{
+    sourcePage: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [editingTextLabel, setEditingTextLabel] = useState<TextLabelItem | null>(null);
+  const [pendingTextPos, setPendingTextPos] = useState<{
+    page: number;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  // Hands-free Camera & Mic state
+  const camCtrlRef = useRef<CameraHandsFreeController | null>(null);
+  const micCtrlRef = useRef<MicrophoneHandsFreeController | null>(null);
+  const [cameraEnabled, setCameraEnabled] = useState(false);
+  const [cameraMode, setCameraMode] = useState<CameraGestureMode>(() => {
+    try {
+      const saved = localStorage.getItem('folio-camera-gesture-mode-v1');
+      if (saved === 'head-tilt' || saved === 'look-lr' || saved === 'blink') return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 'look-lr';
+  });
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
+  const [cameraSensitivity, setCameraSensitivity] = useState(0.55);
+  const [cameraMetrics, setCameraMetrics] = useState<CameraMetrics>({
+    leftEnergy: 0,
+    rightEnergy: 0,
+    gazeBalance: 0,
+    blinkLevel: 0,
+    cooldownActive: false,
+  });
+  const [micEnabled, setMicEnabled] = useState(false);
+  const [micMode, setMicMode] = useState<MicTriggerMode>('passage');
+  const [micSensitivity, setMicSensitivity] = useState(0.55);
+  const [micLevel, setMicLevel] = useState(0);
+  const [micMatchScore, setMicMatchScore] = useState(0);
+  const [micMatchedLabel, setMicMatchedLabel] = useState('');
+  const [passageTemplates, setPassageTemplates] = useState<AudioTriggerTemplate[]>(() =>
+    loadScorePassageTemplates(score.id),
+  );
+  const [voiceTemplates, setVoiceTemplates] = useState<AudioTriggerTemplate[]>(() =>
+    loadVoicePhraseTemplates(),
+  );
+  const [handsFreeError, setHandsFreeError] = useState<string | null>(null);
+  const [handsFreeBadge, setHandsFreeBadge] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPassageTemplates(loadScorePassageTemplates(score.id));
+  }, [score.id]);
+
+  // Viewport measurements (initialized from actual window size so Frame 1 has zero double-render)
+  const [stageSize, setStageSize] = useState(() => ({
+    width: Math.max(320, window.innerWidth || 1024),
+    height: Math.max(320, (window.innerHeight || 768) - 52),
+  }));
+
+  useEffect(() => {
+    let cancelled = false;
+    setDocReady(engine.isLoaded);
+    setPdfBytes(getCachedPdfBytes(score.id));
+    setDocError(null);
+
+    ensureScoreLoaded(score.id)
+      .then(({ pdfBytes: loadedBytes }) => {
+        if (cancelled) return;
+        setPdfBytes(loadedBytes);
+        setDocReady(true);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error('[Folio] Failed to open PDF:', err);
+        setDocError(err instanceof Error ? err.message : 'Could not decode this PDF');
+      });
+
+    return () => {
+      cancelled = true;
+      // Keep engine warm in the LRU pool so reopening this score is 0ms!
+      releasePinnedScore(score.id);
+    };
+  }, [score.id, engine]);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      setStageSize({
+        width: Math.max(320, Math.floor(rect.width)),
+        height: Math.max(320, Math.floor(rect.height)),
+      });
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Track top-right toolbar horizontal overflow so phones show obvious scroll cues
+  const updateTopBarScroll = useCallback(() => {
+    const el = topBarScrollRef.current;
+    if (!el) return;
+    const { scrollLeft, scrollWidth, clientWidth } = el;
+    const maxScroll = Math.max(0, scrollWidth - clientWidth);
+    const canLeft = scrollLeft > 3;
+    const canRight = maxScroll - scrollLeft > 3;
+    const thumbWidthPct = scrollWidth > 0 ? Math.min(100, (clientWidth / scrollWidth) * 100) : 100;
+    const thumbLeftPct =
+      maxScroll > 0 ? (scrollLeft / maxScroll) * (100 - thumbWidthPct) : 0;
+    setTopBarScroll((prev) =>
+      prev.canLeft === canLeft &&
+      prev.canRight === canRight &&
+      Math.abs(prev.thumbLeftPct - thumbLeftPct) < 1 &&
+      Math.abs(prev.thumbWidthPct - thumbWidthPct) < 1
+        ? prev
+        : { canLeft, canRight, thumbLeftPct, thumbWidthPct },
+    );
+  }, []);
+
+  useEffect(() => {
+    if (focusMode) return;
+    const el = topBarScrollRef.current;
+    if (!el) return;
+    updateTopBarScroll();
+    const ro = new ResizeObserver(updateTopBarScroll);
+    ro.observe(el);
+    window.addEventListener('resize', updateTopBarScroll);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', updateTopBarScroll);
+    };
+  }, [focusMode, updateTopBarScroll, stageSize.width]);
+
+  // Optional Screen Wake Lock
+  useEffect(() => {
+    let sentinel: WakeLockSentinel | null = null;
+    let active = true;
+    const nav = navigator as Navigator & {
+      wakeLock?: { request(type: 'screen'): Promise<WakeLockSentinel> };
+    };
+    if (wakeLockActive && nav.wakeLock) {
+      nav.wakeLock
+        .request('screen')
+        .then((s) => {
+          if (active) sentinel = s;
+          else s.release().catch(() => undefined);
+        })
+        .catch(() => setWakeLockActive(false));
+    }
+    return () => {
+      active = false;
+      sentinel?.release().catch(() => undefined);
+    };
+  }, [wakeLockActive]);
+
+  // Safe normalized layout enforcing flipStep <= pagesPerView
+  const safeLayout = useMemo<LayoutConfig>(
+    () => ({
+      ...score.layout,
+      flipStep: clampFlipStep(score.layout.pagesPerView, score.layout.flipStep),
+    }),
+    [score.layout],
+  );
+
+  const spread = useMemo(
+    () => visibleSpread(score.pageCount, safeLayout, cursor),
+    [score.pageCount, safeLayout, cursor],
+  );
+
+  // Full active playback sequence (1..N or custom flip timeline) for page-number bar & spatial overview
+  const activeSequence = useMemo(() => {
+    if (safeLayout.flipOrder && safeLayout.flipOrder.length > 0) {
+      const valid = safeLayout.flipOrder.filter((p) => p >= 1 && p <= score.pageCount);
+      if (valid.length > 0) return valid;
+    }
+    return Array.from({ length: score.pageCount }, (_, i) => i + 1);
+  }, [safeLayout.flipOrder, score.pageCount]);
+
+  const visibleSequenceIndices = useMemo(
+    () => new Set(spread.slots.map((s) => s.sequenceIndex)),
+    [spread.slots],
+  );
+
+  // Windowed page-number items so 1,000+ page scores never mount/diff 1,000 DOM buttons per flip!
+  const pageStripItems = useMemo(() => {
+    const len = activeSequence.length;
+    if (len <= 40) {
+      return activeSequence.map((pageNum, seqIdx) => ({
+        type: 'page' as const,
+        seqIdx,
+        pageNum,
+      }));
+    }
+    const items: Array<
+      { type: 'page'; seqIdx: number; pageNum: number } | { type: 'ellipsis'; key: string }
+    > = [];
+    const half = 8;
+    const center = spread.cursor;
+    let start = Math.max(1, center - half);
+    let end = Math.min(len - 2, center + half);
+    if (start === 1) end = Math.min(len - 2, 1 + half * 2);
+    if (end === len - 2) start = Math.max(1, len - 2 - half * 2);
+
+    items.push({ type: 'page', seqIdx: 0, pageNum: activeSequence[0] });
+    if (start > 1) items.push({ type: 'ellipsis', key: 'left-dots' });
+    for (let i = start; i <= end; i++) {
+      items.push({ type: 'page', seqIdx: i, pageNum: activeSequence[i] });
+    }
+    if (end < len - 2) items.push({ type: 'ellipsis', key: 'right-dots' });
+    items.push({ type: 'page', seqIdx: len - 1, pageNum: activeSequence[len - 1] });
+    return items;
+  }, [activeSequence, spread.cursor]);
+
+  // Keep the active page(s) smoothly centered in the horizontal page-number strip
+  useEffect(() => {
+    const strip = pageStripRef.current;
+    if (!strip || focusMode || annotationMode !== 'off') return;
+    const activeEls = strip.querySelectorAll<HTMLElement>('[aria-current="page"]');
+    if (activeEls.length === 0) return;
+
+    const first = activeEls[0];
+    const last = activeEls[activeEls.length - 1];
+    const stripRect = strip.getBoundingClientRect();
+    const firstRect = first.getBoundingClientRect();
+    const lastRect = last.getBoundingClientRect();
+    const activeMidInContent =
+      strip.scrollLeft + (firstRect.left + lastRect.right) / 2 - stripRect.left;
+    const maxScroll = Math.max(0, strip.scrollWidth - strip.clientWidth);
+    const targetLeft = Math.max(
+      0,
+      Math.min(maxScroll, activeMidInContent - strip.clientWidth / 2),
+    );
+
+    const behavior: ScrollBehavior = pageStripCenteredOnceRef.current ? 'smooth' : 'auto';
+    pageStripCenteredOnceRef.current = true;
+    strip.scrollTo({ left: targetLeft, behavior });
+  }, [spread.cursor, activeSequence.length, focusMode, annotationMode]);
+
+  const jumpToSequenceIndex = useCallback(
+    (seqIdx: number) => {
+      const clamped = Math.max(0, Math.min(spread.maxCursor, seqIdx));
+      setCursor(clamped);
+    },
+    [spread.maxCursor],
+  );
+
+  // Keep latest score & cursor refs for zero-overhead debounced persistence + unmount flush
+  const latestScoreRef = useRef(score);
+  latestScoreRef.current = score;
+  const latestCursorRef = useRef(spread.cursor);
+  latestCursorRef.current = spread.cursor;
+  const onUpdateScoreRef = useRef(onUpdateScore);
+  onUpdateScoreRef.current = onUpdateScore;
+
+  // Reset zoom ONLY if actually zoomed, & debounce cursor persistence/presence off the page-flip critical path
+  useEffect(() => {
+    if (zoomRef.current !== 1) setZoom(1);
+    if (panRef.current.x !== 0 || panRef.current.y !== 0) setPan({ x: 0, y: 0 });
+
+    const leadPage = spread.slots[0]?.pageNumber ?? 1;
+    const t = window.setTimeout(() => {
+      if (spread.cursor !== latestScoreRef.current.lastCursor) {
+        onUpdateScoreRef.current({
+          ...latestScoreRef.current,
+          lastCursor: spread.cursor,
+          lastOpenedAt: Date.now(),
+        });
+      }
+      onPresenceChange(leadPage);
+    }, 180);
+
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spread.cursor]);
+
+  useEffect(() => {
+    return () => {
+      // Flush final cursor immediately on unmount so returning to this score always lands on the exact last page
+      if (latestCursorRef.current !== latestScoreRef.current.lastCursor) {
+        onUpdateScoreRef.current({
+          ...latestScoreRef.current,
+          lastCursor: latestCursorRef.current,
+          lastOpenedAt: Date.now(),
+        });
+      }
+      onPresenceChange(null);
+      camCtrlRef.current?.stop();
+      micCtrlRef.current?.stop();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const visibleCount = Math.max(1, spread.slots.length);
+  const gapPx = 14;
+  const padX = focusMode ? 12 : 24;
+  const padY = focusMode ? 12 : 132;
+  const availW = Math.max(240, stageSize.width - padX * 2);
+  const availH = Math.max(240, stageSize.height - padY);
+
+  const pageTargetW =
+    safeLayout.orientation === 'horizontal'
+      ? Math.floor((availW - gapPx * (visibleCount - 1)) / visibleCount)
+      : availW;
+  const pageMaxH =
+    safeLayout.orientation === 'vertical'
+      ? Math.floor((availH - gapPx * (visibleCount - 1)) / visibleCount)
+      : availH;
+
+  // Rust-computed priority prefetch plan (35ms debounce: instant for small PDFs, coalesces rapid taps on huge PDFs!)
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      const plan = computePrefetchPlan(
+        score.pageCount,
+        safeLayout,
+        spread.cursor,
+        score.jumpMarkers,
+        Math.max(12, safeLayout.pagesPerView * 4 + 4),
+      );
+      engine.schedulePrefetch(
+        plan.pagesByPriority,
+        plan.keepAlive,
+        pageTargetW,
+        pageMaxH,
+      );
+    }, 35);
+    return () => window.clearTimeout(t);
+  }, [
+    engine,
+    docReady,
+    score.pageCount,
+    safeLayout,
+    spread.cursor,
+    score.jumpMarkers,
+    pageTargetW,
+    pageMaxH,
+  ]);
+
+  const goNext = useCallback(() => {
+    setCursor((c) => stepForward(score.pageCount, safeLayout, c));
+  }, [score.pageCount, safeLayout]);
+
+  const goPrev = useCallback(() => {
+    setCursor((c) => stepBackward(score.pageCount, safeLayout, c));
+  }, [score.pageCount, safeLayout]);
+
+  const flashHandsFree = useCallback((text: string) => {
+    setHandsFreeBadge(text);
+    window.setTimeout(() => setHandsFreeBadge(null), 900);
+  }, []);
+
+  const handleHandsFreeTrigger = useCallback(
+    (event: 'next-page' | 'prev-page', source: 'Camera' | 'Mic') => {
+      if (event === 'next-page') {
+        goNext();
+        flashHandsFree(`${source} → Next`);
+      } else {
+        goPrev();
+        flashHandsFree(`${source} → Prev`);
+      }
+    },
+    [goNext, goPrev, flashHandsFree],
+  );
+
+  // Keep hands-free callbacks fresh without restarting media streams
+  const triggerRef = useRef(handleHandsFreeTrigger);
+  triggerRef.current = handleHandsFreeTrigger;
+
+  const visiblePageNumbers = useMemo(
+    () => spread.slots.map((s) => s.pageNumber),
+    [spread.slots],
+  );
+
+  const allMicTemplates = useMemo(
+    () => [...passageTemplates, ...voiceTemplates],
+    [passageTemplates, voiceTemplates],
+  );
+
+  // Keep live mic matcher updated with latest templates & visible pages without restarting audio stream
+  useEffect(() => {
+    micCtrlRef.current?.updateOptions({
+      templates: allMicTemplates,
+      visiblePages: visiblePageNumbers,
+    });
+  }, [allMicTemplates, visiblePageNumbers]);
+
+  const toggleCamera = async () => {
+    setHandsFreeError(null);
+    if (cameraEnabled) {
+      camCtrlRef.current?.stop();
+      camCtrlRef.current = null;
+      setCameraEnabled(false);
+      setCameraStream(null);
+      return;
+    }
+    try {
+      const ctrl = new CameraHandsFreeController({
+        mode: cameraMode,
+        sensitivity: cameraSensitivity,
+        cooldownMs: 1450,
+        onTrigger: (ev) => triggerRef.current(ev, 'Camera'),
+        onMetrics: setCameraMetrics,
+      });
+      const stream = await ctrl.start();
+      camCtrlRef.current = ctrl;
+      setCameraStream(stream);
+      setCameraEnabled(true);
+    } catch (err) {
+      setHandsFreeError(err instanceof Error ? err.message : 'Camera access failed');
+    }
+  };
+
+  const handleCameraModeChange = (nextMode: CameraGestureMode) => {
+    setCameraMode(nextMode);
+    try {
+      localStorage.setItem('folio-camera-gesture-mode-v1', nextMode);
+    } catch {
+      // Ignore storage errors
+    }
+    camCtrlRef.current?.updateOptions({ mode: nextMode });
+  };
+
+  const toggleMic = async (overrideMode?: MicTriggerMode) => {
+    setHandsFreeError(null);
+    const activeMode = overrideMode ?? micMode;
+    if (micEnabled && !overrideMode) {
+      micCtrlRef.current?.stop();
+      micCtrlRef.current = null;
+      setMicEnabled(false);
+      setMicLevel(0);
+      setMicMatchScore(0);
+      setMicMatchedLabel('');
+      return;
+    }
+    try {
+      micCtrlRef.current?.stop();
+      const ctrl = new MicrophoneHandsFreeController({
+        mode: activeMode,
+        sensitivity: micSensitivity,
+        cooldownMs: 1400,
+        templates: allMicTemplates,
+        visiblePages: visiblePageNumbers,
+        onTrigger: (ev) => triggerRef.current(ev, 'Mic'),
+        onLevel: (lvl, matchScore, matchedLabel) => {
+          setMicLevel(lvl);
+          if (matchScore !== undefined) setMicMatchScore(matchScore);
+          if (matchedLabel !== undefined) setMicMatchedLabel(matchedLabel);
+        },
+      });
+      await ctrl.start();
+      micCtrlRef.current = ctrl;
+      setMicEnabled(true);
+    } catch (err) {
+      setMicEnabled(false);
+      setHandsFreeError(err instanceof Error ? err.message : 'Microphone access failed');
+    }
+  };
+
+  const handleMicModeChange = (nextMode: MicTriggerMode) => {
+    setMicMode(nextMode);
+    setMicMatchScore(0);
+    setMicMatchedLabel('');
+    if (micEnabled) {
+      toggleMic(nextMode).catch(() => undefined);
+    }
+  };
+
+  const handleSavePassageTemplate = (tpl: AudioTriggerTemplate) => {
+    setPassageTemplates((prev) => {
+      const next = [...prev, tpl];
+      saveScorePassageTemplates(score.id, next);
+      return next;
+    });
+  };
+
+  const handleDeletePassageTemplate = (id: string) => {
+    setPassageTemplates((prev) => {
+      const next = prev.filter((t) => t.id !== id);
+      saveScorePassageTemplates(score.id, next);
+      return next;
+    });
+  };
+
+  const handleSaveVoiceTemplate = (tpl: AudioTriggerTemplate) => {
+    setVoiceTemplates((prev) => {
+      // Replace existing phrase for the same action ('next-page' or 'prev-page')
+      const next = [...prev.filter((t) => t.action !== tpl.action), tpl];
+      saveVoicePhraseTemplates(next);
+      return next;
+    });
+  };
+
+  const handleDeleteVoiceTemplate = (id: string) => {
+    setVoiceTemplates((prev) => {
+      const next = prev.filter((t) => t.id !== id);
+      saveVoicePhraseTemplates(next);
+      return next;
+    });
+  };
+
+  const handleTriggerJump = useCallback(
+    (marker: JumpMarker) => {
+      const result = resolveJump(score.pageCount, safeLayout, spread.cursor, marker);
+      setJumpBackStack((prev) => [...prev.slice(-7), result.previousCursor]);
+      setCursor(result.newCursor);
+      setHighlightedPage(result.targetPage);
+      window.setTimeout(() => setHighlightedPage(null), 950);
+    },
+    [score.pageCount, safeLayout, spread.cursor],
+  );
+
+  const handleJumpBack = useCallback(() => {
+    setJumpBackStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setCursor(last);
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  const commitAnnotations = useCallback(
+    (next: PageAnnotations) => {
+      setUndoStack((u) => [...u.slice(-39), score.annotations]);
+      setRedoStack([]);
+      onUpdateScore({ ...score, annotations: next });
+    },
+    [score, onUpdateScore],
+  );
+
+  const handleUndo = useCallback(() => {
+    if (undoStack.length === 0) return;
+    const previous = undoStack[undoStack.length - 1];
+    setUndoStack((u) => u.slice(0, -1));
+    setRedoStack((r) => [...r, score.annotations]);
+    onUpdateScore({ ...score, annotations: previous });
+  }, [undoStack, score, onUpdateScore]);
+
+  const handleRedo = useCallback(() => {
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    setRedoStack((r) => r.slice(0, -1));
+    setUndoStack((u) => [...u, score.annotations]);
+    onUpdateScore({ ...score, annotations: next });
+  }, [redoStack, score, onUpdateScore]);
+
+  const handleAddStroke = useCallback(
+    (stroke: InkStroke) => {
+      commitAnnotations({
+        ...score.annotations,
+        strokes: [...score.annotations.strokes, stroke],
+      });
+    },
+    [commitAnnotations, score.annotations],
+  );
+
+  const handleRemoveStrokes = useCallback(
+    (ids: string[]) => {
+      const removeSet = new Set(ids);
+      commitAnnotations({
+        ...score.annotations,
+        strokes: score.annotations.strokes.filter((s) => !removeSet.has(s.id)),
+      });
+    },
+    [commitAnnotations, score.annotations],
+  );
+
+  const handleReplacePageStrokes = useCallback(
+    (pageNum: number, nextPageStrokes: InkStroke[], pushUndo: boolean) => {
+      const next: PageAnnotations = {
+        ...score.annotations,
+        strokes: [
+          ...score.annotations.strokes.filter((s) => s.page !== pageNum),
+          ...nextPageStrokes,
+        ],
+      };
+      if (pushUndo) {
+        commitAnnotations(next);
+      } else {
+        onUpdateScore({ ...score, annotations: next });
+      }
+    },
+    [commitAnnotations, onUpdateScore, score],
+  );
+
+  const handleAddSticker = useCallback(
+    (sticker: StickerItem) => {
+      commitAnnotations({
+        ...score.annotations,
+        stickers: [...score.annotations.stickers, sticker],
+      });
+    },
+    [commitAnnotations, score.annotations],
+  );
+
+  const handleRemoveSticker = useCallback(
+    (id: string) => {
+      commitAnnotations({
+        ...score.annotations,
+        stickers: score.annotations.stickers.filter((s) => s.id !== id),
+      });
+    },
+    [commitAnnotations, score.annotations],
+  );
+
+  const handleSaveTextLabel = useCallback(
+    (label: TextLabelItem) => {
+      const prevLabels = score.annotations.textLabels ?? [];
+      const exists = prevLabels.some((t) => t.id === label.id);
+      const nextLabels = exists
+        ? prevLabels.map((t) => (t.id === label.id ? label : t))
+        : [...prevLabels, label];
+      commitAnnotations({
+        ...score.annotations,
+        textLabels: nextLabels,
+      });
+    },
+    [commitAnnotations, score.annotations],
+  );
+
+  const handleRemoveTextLabel = useCallback(
+    (id: string) => {
+      commitAnnotations({
+        ...score.annotations,
+        textLabels: (score.annotations.textLabels ?? []).filter((t) => t.id !== id),
+      });
+    },
+    [commitAnnotations, score.annotations],
+  );
+
+  const handleMoveTextLabel = useCallback(
+    (id: string, x: number, y: number) => {
+      commitAnnotations({
+        ...score.annotations,
+        textLabels: (score.annotations.textLabels ?? []).map((t) =>
+          t.id === id ? { ...t, x, y } : t,
+        ),
+      });
+    },
+    [commitAnnotations, score.annotations],
+  );
+
+  const handleSaveJump = (marker: JumpMarker) => {
+    const exists = score.jumpMarkers.some((m) => m.id === marker.id);
+    const jumpMarkers = exists
+      ? score.jumpMarkers.map((m) => (m.id === marker.id ? marker : m))
+      : [...score.jumpMarkers, marker];
+    onUpdateScore({ ...score, jumpMarkers });
+  };
+
+  const handleMoveJump = useCallback(
+    (id: string, x: number, y: number) => {
+      onUpdateScore({
+        ...score,
+        jumpMarkers: score.jumpMarkers.map((m) => (m.id === id ? { ...m, x, y } : m)),
+      });
+    },
+    [score, onUpdateScore],
+  );
+
+  const handleDeleteJump = (id: string) => {
+    onUpdateScore({
+      ...score,
+      jumpMarkers: score.jumpMarkers.filter((m) => m.id !== id),
+    });
+  };
+
+  const handleLayoutChange = (layout: LayoutConfig) => {
+    onUpdateScore({
+      ...score,
+      layout: {
+        ...layout,
+        flipStep: clampFlipStep(layout.pagesPerView, layout.flipStep),
+      },
+    });
+  };
+
+  const clampPan = useCallback(
+    (nx: number, ny: number, z: number) => {
+      if (z <= 1.01) return { x: 0, y: 0 };
+      const maxX = Math.max(120, stageSize.width * (z - 1) * 0.72 + 60);
+      const maxY = Math.max(120, stageSize.height * (z - 1) * 0.72 + 60);
+      return {
+        x: Math.max(-maxX, Math.min(maxX, nx)),
+        y: Math.max(-maxY, Math.min(maxY, ny)),
+      };
+    },
+    [stageSize.width, stageSize.height],
+  );
+
+  const getSpreadOriginCenter = useCallback(() => {
+    const el = spreadContainerRef.current;
+    if (el) {
+      const box = el.getBoundingClientRect();
+      return {
+        x: box.left + box.width / 2 - panRef.current.x,
+        y: box.top + box.height / 2 - panRef.current.y,
+      };
+    }
+    const stage = stageRef.current;
+    if (stage) {
+      const rect = stage.getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    }
+    return { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+  }, []);
+
+  const applyZoom = useCallback(
+    (nextZoomRaw: number, focusClientX?: number, focusClientY?: number) => {
+      const nextZoom = Math.max(1, Math.min(3.5, Math.round(nextZoomRaw * 100) / 100));
+      const curZoom = zoomRef.current;
+      const curPan = panRef.current;
+
+      if (nextZoom <= 1.01) {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+        return;
+      }
+
+      if (focusClientX !== undefined && focusClientY !== undefined) {
+        const origin = getSpreadOriginCenter();
+        const cx = focusClientX - origin.x;
+        const cy = focusClientY - origin.y;
+        const focalX = (cx - curPan.x) / curZoom;
+        const focalY = (cy - curPan.y) / curZoom;
+        const nextPanX = cx - focalX * nextZoom;
+        const nextPanY = cy - focalY * nextZoom;
+        setZoom(nextZoom);
+        setPan(clampPan(nextPanX, nextPanY, nextZoom));
+      } else {
+        const ratio = nextZoom / curZoom;
+        setZoom(nextZoom);
+        setPan(clampPan(curPan.x * ratio, curPan.y * ratio, nextZoom));
+      }
+    },
+    [clampPan, getSpreadOriginCenter],
+  );
+
+  const resetZoom = useCallback(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  // Desktop Ctrl/Cmd + Wheel or Trackpad Pinch zoom toward cursor
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const factor = Math.exp(-e.deltaY * 0.004);
+        applyZoom(zoomRef.current * factor, e.clientX, e.clientY);
+      } else if (zoomRef.current > 1.01) {
+        e.preventDefault();
+        const cur = panRef.current;
+        setPan(clampPan(cur.x - e.deltaX, cur.y - e.deltaY, zoomRef.current));
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [applyZoom, clampPan]);
+
+  const flashHint = useCallback((text: string, durationMs = 2400) => {
+    setHintPill(text);
+    if (hintTimerRef.current !== null) window.clearTimeout(hintTimerRef.current);
+    hintTimerRef.current = window.setTimeout(() => {
+      setHintPill(null);
+      hintTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  const cycleVisibility = useCallback(() => {
+    const hasJumps = score.jumpMarkers.length > 0;
+    const jumpsOn = score.jumpMarkersVisible ?? true;
+    const annOn = score.annotationsVisible;
+
+    if (!hasJumps) {
+      const next = !annOn;
+      onUpdateScore({
+        ...score,
+        annotationsVisible: next,
+        jumpMarkersVisible: true,
+      });
+      flashHint(next ? 'Annotations Shown' : 'Annotations Hidden', 1800);
+      return;
+    }
+
+    if (annOn && jumpsOn) {
+      onUpdateScore({ ...score, annotationsVisible: false, jumpMarkersVisible: true });
+      flashHint('Ink Hidden · Jump Buttons Visible (tap again to hide all)', 2600);
+    } else if (!annOn && jumpsOn) {
+      onUpdateScore({ ...score, annotationsVisible: false, jumpMarkersVisible: false });
+      flashHint('All Hidden · Clean Sheet Music (tap to show all)', 2400);
+    } else {
+      onUpdateScore({ ...score, annotationsVisible: true, jumpMarkersVisible: true });
+      flashHint('All Shown · Annotations & Jump Buttons Visible', 2000);
+    }
+  }, [score, onUpdateScore, flashHint]);
+
+  const toggleFocusMode = useCallback(() => {
+    setFocusMode((f) => {
+      const next = !f;
+      if (next) setAnnotationMode('off');
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        layoutOpen ||
+        overviewOpen ||
+        exportOpen ||
+        infoOpen ||
+        handsFreeOpen ||
+        editingJump !== null ||
+        pendingJumpPos !== null ||
+        editingTextLabel !== null ||
+        pendingTextPos !== null
+      ) {
+        return;
+      }
+
+      if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+        e.preventDefault();
+        goNext();
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        e.preventDefault();
+        goPrev();
+      } else if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        toggleFocusMode();
+      } else if (e.key === 'g' || e.key === 'G') {
+        e.preventDefault();
+        setOverviewOpen((v) => !v);
+      } else if (e.key === 'h' || e.key === 'H') {
+        e.preventDefault();
+        cycleVisibility();
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        applyZoom(zoomRef.current + 0.35);
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        applyZoom(zoomRef.current - 0.35);
+      } else if (e.key === '0') {
+        e.preventDefault();
+        resetZoom();
+      } else if (e.key === 'Escape') {
+        if (zoomRef.current > 1.01) resetZoom();
+        else if (annotationMode !== 'off') setAnnotationMode('off');
+        else if (focusMode) setFocusMode(false);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    goNext,
+    goPrev,
+    toggleFocusMode,
+    handleUndo,
+    handleRedo,
+    annotationMode,
+    focusMode,
+    layoutOpen,
+    overviewOpen,
+    exportOpen,
+    infoOpen,
+    handsFreeOpen,
+    editingJump,
+    pendingJumpPos,
+    editingTextLabel,
+    pendingTextPos,
+    cycleVisibility,
+    applyZoom,
+    resetZoom,
+  ]);
+
+  const isInteractiveTarget = (target: EventTarget | null) =>
+    target instanceof Element &&
+    Boolean(target.closest('button, a, input, select, textarea, [role="button"]'));
+
+  // Touch long-press tooltip helper for top-bar icon buttons on iPad/tablets
+  const touchHintProps = (label: string) => ({
+    onTouchStart: () => {
+      longPressFiredRef.current = false;
+      if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = window.setTimeout(() => {
+        longPressFiredRef.current = true;
+        flashHint(label, 2200);
+      }, 450);
+    },
+    onTouchEnd: () => {
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+    },
+    onTouchMove: () => {
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+    },
+    onClickCapture: (e: React.MouseEvent) => {
+      if (longPressFiredRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        longPressFiredRef.current = false;
+      }
+    },
+  });
+
+  // Capture-phase touch tracking so focal-point 2-finger pinch-to-zoom & pan locks onto the exact spot between your fingers!
+  const handleStagePointerDownCapture = (e: React.PointerEvent) => {
+    if (e.pointerType !== 'touch' || isInteractiveTarget(e.target)) return;
+    activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activeTouchesRef.current.size >= 2) {
+      const pts = [...activeTouchesRef.current.values()];
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      const origin = getSpreadOriginCenter();
+      const curZoom = zoomRef.current;
+      const curPan = panRef.current;
+      const startRelX = midX - origin.x;
+      const startRelY = midY - origin.y;
+
+      pinchStartRef.current = {
+        dist: Math.max(12, dist),
+        zoom: curZoom,
+        originCenterX: origin.x,
+        originCenterY: origin.y,
+        focalX: (startRelX - curPan.x) / curZoom,
+        focalY: (startRelY - curPan.y) / curZoom,
+      };
+      isPinchingRef.current = true;
+      setIsPinching(true);
+      swipeStart.current = null;
+      panDragRef.current = null;
+    }
+  };
+
+  const handleStagePointerMoveCapture = (e: React.PointerEvent) => {
+    if (e.pointerType !== 'touch' || !activeTouchesRef.current.has(e.pointerId)) return;
+    activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activeTouchesRef.current.size >= 2 && pinchStartRef.current) {
+      const pts = [...activeTouchesRef.current.values()];
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      const start = pinchStartRef.current;
+      const nextZoom = Math.max(1, Math.min(3.5, start.zoom * (dist / start.dist)));
+      const curRelX = midX - start.originCenterX;
+      const curRelY = midY - start.originCenterY;
+      const nextPan =
+        nextZoom <= 1.01
+          ? { x: 0, y: 0 }
+          : clampPan(
+              curRelX - start.focalX * nextZoom,
+              curRelY - start.focalY * nextZoom,
+              nextZoom,
+            );
+
+      // Update GPU transform immediately & coalesce React state to 1 update per display frame (zero jank!)
+      if (spreadContainerRef.current) {
+        spreadContainerRef.current.style.transform = `translate3d(${nextPan.x}px, ${nextPan.y}px, 0) scale(${nextZoom})`;
+      }
+      zoomRef.current = nextZoom;
+      panRef.current = nextPan;
+      pendingPinchTransformRef.current = { zoom: nextZoom, pan: nextPan };
+      if (pinchRafRef.current === null) {
+        pinchRafRef.current = requestAnimationFrame(() => {
+          pinchRafRef.current = null;
+          const pending = pendingPinchTransformRef.current;
+          if (pending) {
+            setZoom(pending.zoom);
+            setPan(pending.pan);
+          }
+        });
+      }
+    }
+  };
+
+  const handleStagePointerUpCapture = (e: React.PointerEvent) => {
+    if (e.pointerType !== 'touch') return;
+    activeTouchesRef.current.delete(e.pointerId);
+    if (activeTouchesRef.current.size < 2) {
+      pinchStartRef.current = null;
+      if (activeTouchesRef.current.size === 0 && isPinchingRef.current) {
+        if (pinchRafRef.current !== null) {
+          cancelAnimationFrame(pinchRafRef.current);
+          pinchRafRef.current = null;
+        }
+        const pending = pendingPinchTransformRef.current;
+        if (pending) {
+          pendingPinchTransformRef.current = null;
+          setZoom(pending.zoom <= 1.02 ? 1 : pending.zoom);
+          setPan(pending.zoom <= 1.02 ? { x: 0, y: 0 } : pending.pan);
+        }
+        isPinchingRef.current = false;
+        setIsPinching(false);
+      }
+    }
+  };
+
+  const handleStagePointerDown = (e: React.PointerEvent) => {
+    if (isInteractiveTarget(e.target) || isPinchingRef.current) return;
+
+    // Pan when zoomed in (or middle-click/Alt+drag even while annotating)
+    const allowPanDrag =
+      e.button === 1 ||
+      e.altKey ||
+      (zoomRef.current > 1.01 &&
+        (annotationMode === 'off' || (pencilOnly && e.pointerType === 'touch')));
+
+    if (allowPanDrag) {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      panDragRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        originPanX: panRef.current.x,
+        originPanY: panRef.current.y,
+        moved: false,
+      };
+      return;
+    }
+
+    if (annotationMode !== 'off') return;
+    swipeStart.current = { x: e.clientX, y: e.clientY, t: performance.now() };
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent) => {
+    if (isPinchingRef.current) return;
+
+    // Single-finger / mouse pan drag when zoomed
+    if (panDragRef.current && panDragRef.current.pointerId === e.pointerId) {
+      const dx = e.clientX - panDragRef.current.startX;
+      const dy = e.clientY - panDragRef.current.startY;
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+        panDragRef.current.moved = true;
+      }
+      setPan(
+        clampPan(
+          panDragRef.current.originPanX + dx,
+          panDragRef.current.originPanY + dy,
+          zoomRef.current,
+        ),
+      );
+    }
+  };
+
+  const handleStagePointerUp = (e: React.PointerEvent) => {
+    if (panDragRef.current && panDragRef.current.pointerId === e.pointerId) {
+      const didMove = panDragRef.current.moved;
+      panDragRef.current = null;
+      if (didMove) return;
+    }
+
+    if (
+      isPinchingRef.current ||
+      annotationMode !== 'off' ||
+      !swipeStart.current ||
+      isInteractiveTarget(e.target) ||
+      zoomRef.current > 1.01
+    ) {
+      swipeStart.current = null;
+      return;
+    }
+    const start = swipeStart.current;
+    swipeStart.current = null;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    const dt = performance.now() - start.t;
+
+    if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 600) {
+      if (dx < 0) goNext();
+      else goPrev();
+      return;
+    }
+
+    if (Math.abs(dx) < 12 && Math.abs(dy) < 12 && dt < 350) {
+      const ratio = e.clientX / Math.max(1, window.innerWidth);
+      // Fast taps ALWAYS flip pages cleanly — never accidentally toggle Focus Mode!
+      if (ratio < 0.4) {
+        goPrev();
+      } else {
+        goNext();
+      }
+    }
+  };
+
+  const handleMetronomeConfigChange = useCallback(
+    (next: MetronomeConfig) => {
+      onUpdateScore({ ...score, metronome: next });
+    },
+    [score, onUpdateScore],
+  );
+
+  const handleLogAttempt = useCallback(
+    (attempt: PracticeAttempt) => {
+      onUpdateScore({
+        ...score,
+        practiceLog: [...score.practiceLog, attempt],
+      });
+    },
+    [score, onUpdateScore],
+  );
+
+  const handleDeleteAttempt = useCallback(
+    (id: string) => {
+      onUpdateScore({
+        ...score,
+        practiceLog: score.practiceLog.filter((a) => a.id !== id),
+      });
+    },
+    [score, onUpdateScore],
+  );
+
+  const handleVisualBeatFlash = useCallback((accent: BeatAccent) => {
+    setBeatFlash(accent);
+    window.setTimeout(() => setBeatFlash(null), 110);
+  }, []);
+
+  const pageLabel =
+    spread.slots.length === 0
+      ? ''
+      : spread.slots.length === 1
+        ? `Page ${spread.slots[0].pageNumber}`
+        : `Pages ${spread.slots.map((s) => s.pageNumber).join('–')}`;
+
+  const handsFreeActive = cameraEnabled || micEnabled;
+
+  return (
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] select-none">
+      {!focusMode && (
+        <header className="relative z-40 flex h-13 shrink-0 items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 px-2 sm:gap-2 sm:px-3 backdrop-blur-md">
+          <div className="flex max-w-[44%] shrink-0 items-center gap-1 sm:max-w-[38%] sm:gap-1.5">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Back to Library"
+              title="Back to Library"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--bg-canvas)]/70 hover:bg-[var(--bg-elevated)] sm:h-8 sm:w-8 sm:bg-transparent"
+            >
+              <ChevronLeft className="h-5 w-5" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="truncate text-xs font-semibold leading-tight sm:text-sm">
+                {score.title}
+              </h1>
+              <p className="truncate text-[10px] text-[var(--text-muted)] sm:text-[11px]">
+                {pageLabel}
+                {safeLayout.flipOrder ? ' · Custom timeline' : ''}
+              </p>
+            </div>
+          </div>
+
+          <div className="h-5 w-px shrink-0 bg-[var(--border-subtle)] sm:hidden" />
+
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <div
+              ref={topBarScrollRef}
+              onScroll={updateTopBarScroll}
+              className={`folio-no-scrollbar flex min-w-0 flex-1 items-center overflow-x-auto py-1 ${
+                topBarScroll.canRight ? 'pr-7' : ''
+              } ${topBarScroll.canLeft ? 'pl-7' : ''}`}
+            >
+              <div className="ml-auto flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              {...touchHintProps(score.favorite ? 'Remove from Favorites' : 'Add to Favorites')}
+              onClick={() => onUpdateScore({ ...score, favorite: !score.favorite })}
+              title={score.favorite ? 'Remove Favorite' : 'Favorite'}
+              aria-label="Toggle Favorite"
+              className={`flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)] ${
+                score.favorite ? 'text-amber-500' : ''
+              }`}
+            >
+              <Star className={`h-4 w-4 ${score.favorite ? 'fill-current' : ''}`} />
+            </button>
+
+            <button
+              type="button"
+              {...touchHintProps('Score Details & Tags')}
+              onClick={() => setInfoOpen(true)}
+              title="Score Details & Tags"
+              aria-label="Score Details & Tags"
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs font-medium hover:bg-[var(--bg-elevated)]"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span className="hidden sm:inline">Details &amp; Tags</span>
+            </button>
+
+            <button
+              type="button"
+              {...touchHintProps('All Pages Overview')}
+              onClick={() => setOverviewOpen(true)}
+              title="All Pages Overview (G)"
+              aria-label="All Pages Overview"
+              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+            >
+              <Grid2x2 className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              {...touchHintProps('Page Layout & Visual Flip Timeline')}
+              onClick={() => setLayoutOpen(true)}
+              title="Page Layout & Visual Flip Timeline"
+              aria-label="Page Layout & Visual Flip Timeline"
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent)]/12 px-3 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent)]/20"
+            >
+              <LayoutGrid className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>Layout</span>
+              <span className="hidden rounded-full bg-[var(--bg-surface)]/80 px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent)] md:inline">
+                {safeLayout.pagesPerView}-up · +{safeLayout.flipStep}
+              </span>
+            </button>
+
+            {/* Compact Zoom Controls */}
+            <div className="hidden items-center rounded-full bg-[var(--bg-elevated)] p-0.5 sm:flex">
+              <button
+                type="button"
+                disabled={zoom <= 1.01}
+                onClick={() => applyZoom(zoom - 0.35)}
+                title="Zoom Out (-)"
+                aria-label="Zoom Out"
+                className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--bg-surface)] disabled:opacity-30"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={resetZoom}
+                title="Reset Zoom to 100% (0)"
+                aria-label="Reset Zoom"
+                className="min-w-10 px-1 text-center text-[11px] font-semibold tabular-nums hover:text-[var(--accent)]"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                disabled={zoom >= 3.49}
+                onClick={() => applyZoom(zoom + 0.35)}
+                title="Zoom In (+)"
+                aria-label="Zoom In"
+                className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--bg-surface)] disabled:opacity-30"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setMetronomeOpen((v) => !v)}
+              title="Metronome & Practice Progress"
+              aria-label="Metronome & Practice Progress"
+              className={`inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold transition-colors ${
+                metronomeRunning
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : metronomeOpen
+                    ? 'bg-[var(--bg-elevated)] ring-1 ring-[var(--accent)]'
+                    : 'hover:bg-[var(--bg-elevated)]'
+              }`}
+            >
+              <Timer className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">
+                {(score.metronome ?? DEFAULT_METRONOME).bpm} BPM
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHandsFreeOpen(true)}
+              title="Hands-Free Turning (Camera / Mic)"
+              aria-label="Hands-Free Turning"
+              className={`relative flex h-8 items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors ${
+                handsFreeActive
+                  ? 'bg-emerald-600 text-white'
+                  : 'hover:bg-[var(--bg-elevated)]'
+              }`}
+            >
+              {cameraEnabled ? (
+                <Camera className="h-3.5 w-3.5" />
+              ) : (
+                <Mic className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden md:inline">Hands-Free</span>
+            </button>
+
+            <button
+              type="button"
+              {...touchHintProps('Themes & Appearance')}
+              onClick={onOpenThemes}
+              title="Themes & Appearance"
+              aria-label="Open Themes"
+              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+            >
+              <Palette className="h-4 w-4 text-[var(--accent)]" />
+            </button>
+
+            <button
+              type="button"
+              {...touchHintProps('Keep Screen Awake')}
+              onClick={() =>
+                setWakeLockActive((v) => {
+                  const next = !v;
+                  flashHint(next ? 'Keep Screen Awake ON' : 'Keep Screen Awake OFF');
+                  return next;
+                })
+              }
+              title={wakeLockActive ? 'Keep Screen Awake: On' : 'Keep Screen Awake: Off'}
+              aria-label="Toggle Keep Screen Awake"
+              aria-pressed={wakeLockActive}
+              className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+                wakeLockActive
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'hover:bg-[var(--bg-elevated)]'
+              }`}
+            >
+              <Coffee className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              {...touchHintProps('Share / AirDrop Score')}
+              onClick={onShareScore}
+              title="Share Score"
+              aria-label="Share Score"
+              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+            >
+              <Share2 className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              {...touchHintProps('Download PDF')}
+              onClick={() => setExportOpen(true)}
+              title="Download PDF"
+              aria-label="Download PDF"
+              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+            >
+              <Download className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              {...touchHintProps('Focus Mode (Hide Toolbars)')}
+              onClick={toggleFocusMode}
+              title="Focus Mode (F)"
+              aria-label="Enter Focus Mode"
+              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+            >
+              <Maximize2 className="h-4 w-4" />
+            </button>
+              </div>
+            </div>
+
+            {/* Obvious mobile left/right fade + tappable chevron cues ONLY when toolbar overflows */}
+            {topBarScroll.canLeft && (
+              <div className="pointer-events-none absolute inset-y-0 left-0 z-10 flex items-center bg-gradient-to-r from-[var(--bg-surface)] via-[var(--bg-surface)]/90 to-transparent pr-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    topBarScrollRef.current?.scrollBy({ left: -140, behavior: 'smooth' })
+                  }
+                  aria-label="Scroll toolbar left"
+                  className="pointer-events-auto flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--accent)] shadow-sm ring-1 ring-[var(--accent)]/45 active:scale-90"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+            {topBarScroll.canRight && (
+              <div className="pointer-events-none absolute inset-y-0 right-0 z-10 flex items-center bg-gradient-to-l from-[var(--bg-surface)] via-[var(--bg-surface)]/90 to-transparent pl-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    topBarScrollRef.current?.scrollBy({ left: 140, behavior: 'smooth' })
+                  }
+                  aria-label="Scroll toolbar right"
+                  className="pointer-events-auto flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--accent)] shadow-sm ring-1 ring-[var(--accent)]/45 active:scale-90"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Subtle horizontal scroll position bar under the toolbar ONLY when scrollable */}
+            {(topBarScroll.canLeft || topBarScroll.canRight) && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute right-1 bottom-0.5 left-1 h-[2.5px] overflow-hidden rounded-full bg-[var(--border-subtle)]"
+              >
+                <div
+                  style={{
+                    left: `${topBarScroll.thumbLeftPct}%`,
+                    width: `${Math.max(18, topBarScroll.thumbWidthPct)}%`,
+                  }}
+                  className="absolute inset-y-0 rounded-full bg-[var(--accent)]/85 transition-[left,width] duration-100"
+                />
+              </div>
+            )}
+          </div>
+        </header>
+      )}
+
+      <main
+        ref={stageRef}
+        onPointerDownCapture={handleStagePointerDownCapture}
+        onPointerMoveCapture={handleStagePointerMoveCapture}
+        onPointerUpCapture={handleStagePointerUpCapture}
+        onPointerCancelCapture={handleStagePointerUpCapture}
+        onPointerDown={handleStagePointerDown}
+        onPointerMove={handleStagePointerMove}
+        onPointerUp={handleStagePointerUp}
+        onPointerCancel={handleStagePointerUp}
+        className={`relative flex flex-1 items-center justify-center overflow-hidden touch-none ${
+          focusMode ? 'p-2' : 'px-4 pt-3 pb-32'
+        } ${zoom > 1.01 && annotationMode === 'off' ? 'cursor-grab active:cursor-grabbing' : ''}`}
+      >
+        {docError ? (
+          <div className="max-w-md rounded-2xl border border-red-500/30 bg-[var(--bg-surface)] p-6 text-center">
+            <p className="text-sm font-semibold text-red-500">Could not open PDF</p>
+            <p className="mt-1.5 text-xs text-[var(--text-muted)]">{docError}</p>
+          </div>
+        ) : (
+          <div
+            ref={spreadContainerRef}
+            style={{
+              gap: `${gapPx}px`,
+              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+              transformOrigin: 'center center',
+            }}
+            className={`flex items-center justify-center will-change-transform ${
+              safeLayout.orientation === 'vertical' ? 'flex-col' : 'flex-row'
+            }`}
+          >
+            {spread.slots.map((slot, slotIdx) => (
+              <PageCanvas
+                key={slotIdx}
+                pageNumber={slot.pageNumber}
+                engine={engine}
+                docReady={docReady}
+                targetCssWidth={pageTargetW}
+                maxCssHeight={pageMaxH}
+                zoom={zoom}
+                isPinching={isPinching}
+                annotationsVisible={score.annotationsVisible}
+                jumpMarkersVisible={score.jumpMarkersVisible ?? true}
+                annotationMode={annotationMode}
+                strokeColor={strokeColor}
+                strokeWidth={strokeWidth}
+                eraserMode={eraserMode}
+                eraserRadius={eraserRadius}
+                pencilOnly={pencilOnly}
+                activeSticker={activeSticker}
+                strokes={score.annotations.strokes.filter(
+                  (s) => s.page === slot.pageNumber,
+                )}
+                stickers={score.annotations.stickers.filter(
+                  (s) => s.page === slot.pageNumber,
+                )}
+                textLabels={(score.annotations.textLabels ?? []).filter(
+                  (t) => t.page === slot.pageNumber,
+                )}
+                jumpMarkers={score.jumpMarkers.filter(
+                  (m) => m.sourcePage === slot.pageNumber,
+                )}
+                isHighlighted={highlightedPage === slot.pageNumber}
+                onAddStroke={handleAddStroke}
+                onRemoveStrokes={handleRemoveStrokes}
+                onReplacePageStrokes={handleReplacePageStrokes}
+                onAddSticker={handleAddSticker}
+                onRemoveSticker={handleRemoveSticker}
+                onRequestPlaceText={(page, x, y) => {
+                  setEditingTextLabel(null);
+                  setPendingTextPos({ page, x, y });
+                }}
+                onEditTextLabel={(label) => {
+                  setPendingTextPos(null);
+                  setEditingTextLabel(label);
+                }}
+                onRemoveTextLabel={handleRemoveTextLabel}
+                onMoveTextLabel={handleMoveTextLabel}
+                onTriggerJump={handleTriggerJump}
+                onRequestPlaceJump={(sourcePage, x, y) => {
+                  setEditingJump(null);
+                  setPendingJumpPos({ sourcePage, x, y });
+                }}
+                onEditJump={(marker) => {
+                  setPendingJumpPos(null);
+                  setEditingJump(marker);
+                }}
+                onMoveJump={handleMoveJump}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Side Prev/Next buttons stay accessible even while placing Jump buttons, Text labels, or Annotating */}
+        {!focusMode && (
+          <>
+            {spread.canPrev && (
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  if (e.button !== 0 && e.pointerType === 'mouse') return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  goPrev();
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (e.detail === 0) goPrev();
+                }}
+                aria-label="Previous spread"
+                className="absolute top-1/2 left-3 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--bg-surface)]/80 text-[var(--text-primary)] shadow-md ring-1 ring-[var(--border-subtle)] backdrop-blur-xs transition-opacity hover:bg-[var(--bg-surface)] active:scale-95"
+              >
+                <ChevronLeft className="h-5 w-5" />
+              </button>
+            )}
+            {spread.canNext && (
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  if (e.button !== 0 && e.pointerType === 'mouse') return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  goNext();
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (e.detail === 0) goNext();
+                }}
+                aria-label="Next spread"
+                className="absolute top-1/2 right-3 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--bg-surface)]/80 text-[var(--text-primary)] shadow-md ring-1 ring-[var(--border-subtle)] backdrop-blur-xs transition-opacity hover:bg-[var(--bg-surface)] active:scale-95"
+              >
+                <ChevronRight className="h-5 w-5" />
+              </button>
+            )}
+          </>
+        )}
+
+        {jumpBackStack.length > 0 && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleJumpBack();
+            }}
+            className="absolute top-3 left-3 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-surface)]/92 px-3 py-1.5 text-xs font-semibold shadow-lg ring-1 ring-[var(--border-subtle)] backdrop-blur-md hover:bg-[var(--bg-elevated)]"
+          >
+            <RotateCcw className="h-3.5 w-3.5 text-[var(--accent)]" />
+            Jump Back
+          </button>
+        )}
+
+        {handsFreeBadge && (
+          <div className="pointer-events-none absolute top-3 left-1/2 z-30 -translate-x-1/2 rounded-full bg-emerald-600 px-3.5 py-1 text-xs font-semibold text-white shadow-lg">
+            {handsFreeBadge}
+          </div>
+        )}
+
+        {/* Touch-friendly status & long-press tooltip pill */}
+        {hintPill && !handsFreeBadge && (
+          <div className="pointer-events-none absolute top-3 left-1/2 z-40 max-w-[90vw] -translate-x-1/2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 py-1.5 text-center text-xs font-semibold text-[var(--text-primary)] shadow-xl backdrop-blur-md">
+            {hintPill}
+          </div>
+        )}
+
+        {/* Visual Metronome Beat Flash Ring */}
+        {beatFlash && (
+          <div
+            className={`pointer-events-none absolute inset-1 z-20 rounded-xl border-4 transition-opacity ${
+              beatFlash === 'accent'
+                ? 'border-amber-400/80'
+                : 'border-emerald-400/55'
+            }`}
+          />
+        )}
+
+        {/* Floating 1-tap Reset Zoom pill whenever zoomed in (also accessible on mobile/Focus Mode) */}
+        {zoom > 1.01 && (
+          <div className="absolute right-4 bottom-20 z-30 flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 px-2 py-1 text-xs font-semibold shadow-lg backdrop-blur-md">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                applyZoom(zoom - 0.35);
+              }}
+              aria-label="Zoom out"
+              className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                resetZoom();
+              }}
+              className="rounded-full px-2 py-1 tabular-nums hover:bg-[var(--bg-elevated)]"
+              title="Reset to 100%"
+            >
+              {Math.round(zoom * 100)}% · Reset
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                applyZoom(zoom + 0.35);
+              }}
+              aria-label="Zoom in"
+              className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {focusMode && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setFocusMode(false);
+            }}
+            aria-label="Exit Focus Mode"
+            title="Exit Focus Mode (F or tap center)"
+            className="absolute top-3 right-3 z-30 flex h-8 w-8 items-center justify-center rounded-full bg-black/30 text-white/75 opacity-35 backdrop-blur-xs transition-opacity hover:opacity-100"
+          >
+            <Minimize2 className="h-4 w-4" />
+          </button>
+        )}
+
+        {!focusMode && annotationMode === 'jump' && (
+          <div className="pointer-events-none absolute top-3 left-1/2 z-30 max-w-[92vw] -translate-x-1/2 rounded-full bg-[var(--accent)] px-3.5 py-1 text-center text-xs font-semibold text-[var(--accent-fg)] shadow-md">
+            Tap anywhere on a page to place a Jump button · Tap to edit or drag to move
+          </div>
+        )}
+
+        {!focusMode && annotationMode === 'text' && (
+          <div className="pointer-events-none absolute top-3 left-1/2 z-30 max-w-[92vw] -translate-x-1/2 rounded-full bg-[var(--accent)] px-3.5 py-1 text-center text-xs font-semibold text-[var(--accent-fg)] shadow-md">
+            Tap anywhere on a page to add a Text Label · Tap to edit or drag to move
+          </div>
+        )}
+      </main>
+
+      {/* Quick Page Number Strip + Pinned Spatial Overview Launcher (visible while reading AND while placing Jump/Text!) */}
+      {!focusMode &&
+        (annotationMode === 'off' || annotationMode === 'jump' || annotationMode === 'text') &&
+        activeSequence.length > 1 && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+          className="pointer-events-none fixed inset-x-0 bottom-[78px] z-20 flex justify-center px-3"
+        >
+          <div className="pointer-events-auto flex max-w-[min(92vw,680px)] items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/88 py-1 pr-2 pl-2 shadow-md backdrop-blur-md">
+            <button
+              type="button"
+              {...touchHintProps('All Pages Overview (G)')}
+              onClick={() => setOverviewOpen(true)}
+              title="All Pages Overview (G)"
+              aria-label="All Pages Overview"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            >
+              <Grid2x2 className="h-3.5 w-3.5" />
+            </button>
+            <div className="mx-1.5 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
+            <div
+              ref={pageStripRef}
+              onWheel={(e) => {
+                if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                  e.currentTarget.scrollLeft += e.deltaY;
+                }
+              }}
+              className="folio-no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto"
+            >
+              {pageStripItems.map((item) => {
+                if (item.type === 'ellipsis') {
+                  return (
+                    <span
+                      key={item.key}
+                      className="px-1 text-[10px] font-semibold text-[var(--text-muted)] opacity-60 select-none"
+                    >
+                      …
+                    </span>
+                  );
+                }
+                const { seqIdx, pageNum } = item;
+                const isCurrent = visibleSequenceIndices.has(seqIdx);
+                return (
+                  <button
+                    key={`${seqIdx}-${pageNum}`}
+                    type="button"
+                    onClick={() => jumpToSequenceIndex(seqIdx)}
+                    aria-current={isCurrent ? 'page' : undefined}
+                    className={`flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums transition-colors ${
+                      isCurrent
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs'
+                        : 'text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {pageNum}
+                  </button>
+                );
+              })}
+            </div>
+            {activeSequence.length > 20 && (
+              <>
+                <div className="mx-1.5 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
+                {pageJumpOpen ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const n = parseInt(pageJumpDraft, 10);
+                      if (!Number.isNaN(n)) {
+                        const targetIdx = activeSequence.indexOf(n);
+                        if (targetIdx >= 0) jumpToSequenceIndex(targetIdx);
+                        else jumpToSequenceIndex(Math.max(0, Math.min(activeSequence.length - 1, n - 1)));
+                      }
+                      setPageJumpOpen(false);
+                      setPageJumpDraft('');
+                    }}
+                    className="flex shrink-0 items-center gap-1"
+                  >
+                    <input
+                      type="number"
+                      min={1}
+                      max={score.pageCount}
+                      value={pageJumpDraft}
+                      onChange={(e) => setPageJumpDraft(e.target.value)}
+                      onBlur={() => {
+                        setPageJumpOpen(false);
+                        setPageJumpDraft('');
+                      }}
+                      placeholder={`1-${score.pageCount}`}
+                      autoFocus
+                      className="w-16 rounded-full border border-[var(--accent)] bg-[var(--bg-canvas)] px-2 py-0.5 text-center text-[11px] font-semibold tabular-nums outline-none"
+                    />
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPageJumpDraft(String(spread.slots[0]?.pageNumber ?? 1));
+                      setPageJumpOpen(true);
+                    }}
+                    title="Type a page number to jump directly"
+                    className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  >
+                    Go…
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!focusMode && (
+        <AnnotationDock
+          mode={annotationMode}
+          onModeChange={setAnnotationMode}
+          color={strokeColor}
+          onColorChange={setStrokeColor}
+          width={strokeWidth}
+          onWidthChange={setStrokeWidth}
+          eraserMode={eraserMode}
+          onEraserModeChange={setEraserMode}
+          eraserRadius={eraserRadius}
+          onEraserRadiusChange={setEraserRadius}
+          pencilOnly={pencilOnly}
+          onPencilOnlyChange={(next) => {
+            setPencilOnly(next);
+            flashHint(
+              next
+                ? 'Pencil Only ON · Palm rejected; fingers pan & zoom'
+                : 'Finger + Pencil ON · Pinch with 2 fingers to zoom',
+              2800,
+            );
+          }}
+          annotationsVisible={score.annotationsVisible}
+          jumpMarkersVisible={score.jumpMarkersVisible ?? true}
+          hasJumpMarkers={score.jumpMarkers.length > 0}
+          onCycleVisibility={cycleVisibility}
+          activeSticker={activeSticker}
+          onSelectSticker={setActiveSticker}
+          canUndo={undoStack.length > 0}
+          canRedo={redoStack.length > 0}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+        />
+      )}
+
+      <PageOverviewModal
+        open={overviewOpen}
+        scoreTitle={score.title}
+        sequence={activeSequence}
+        visibleSequenceIndices={visibleSequenceIndices}
+        annotations={score.annotations}
+        annotationsVisible={score.annotationsVisible}
+        engine={engine}
+        onJumpToIndex={jumpToSequenceIndex}
+        onClose={() => setOverviewOpen(false)}
+      />
+
+      <LayoutModal
+        open={layoutOpen}
+        totalPages={score.pageCount}
+        layout={safeLayout}
+        annotations={score.annotations}
+        annotationsVisible={score.annotationsVisible}
+        engine={engine}
+        onChange={handleLayoutChange}
+        onClose={() => setLayoutOpen(false)}
+      />
+
+      <MetronomePanel
+        open={metronomeOpen}
+        scoreTitle={score.title}
+        config={score.metronome ?? DEFAULT_METRONOME}
+        practiceLog={score.practiceLog}
+        sessionId={sessionId}
+        onConfigChange={handleMetronomeConfigChange}
+        onLogAttempt={handleLogAttempt}
+        onDeleteAttempt={handleDeleteAttempt}
+        onVisualBeatFlash={handleVisualBeatFlash}
+        onRunningChange={setMetronomeRunning}
+        onClose={() => setMetronomeOpen(false)}
+      />
+
+      <ScoreInfoModal
+        open={infoOpen}
+        score={score}
+        playlists={playlists}
+        availableTags={availableTags}
+        onTagsChanged={onTagsChanged}
+        onSave={onUpdateScore}
+        onClose={() => setInfoOpen(false)}
+      />
+
+      <HandsFreeModal
+        open={handsFreeOpen}
+        currentPage={spread.slots[0]?.pageNumber ?? 1}
+        cameraEnabled={cameraEnabled}
+        cameraMode={cameraMode}
+        cameraStream={cameraStream}
+        cameraSensitivity={cameraSensitivity}
+        cameraMetrics={cameraMetrics}
+        micEnabled={micEnabled}
+        micMode={micMode}
+        micSensitivity={micSensitivity}
+        micLevel={micLevel}
+        micMatchScore={micMatchScore}
+        micMatchedLabel={micMatchedLabel}
+        passageTemplates={passageTemplates}
+        voiceTemplates={voiceTemplates}
+        error={handsFreeError}
+        onToggleCamera={toggleCamera}
+        onCameraModeChange={handleCameraModeChange}
+        onCameraSensitivityChange={(v) => {
+          setCameraSensitivity(v);
+          camCtrlRef.current?.updateOptions({ sensitivity: v });
+        }}
+        onToggleMic={() => toggleMic()}
+        onMicModeChange={handleMicModeChange}
+        onMicSensitivityChange={(v) => {
+          setMicSensitivity(v);
+          micCtrlRef.current?.updateOptions({ sensitivity: v });
+        }}
+        onSavePassageTemplate={handleSavePassageTemplate}
+        onDeletePassageTemplate={handleDeletePassageTemplate}
+        onSaveVoiceTemplate={handleSaveVoiceTemplate}
+        onDeleteVoiceTemplate={handleDeleteVoiceTemplate}
+        onClose={() => setHandsFreeOpen(false)}
+      />
+
+      <JumpMarkerModal
+        open={editingJump !== null || pendingJumpPos !== null}
+        totalPages={score.pageCount}
+        initial={editingJump}
+        pendingPlacement={pendingJumpPos}
+        onSave={handleSaveJump}
+        onDelete={handleDeleteJump}
+        onClose={() => {
+          setEditingJump(null);
+          setPendingJumpPos(null);
+        }}
+      />
+
+      <TextLabelModal
+        open={editingTextLabel !== null || pendingTextPos !== null}
+        initial={editingTextLabel}
+        pendingPlacement={pendingTextPos}
+        onSave={handleSaveTextLabel}
+        onDelete={handleRemoveTextLabel}
+        onClose={() => {
+          setEditingTextLabel(null);
+          setPendingTextPos(null);
+        }}
+      />
+
+      {pdfBytes && (
+        <ExportDialog
+          open={exportOpen}
+          score={score}
+          pdfBytes={pdfBytes}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
+    </div>
+  );
+};

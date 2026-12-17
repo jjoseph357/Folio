@@ -1,0 +1,821 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Check,
+  CornerUpRight,
+  Eraser,
+  Eye,
+  EyeOff,
+  Highlighter,
+  Pen,
+  Pencil,
+  Plus,
+  Redo2,
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+  Tablet,
+  Type,
+  Undo2,
+  X,
+} from 'lucide-react';
+import {
+  STICKER_PRESETS,
+  type AnnotationMode,
+  type StickerPreset,
+} from '../types/score';
+
+export type EraserMode = 'stroke' | 'area';
+
+interface AnnotationDockProps {
+  mode: AnnotationMode;
+  onModeChange: (mode: AnnotationMode) => void;
+  color: string;
+  onColorChange: (color: string) => void;
+  width: number;
+  onWidthChange: (width: number) => void;
+  eraserMode: EraserMode;
+  onEraserModeChange: (mode: EraserMode) => void;
+  eraserRadius: number;
+  onEraserRadiusChange: (radius: number) => void;
+  pencilOnly: boolean;
+  onPencilOnlyChange: (val: boolean) => void;
+  annotationsVisible: boolean;
+  jumpMarkersVisible: boolean;
+  hasJumpMarkers: boolean;
+  onCycleVisibility: () => void;
+  activeSticker: StickerPreset;
+  onSelectSticker: (preset: StickerPreset) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+}
+
+const DEFAULT_INK_COLORS = ['#1e293b', '#dc2626', '#2563eb', '#059669', '#7c3aed'];
+const DEFAULT_HIGHLIGHTER_COLORS = ['#fde047', '#fb923c', '#f472b6', '#4ade80', '#38bdf8'];
+
+type SizedToolKey = 'pen' | 'pencil' | 'highlighter' | 'eraser';
+type ColorToolKey = 'pen' | 'pencil' | 'highlighter' | 'sticker';
+
+const SIZE_RANGES: Record<
+  SizedToolKey,
+  { min: number; max: number; step: number; defaults: number[] }
+> = {
+  pen: { min: 0.0014, max: 0.012, step: 0.0004, defaults: [0.0024, 0.0042, 0.0072] },
+  pencil: { min: 0.0018, max: 0.014, step: 0.0004, defaults: [0.003, 0.005, 0.0082] },
+  highlighter: { min: 0.01, max: 0.055, step: 0.002, defaults: [0.016, 0.026, 0.038] },
+  eraser: { min: 0.008, max: 0.06, step: 0.002, defaults: [0.014, 0.024, 0.042] },
+};
+
+const FAV_COLORS_KEY = 'folio-fav-colors-v1';
+const FAV_SIZES_KEY = 'folio-fav-sizes-v1';
+const LAST_TOOL_PREFS_KEY = 'folio-tool-prefs-v1';
+
+interface SavedColors {
+  ink: string[];
+  highlighter: string[];
+}
+
+type SavedSizes = Record<SizedToolKey, number[]>;
+
+interface LastToolPrefs {
+  colors: Partial<Record<ColorToolKey, string>>;
+  sizes: Partial<Record<SizedToolKey, number>>;
+}
+
+function loadSavedColors(): SavedColors {
+  try {
+    const raw = localStorage.getItem(FAV_COLORS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SavedColors>;
+      return {
+        ink:
+          Array.isArray(parsed.ink) && parsed.ink.length ? parsed.ink : [...DEFAULT_INK_COLORS],
+        highlighter:
+          Array.isArray(parsed.highlighter) && parsed.highlighter.length
+            ? parsed.highlighter
+            : [...DEFAULT_HIGHLIGHTER_COLORS],
+      };
+    }
+  } catch {
+    // Use defaults
+  }
+  return { ink: [...DEFAULT_INK_COLORS], highlighter: [...DEFAULT_HIGHLIGHTER_COLORS] };
+}
+
+function loadSavedSizes(): SavedSizes {
+  const fallback: SavedSizes = {
+    pen: [...SIZE_RANGES.pen.defaults],
+    pencil: [...SIZE_RANGES.pencil.defaults],
+    highlighter: [...SIZE_RANGES.highlighter.defaults],
+    eraser: [...SIZE_RANGES.eraser.defaults],
+  };
+  try {
+    const raw = localStorage.getItem(FAV_SIZES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SavedSizes>;
+      return {
+        pen: Array.isArray(parsed.pen) && parsed.pen.length ? parsed.pen : fallback.pen,
+        pencil:
+          Array.isArray(parsed.pencil) && parsed.pencil.length ? parsed.pencil : fallback.pencil,
+        highlighter:
+          Array.isArray(parsed.highlighter) && parsed.highlighter.length
+            ? parsed.highlighter
+            : fallback.highlighter,
+        eraser:
+          Array.isArray(parsed.eraser) && parsed.eraser.length ? parsed.eraser : fallback.eraser,
+      };
+    }
+  } catch {
+    // Use defaults
+  }
+  return fallback;
+}
+
+function loadLastToolPrefs(): LastToolPrefs {
+  try {
+    const raw = localStorage.getItem(LAST_TOOL_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<LastToolPrefs>;
+      return {
+        colors: parsed.colors && typeof parsed.colors === 'object' ? parsed.colors : {},
+        sizes: parsed.sizes && typeof parsed.sizes === 'object' ? parsed.sizes : {},
+      };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return { colors: {}, sizes: {} };
+}
+
+export const AnnotationDock: React.FC<AnnotationDockProps> = ({
+  mode,
+  onModeChange,
+  color,
+  onColorChange,
+  width,
+  onWidthChange,
+  eraserMode,
+  onEraserModeChange,
+  eraserRadius,
+  onEraserRadiusChange,
+  pencilOnly,
+  onPencilOnlyChange,
+  annotationsVisible,
+  jumpMarkersVisible,
+  hasJumpMarkers,
+  onCycleVisibility,
+  activeSticker,
+  onSelectSticker,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+}) => {
+  const [favColors, setFavColors] = useState<SavedColors>(loadSavedColors);
+  const [favSizes, setFavSizes] = useState<SavedSizes>(loadSavedSizes);
+  const [lastToolPrefs, setLastToolPrefs] = useState<LastToolPrefs>(loadLastToolPrefs);
+  const [editingSaved, setEditingSaved] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FAV_COLORS_KEY, JSON.stringify(favColors));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [favColors]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FAV_SIZES_KEY, JSON.stringify(favSizes));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [favSizes]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LAST_TOOL_PREFS_KEY, JSON.stringify(lastToolPrefs));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [lastToolPrefs]);
+
+  // Automatically close Edit mode if the user switches away from drawing/eraser tools
+  useEffect(() => {
+    if (
+      mode !== 'pen' &&
+      mode !== 'pencil' &&
+      mode !== 'highlighter' &&
+      mode !== 'eraser' &&
+      mode !== 'sticker'
+    ) {
+      setEditingSaved(false);
+    }
+  }, [mode]);
+
+  const colorBucket = mode === 'highlighter' ? 'highlighter' : 'ink';
+  const palette = favColors[colorBucket];
+  const isColorSaved = palette.some((c) => c.toLowerCase() === color.toLowerCase());
+
+  const colorTool: ColorToolKey | null =
+    mode === 'pen' || mode === 'pencil' || mode === 'highlighter' || mode === 'sticker'
+      ? mode
+      : null;
+
+  const sizedTool: SizedToolKey | null =
+    mode === 'pen' || mode === 'pencil' || mode === 'highlighter' || mode === 'eraser'
+      ? mode
+      : null;
+
+  const activeSizeValue = sizedTool === 'eraser' ? eraserRadius : width;
+  const activeRange = sizedTool ? SIZE_RANGES[sizedTool] : null;
+  const toolFavSizes = sizedTool ? favSizes[sizedTool] : [];
+  const isSizeSaved = toolFavSizes.some(
+    (s) => Math.abs(s - activeSizeValue) < (activeRange ? activeRange.step * 0.6 : 0.0005),
+  );
+
+  const handleSetColor = (nextHex: string) => {
+    onColorChange(nextHex);
+    if (colorTool) {
+      setLastToolPrefs((prev) => ({
+        ...prev,
+        colors: { ...prev.colors, [colorTool]: nextHex },
+      }));
+    }
+  };
+
+  const handleSetSize = (nextVal: number) => {
+    if (sizedTool === 'eraser') onEraserRadiusChange(nextVal);
+    else onWidthChange(nextVal);
+    if (sizedTool) {
+      setLastToolPrefs((prev) => ({
+        ...prev,
+        sizes: { ...prev.sizes, [sizedTool]: nextVal },
+      }));
+    }
+  };
+
+  const saveCurrentColor = () => {
+    const normalized = color.toLowerCase();
+    setFavColors((prev) => {
+      const list = prev[colorBucket];
+      if (list.some((c) => c.toLowerCase() === normalized)) return prev;
+      return {
+        ...prev,
+        [colorBucket]: [...list.slice(-11), normalized],
+      };
+    });
+  };
+
+  const removeSavedColor = (hex: string) => {
+    const normalized = hex.toLowerCase();
+    setFavColors((prev) => {
+      const list = prev[colorBucket];
+      if (list.length <= 1) return prev;
+      return {
+        ...prev,
+        [colorBucket]: list.filter((c) => c.toLowerCase() !== normalized),
+      };
+    });
+  };
+
+  const saveCurrentSize = () => {
+    if (!sizedTool || !activeRange) return;
+    const val = Number(activeSizeValue.toFixed(4));
+    setFavSizes((prev) => {
+      const list = prev[sizedTool];
+      if (list.some((s) => Math.abs(s - val) < activeRange.step * 0.6)) return prev;
+      return {
+        ...prev,
+        [sizedTool]: [...list.slice(-5), val].sort((a, b) => a - b),
+      };
+    });
+  };
+
+  const removeSavedSize = (val: number) => {
+    if (!sizedTool || !activeRange) return;
+    setFavSizes((prev) => {
+      const list = prev[sizedTool];
+      if (list.length <= 1) return prev;
+      return {
+        ...prev,
+        [sizedTool]: list.filter((s) => Math.abs(s - val) >= activeRange.step * 0.6),
+      };
+    });
+  };
+
+  const resetCurrentToolSaved = () => {
+    if (colorTool) {
+      setFavColors((prev) => ({
+        ...prev,
+        [colorBucket]:
+          colorBucket === 'highlighter'
+            ? [...DEFAULT_HIGHLIGHTER_COLORS]
+            : [...DEFAULT_INK_COLORS],
+      }));
+    }
+    if (sizedTool) {
+      setFavSizes((prev) => ({
+        ...prev,
+        [sizedTool]: [...SIZE_RANGES[sizedTool].defaults],
+      }));
+    }
+  };
+
+  const selectTool = (next: AnnotationMode) => {
+    if (mode === next) {
+      onModeChange('off');
+      return;
+    }
+    onModeChange(next);
+    if (next === 'highlighter') {
+      const rememberedColor = lastToolPrefs.colors.highlighter;
+      const fallbackColor = favColors.highlighter[0] ?? '#fde047';
+      onColorChange(rememberedColor ?? fallbackColor);
+      onWidthChange(
+        lastToolPrefs.sizes.highlighter ??
+          favSizes.highlighter[Math.min(1, favSizes.highlighter.length - 1)] ??
+          0.026,
+      );
+    } else if (next === 'pen') {
+      const rememberedColor = lastToolPrefs.colors.pen;
+      const fallbackColor = favColors.ink[1] ?? favColors.ink[0] ?? '#dc2626';
+      onColorChange(rememberedColor ?? fallbackColor);
+      onWidthChange(
+        lastToolPrefs.sizes.pen ??
+          favSizes.pen[Math.min(1, favSizes.pen.length - 1)] ??
+          0.0042,
+      );
+    } else if (next === 'pencil') {
+      const rememberedColor = lastToolPrefs.colors.pencil;
+      const fallbackColor = favColors.ink[0] ?? '#1e293b';
+      onColorChange(rememberedColor ?? fallbackColor);
+      onWidthChange(
+        lastToolPrefs.sizes.pencil ??
+          favSizes.pencil[Math.min(1, favSizes.pencil.length - 1)] ??
+          0.005,
+      );
+    } else if (next === 'sticker') {
+      const rememberedColor = lastToolPrefs.colors.sticker;
+      const fallbackColor = favColors.ink[1] ?? favColors.ink[0] ?? '#dc2626';
+      onColorChange(rememberedColor ?? fallbackColor);
+    } else if (next === 'eraser' && lastToolPrefs.sizes.eraser) {
+      onEraserRadiusChange(lastToolPrefs.sizes.eraser);
+    }
+  };
+
+  const showColorBar = colorTool !== null;
+  const showSizeBar = sizedTool !== null;
+
+  const dotPreviewPx = (val: number, tool: SizedToolKey) => {
+    const r = SIZE_RANGES[tool];
+    const frac = Math.max(0, Math.min(1, (val - r.min) / Math.max(0.0001, r.max - r.min)));
+    return Math.round(5 + frac * 13);
+  };
+
+  // Visibility button state (2-state when no jump markers, 3-state cycle when jump markers exist)
+  const hideButtonActive = !annotationsVisible || (hasJumpMarkers && !jumpMarkersVisible);
+  const hideShortLabel = !hasJumpMarkers
+    ? annotationsVisible
+      ? 'Hide'
+      : 'Hidden'
+    : annotationsVisible && jumpMarkersVisible
+      ? 'Hide'
+      : !annotationsVisible && jumpMarkersVisible
+        ? 'Jumps Only'
+        : 'All Hidden';
+  const hideTooltip = !hasJumpMarkers
+    ? annotationsVisible
+      ? 'Hide Annotations (H)'
+      : 'Show Annotations (H)'
+    : annotationsVisible && jumpMarkersVisible
+      ? 'Tap to hide annotations (keeps Jump buttons) · Tap twice for clean score (H)'
+      : !annotationsVisible && jumpMarkersVisible
+        ? 'Annotations hidden · Tap again to also hide Jump buttons (H)'
+        : 'Everything hidden · Tap to show Annotations & Jump buttons (H)';
+
+  return (
+    <div className="pointer-events-none fixed inset-x-0 bottom-4 z-30 flex flex-col items-center gap-2 px-3">
+      {/* Contextual Sticker Tray */}
+      {mode === 'sticker' && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="pointer-events-auto flex max-w-[min(94vw,620px)] items-center gap-1 overflow-x-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-2 shadow-xl backdrop-blur-md"
+        >
+          {STICKER_PRESETS.map((preset) => {
+            const active = preset.symbol === activeSticker.symbol;
+            return (
+              <button
+                key={preset.symbol}
+                type="button"
+                onClick={() => onSelectSticker(preset)}
+                title={preset.label}
+                className={`flex h-9 min-w-9 shrink-0 items-center justify-center rounded-xl px-2 font-serif text-sm font-bold italic transition-colors ${
+                  active
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'hover:bg-[var(--bg-elevated)]'
+                }`}
+              >
+                {preset.symbol}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Contextual Color, Size, & Eraser Options Strip */}
+      {(showColorBar || showSizeBar) && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="pointer-events-auto flex max-w-[min(96vw,780px)] flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3.5 py-2 shadow-lg backdrop-blur-md"
+        >
+          {/* Eraser Mode Switch: Whole Stroke vs Partial Area */}
+          {mode === 'eraser' && (
+            <>
+              <div className="flex items-center gap-0.5 rounded-full bg-[var(--bg-elevated)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => onEraserModeChange('stroke')}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                    eraserMode === 'stroke'
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Whole Stroke
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onEraserModeChange('area')}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                    eraserMode === 'area'
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Erase Area
+                </button>
+              </div>
+              <div className="h-4 w-px bg-[var(--border-subtle)]" />
+            </>
+          )}
+
+          {/* Colors: Saved Swatches + Custom Color Picker + Contextual "+ Save" */}
+          {showColorBar && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                Color
+              </span>
+              {palette.map((hex) => {
+                const selected = color.toLowerCase() === hex.toLowerCase();
+                return (
+                  <div key={hex} className="relative">
+                    <button
+                      type="button"
+                      aria-label={
+                        editingSaved ? `Remove color ${hex}` : `Color ${hex}`
+                      }
+                      title={
+                        editingSaved
+                          ? palette.length > 1
+                            ? `Tap to remove color ${hex}`
+                            : 'Keep at least 1 color'
+                          : `Color ${hex}`
+                      }
+                      onClick={() =>
+                        editingSaved ? removeSavedColor(hex) : handleSetColor(hex)
+                      }
+                      style={{ backgroundColor: hex }}
+                      className={`h-5 w-5 rounded-full border border-black/15 transition-transform ${
+                        selected && !editingSaved
+                          ? 'scale-115 ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)]'
+                          : 'hover:scale-110'
+                      } ${editingSaved && palette.length > 1 ? 'opacity-90' : ''}`}
+                    />
+                    {editingSaved && palette.length > 1 && (
+                      <span className="pointer-events-none absolute -top-1 -right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-red-500 text-white shadow-xs">
+                        <X className="h-2.5 w-2.5" />
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Custom color picker */}
+              <label
+                title="Pick custom color"
+                className={`relative flex h-6 w-6 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-black/15 bg-[conic-gradient(#ef4444,#f59e0b,#22c55e,#3b82f6,#a855f7,#ef4444)] ${
+                  !isColorSaved
+                    ? 'scale-110 ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)]'
+                    : ''
+                }`}
+              >
+                <input
+                  type="color"
+                  aria-label="Pick custom color"
+                  value={color}
+                  onChange={(e) => handleSetColor(e.target.value)}
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                />
+              </label>
+
+              {/* Only show "+ Save" when the user picked a custom color not in their swatches yet */}
+              {!isColorSaved && !editingSaved && (
+                <button
+                  type="button"
+                  onClick={saveCurrentColor}
+                  title="Save this custom color to your swatches"
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-fg)] shadow-xs transition-opacity hover:opacity-90"
+                >
+                  <span
+                    className="h-2.5 w-2.5 rounded-full border border-white/60"
+                    style={{ backgroundColor: color }}
+                  />
+                  <Plus className="h-3 w-3" />
+                  Save
+                </button>
+              )}
+            </div>
+          )}
+
+          {showColorBar && showSizeBar && (
+            <div className="h-4 w-px bg-[var(--border-subtle)]" />
+          )}
+
+          {/* Sizes: Quick-Tap Presets + Smooth Slider + Contextual "+ Save" */}
+          {showSizeBar && sizedTool && activeRange && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                Size
+              </span>
+              <div className="flex items-center gap-1">
+                {toolFavSizes.map((sz) => {
+                  const active = Math.abs(activeSizeValue - sz) < activeRange.step * 0.6;
+                  const px = dotPreviewPx(sz, sizedTool);
+                  return (
+                    <div key={sz} className="relative">
+                      <button
+                        type="button"
+                        title={
+                          editingSaved
+                            ? toolFavSizes.length > 1
+                              ? 'Tap to remove this size preset'
+                              : 'Keep at least 1 size'
+                            : `Size ${Math.round(sz * 1000)}`
+                        }
+                        aria-label={editingSaved ? 'Remove size preset' : 'Select size preset'}
+                        onClick={() =>
+                          editingSaved ? removeSavedSize(sz) : handleSetSize(sz)
+                        }
+                        className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+                          active && !editingSaved
+                            ? 'bg-[var(--bg-elevated)] ring-1 ring-[var(--accent)]'
+                            : 'hover:bg-[var(--bg-elevated)]'
+                        }`}
+                      >
+                        <span
+                          style={{
+                            width: `${px}px`,
+                            height: `${px}px`,
+                            backgroundColor:
+                              sizedTool === 'eraser' ? 'transparent' : color,
+                          }}
+                          className={`rounded-full ${
+                            sizedTool === 'eraser'
+                              ? 'border-2 border-[var(--text-primary)]'
+                              : ''
+                          }`}
+                        />
+                      </button>
+                      {editingSaved && toolFavSizes.length > 1 && (
+                        <span className="pointer-events-none absolute -top-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-red-500 text-white shadow-xs">
+                          <X className="h-2.5 w-2.5" />
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <input
+                type="range"
+                aria-label={`${sizedTool} size`}
+                min={activeRange.min}
+                max={activeRange.max}
+                step={activeRange.step}
+                value={activeSizeValue}
+                onChange={(e) => handleSetSize(Number(e.target.value))}
+                className="w-20 sm:w-24"
+              />
+
+              {/* Only show "+ Save" when the slider is set to a custom size not yet in quick presets */}
+              {!isSizeSaved && !editingSaved && (
+                <button
+                  type="button"
+                  onClick={saveCurrentSize}
+                  title="Save this thickness as a quick-tap size dot"
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-fg)] shadow-xs transition-opacity hover:opacity-90"
+                >
+                  <Plus className="h-3 w-3" />
+                  Save
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Explicit Edit / Reset / Done control for removing unwanted swatches or sizes */}
+          <div className="h-4 w-px bg-[var(--border-subtle)]" />
+          <div className="flex items-center gap-1">
+            {editingSaved ? (
+              <>
+                <button
+                  type="button"
+                  onClick={resetCurrentToolSaved}
+                  title="Restore default colors and sizes"
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingSaved(false)}
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-fg)]"
+                >
+                  <Check className="h-3 w-3" />
+                  Done
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setEditingSaved(true)}
+                title="Remove or reset saved colors and sizes"
+                className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              >
+                <SlidersHorizontal className="h-3 w-3" />
+                Edit
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Main Tactile Tool Capsule with crisp micro-labels for iPad / touch clarity */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="pointer-events-auto flex max-w-[96vw] items-center gap-0.5 overflow-x-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2 py-1.5 shadow-[0_14px_40px_rgba(0,0,0,0.28)] backdrop-blur-md"
+      >
+        <ToolButton
+          active={mode === 'pen'}
+          label="Pen"
+          shortLabel="Pen"
+          onClick={() => selectTool('pen')}
+          icon={<Pen className="h-4 w-4" />}
+        />
+        <ToolButton
+          active={mode === 'pencil'}
+          label="Pencil"
+          shortLabel="Pencil"
+          onClick={() => selectTool('pencil')}
+          icon={<Pencil className="h-4 w-4" />}
+        />
+        <ToolButton
+          active={mode === 'highlighter'}
+          label="Highlighter"
+          shortLabel="Mark"
+          onClick={() => selectTool('highlighter')}
+          icon={<Highlighter className="h-4 w-4" />}
+        />
+        <ToolButton
+          active={mode === 'eraser'}
+          label="Eraser"
+          shortLabel="Erase"
+          onClick={() => selectTool('eraser')}
+          icon={<Eraser className="h-4 w-4" />}
+        />
+        <ToolButton
+          active={mode === 'sticker'}
+          label="Music Stickers"
+          shortLabel="Stamps"
+          onClick={() => selectTool('sticker')}
+          icon={<Sparkles className="h-4 w-4" />}
+        />
+        <ToolButton
+          active={mode === 'text'}
+          label="Text Labels"
+          shortLabel="Text"
+          onClick={() => selectTool('text')}
+          icon={<Type className="h-4 w-4" />}
+        />
+        <ToolButton
+          active={mode === 'jump'}
+          label="Place Jump Button (D.S. / Coda)"
+          shortLabel="Jump"
+          onClick={() => selectTool('jump')}
+          icon={<CornerUpRight className="h-4 w-4" />}
+        />
+
+        <div className="mx-1 h-7 w-px shrink-0 bg-[var(--border-subtle)]" />
+
+        <ToolButton
+          active={pencilOnly}
+          label={
+            pencilOnly
+              ? 'Apple Pencil Only (Palm Rejection On)'
+              : 'Draw with Finger & Pencil (Tap for Pencil Only)'
+          }
+          shortLabel={pencilOnly ? 'Pencil Only' : 'Finger+Pen'}
+          onClick={() => onPencilOnlyChange(!pencilOnly)}
+          icon={<Tablet className="h-4 w-4" />}
+        />
+        <ToolButton
+          active={hideButtonActive}
+          label={hideTooltip}
+          shortLabel={hideShortLabel}
+          onClick={onCycleVisibility}
+          icon={
+            hideButtonActive ? (
+              <EyeOff className="h-4 w-4" />
+            ) : (
+              <Eye className="h-4 w-4" />
+            )
+          }
+        />
+
+        <div className="mx-1 h-7 w-px shrink-0 bg-[var(--border-subtle)]" />
+
+        <button
+          type="button"
+          disabled={!canUndo}
+          onClick={onUndo}
+          title="Undo"
+          aria-label="Undo"
+          className="flex h-11 min-w-10 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)] disabled:opacity-30"
+        >
+          <Undo2 className="h-4 w-4" />
+          <span className="text-[9px] leading-none font-medium opacity-75">Undo</span>
+        </button>
+        <button
+          type="button"
+          disabled={!canRedo}
+          onClick={onRedo}
+          title="Redo"
+          aria-label="Redo"
+          className="flex h-11 min-w-10 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)] disabled:opacity-30"
+        >
+          <Redo2 className="h-4 w-4" />
+          <span className="text-[9px] leading-none font-medium opacity-75">Redo</span>
+        </button>
+
+        {mode !== 'off' && (
+          <button
+            type="button"
+            onClick={() => onModeChange('off')}
+            title="Done Annotating"
+            aria-label="Done Annotating"
+            className="ml-0.5 flex h-11 min-w-10 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl bg-[var(--bg-elevated)] px-2 text-[var(--text-primary)] transition-colors hover:opacity-80"
+          >
+            <X className="h-4 w-4" />
+            <span className="text-[9px] leading-none font-semibold">Done</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};
+
+interface ToolButtonProps {
+  active: boolean;
+  label: string;
+  shortLabel: string;
+  onClick: () => void;
+  icon: React.ReactNode;
+}
+
+const ToolButton: React.FC<ToolButtonProps> = ({
+  active,
+  label,
+  shortLabel,
+  onClick,
+  icon,
+}) => (
+  <button
+    type="button"
+    onClick={onClick}
+    title={label}
+    aria-label={label}
+    aria-pressed={active}
+    className={`flex h-11 min-w-11 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl px-2 transition-colors ${
+      active
+        ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm'
+        : 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+    }`}
+  >
+    {icon}
+    <span className="whitespace-nowrap text-[9px] leading-none font-medium opacity-85">
+      {shortLabel}
+    </span>
+  </button>
+);

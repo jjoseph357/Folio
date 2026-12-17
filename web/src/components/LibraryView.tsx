@@ -1,0 +1,1237 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  CheckSquare,
+  Clock,
+  Cloud,
+  Download,
+  FileMusic,
+  Library,
+  ListMusic,
+  MoreHorizontal,
+  Palette,
+  Plus,
+  Search,
+  Share2,
+  SlidersHorizontal,
+  Star,
+  Tag,
+  Trash2,
+  Trophy,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
+import type {
+  AppSettings,
+  PlaylistRecord,
+  ScoreRecord,
+} from '../types/score';
+import { getThemeLabel, type ThemeId } from '../themes/themes';
+import { AnnotatedThumbnail } from './AnnotatedThumbnail';
+
+type SortKey = 'lastOpened' | 'dateAdded' | 'title' | 'composer';
+
+interface LibraryViewProps {
+  scores: ScoreRecord[];
+  playlists: PlaylistRecord[];
+  settings: AppSettings;
+  theme: ThemeId;
+  serverOnline: boolean;
+  inboxCount: number;
+  onlineFriendsCount: number;
+  toastMessage: string | null;
+  onOpenThemes: () => void;
+  onUpdateSettings: (next: AppSettings) => void;
+  onOpenScore: (id: string) => void;
+  onWarmScore: (score: ScoreRecord) => void;
+  onToggleFavorite: (score: ScoreRecord) => void;
+  onEditScoreInfo: (score: ScoreRecord) => void;
+  onShareScore: (score: ScoreRecord) => void;
+  onExportScore: (score: ScoreRecord) => void;
+  onRequestDeleteScores: (targets: ScoreRecord[]) => void;
+  onBulkDownload: (targets: ScoreRecord[]) => Promise<void>;
+  onBulkShareBundles: (targets: ScoreRecord[]) => Promise<void>;
+  onBulkFavorite: (targets: ScoreRecord[]) => void;
+  onBulkAddToPlaylist: (targets: ScoreRecord[], playlistId: string) => void;
+  onCreatePlaylist: (name: string) => Promise<void>;
+  onDeletePlaylist: (id: string) => Promise<void>;
+  onToggleScoreInPlaylist: (score: ScoreRecord, playlistId: string) => void;
+  onOpenImport: () => void;
+  onOpenImslp: () => void;
+  onOpenCloud: () => void;
+  onOpenSocial: () => void;
+  onQuickDropFiles: (files: FileList) => Promise<void>;
+}
+
+const RECENT_OPTIONS = [0, 4, 6, 8, 12, 20];
+
+function bestBpmFor(score: ScoreRecord): number | null {
+  let best = 0;
+  for (const a of score.practiceLog) {
+    if (a.success && a.bpm > best) best = a.bpm;
+  }
+  return best > 0 ? best : null;
+}
+
+export const LibraryView: React.FC<LibraryViewProps> = ({
+  scores,
+  playlists,
+  settings,
+  theme,
+  serverOnline,
+  inboxCount,
+  onlineFriendsCount,
+  toastMessage,
+  onOpenThemes,
+  onUpdateSettings,
+  onOpenScore,
+  onWarmScore,
+  onToggleFavorite,
+  onEditScoreInfo,
+  onShareScore,
+  onExportScore,
+  onRequestDeleteScores,
+  onBulkDownload,
+  onBulkShareBundles,
+  onBulkFavorite,
+  onBulkAddToPlaylist,
+  onCreatePlaylist,
+  onDeletePlaylist,
+  onToggleScoreInPlaylist,
+  onOpenImport,
+  onOpenImslp,
+  onOpenCloud,
+  onOpenSocial,
+  onQuickDropFiles,
+}) => {
+  const [query, setQuery] = useState('');
+  const [collection, setCollection] = useState<'all' | 'favorites' | string>('all');
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [sortBy, setSortBy] = useState<SortKey>(() => {
+    try {
+      const saved = localStorage.getItem('folio-library-sort-v1');
+      if (
+        saved === 'lastOpened' ||
+        saved === 'dateAdded' ||
+        saved === 'title' ||
+        saved === 'composer'
+      ) {
+        return saved;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return 'lastOpened';
+  });
+
+  const handleSortChange = (next: SortKey) => {
+    setSortBy(next);
+    try {
+      localStorage.setItem('folio-library-sort-v1', next);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+  const [dragging, setDragging] = useState(false);
+  const [creatingPlaylist, setCreatingPlaylist] = useState(false);
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [playlistPickerScoreId, setPlaylistPickerScoreId] = useState<string | null>(null);
+  const [actionSheetScoreId, setActionSheetScoreId] = useState<string | null>(null);
+  const actionDialogRef = useRef<HTMLDialogElement | null>(null);
+  const cardLongPressRef = useRef<number | null>(null);
+  const cardLongPressFiredRef = useRef(false);
+
+  const actionSheetScore = useMemo(
+    () => (actionSheetScoreId ? scores.find((s) => s.id === actionSheetScoreId) ?? null : null),
+    [actionSheetScoreId, scores],
+  );
+
+  useEffect(() => {
+    const dialog = actionDialogRef.current;
+    if (!dialog) return;
+    if (actionSheetScore && !dialog.open) {
+      dialog.showModal();
+    } else if (!actionSheetScore && dialog.open) {
+      dialog.close();
+    }
+  }, [actionSheetScore]);
+
+  useEffect(() => {
+    return () => {
+      if (cardLongPressRef.current !== null) {
+        window.clearTimeout(cardLongPressRef.current);
+      }
+    };
+  }, []);
+
+  const clearCardLongPress = () => {
+    if (cardLongPressRef.current !== null) {
+      window.clearTimeout(cardLongPressRef.current);
+      cardLongPressRef.current = null;
+    }
+  };
+
+  const cardTouchLongPressProps = (score: ScoreRecord) => ({
+    onTouchStart: () => {
+      if (selectMode) return;
+      cardLongPressFiredRef.current = false;
+      clearCardLongPress();
+      cardLongPressRef.current = window.setTimeout(() => {
+        cardLongPressFiredRef.current = true;
+        setActionSheetScoreId(score.id);
+      }, 450);
+    },
+    onTouchEnd: clearCardLongPress,
+    onTouchMove: clearCardLongPress,
+    onTouchCancel: clearCardLongPress,
+  });
+
+  // Multi-select state
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkPlaylistMenuOpen, setBulkPlaylistMenuOpen] = useState(false);
+
+  const recentScores = useMemo(() => {
+    if (settings.recentLimit <= 0) return [];
+    return [...scores]
+      .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)
+      .slice(0, settings.recentLimit);
+  }, [scores, settings.recentLimit]);
+
+  const allTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of scores) {
+      for (const t of s.tags) {
+        counts.set(t, (counts.get(t) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([tag]) => tag);
+  }, [scores]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = scores.filter((s) => {
+      if (collection === 'favorites' && !s.favorite) return false;
+      if (
+        collection !== 'all' &&
+        collection !== 'favorites' &&
+        !s.playlistIds.includes(collection)
+      ) {
+        return false;
+      }
+      if (
+        selectedTag &&
+        !s.tags.some((t) => t.toLowerCase() === selectedTag.toLowerCase())
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.title.toLowerCase().includes(q) ||
+        s.composer.toLowerCase().includes(q) ||
+        s.arranger.toLowerCase().includes(q) ||
+        s.artist.toLowerCase().includes(q) ||
+        s.instrumentation.toLowerCase().includes(q) ||
+        s.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+
+    return [...list].sort((a, b) => {
+      switch (sortBy) {
+        case 'dateAdded':
+          return b.addedAt - a.addedAt;
+        case 'title':
+          return a.title.localeCompare(b.title);
+        case 'composer': {
+          const ca = a.composer.trim() || '\uffff';
+          const cb = b.composer.trim() || '\uffff';
+          const cmp = ca.localeCompare(cb);
+          return cmp !== 0 ? cmp : a.title.localeCompare(b.title);
+        }
+        default:
+          return b.lastOpenedAt - a.lastOpenedAt;
+      }
+    });
+  }, [scores, collection, selectedTag, query, sortBy]);
+
+  const composerGroups = useMemo(() => {
+    if (sortBy !== 'composer') return null;
+    const groups = new Map<string, { label: string; scores: ScoreRecord[] }>();
+    for (const s of filtered) {
+      const clean = s.composer.trim();
+      const key = clean ? clean.toLowerCase() : '__unknown__';
+      const existing = groups.get(key);
+      if (existing) {
+        existing.scores.push(s);
+      } else {
+        groups.set(key, {
+          label: clean || 'Unknown Composer',
+          scores: [s],
+        });
+      }
+    }
+    return [...groups.values()];
+  }, [filtered, sortBy]);
+
+  const selectedScores = useMemo(
+    () => scores.filter((s) => selectedIds.has(s.id)),
+    [scores, selectedIds],
+  );
+
+  const toggleSelected = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+    setBulkPlaylistMenuOpen(false);
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      await onQuickDropFiles(e.dataTransfer.files);
+    }
+  };
+
+  const handleAddPlaylist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newPlaylistName.trim();
+    if (!clean) return;
+    await onCreatePlaylist(clean);
+    setNewPlaylistName('');
+    setCreatingPlaylist(false);
+  };
+
+  const renderScoreCard = (score: ScoreRecord) => {
+    const isSelected = selectedIds.has(score.id);
+    const pbBpm = bestBpmFor(score);
+    return (
+      <article
+        key={score.id}
+        className={`score-card group relative flex flex-col overflow-hidden rounded-2xl border bg-[var(--bg-surface)] shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:shadow-lg ${
+          isSelected
+            ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
+            : 'border-[var(--border-subtle)]'
+        }`}
+      >
+        <button
+          type="button"
+          {...cardTouchLongPressProps(score)}
+          onPointerEnter={() => {
+            if (!selectMode) onWarmScore(score);
+          }}
+          onPointerDown={() => {
+            if (!selectMode) onWarmScore(score);
+          }}
+          onClick={() => {
+            if (cardLongPressFiredRef.current) {
+              cardLongPressFiredRef.current = false;
+              return;
+            }
+            if (selectMode) toggleSelected(score.id);
+            else onOpenScore(score.id);
+          }}
+          className="flex flex-1 flex-col text-left"
+        >
+          <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#fbfaf6] p-1.5">
+            <div className="h-full w-full overflow-hidden rounded-lg shadow-[0_2px_10px_rgba(0,0,0,0.08)] ring-1 ring-black/5">
+              <AnnotatedThumbnail
+                src={score.thumbnailDataUrl}
+                alt={`${score.title} first page preview`}
+                annotations={score.annotations}
+                annotationsVisible={score.annotationsVisible}
+                pageNumber={1}
+              />
+            </div>
+
+            <div className="absolute right-2.5 bottom-2.5 flex items-center gap-1">
+              {pbBpm && (
+                <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-600/90 px-1.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                  <Trophy className="h-2.5 w-2.5" />
+                  {pbBpm}
+                </span>
+              )}
+              <span className="flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                <span>{score.pageCount}p</span>
+                {score.layout.pagesPerView > 1 && (
+                  <span className="text-amber-300">
+                    · {score.layout.pagesPerView}-up
+                  </span>
+                )}
+              </span>
+            </div>
+          </div>
+
+          <div className={`flex flex-col gap-1 py-2.5 pl-3 ${selectMode ? 'pr-3' : 'pr-10'}`}>
+            <h2 className="truncate text-sm font-semibold leading-snug">
+              {score.title}
+            </h2>
+            {(score.composer || score.artist || score.arranger) && (
+              <p className="truncate text-xs text-[var(--text-muted)]">
+                {[
+                  score.composer,
+                  score.artist,
+                  score.arranger ? `arr. ${score.arranger}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </p>
+            )}
+            {(score.instrumentation || score.tags.length > 0) && (
+              <div className="mt-0.5 flex flex-wrap gap-1">
+                {score.instrumentation && (
+                  <span className="rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+                    {score.instrumentation}
+                  </span>
+                )}
+                {score.tags.slice(0, 2).map((t) => (
+                  <span
+                    key={t}
+                    className="rounded-md bg-[var(--accent)]/12 px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]"
+                  >
+                    {t}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </button>
+
+        {/* Always-reachable iPad/Touch & Desktop "..." actions button in card footer */}
+        {!selectMode && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setActionSheetScoreId(score.id);
+            }}
+            title={`Options for ${score.title}`}
+            aria-label={`More actions for ${score.title}`}
+            className="absolute right-2 bottom-2.5 flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] active:scale-95"
+          >
+            <MoreHorizontal className="h-4 w-4" />
+          </button>
+        )}
+
+        {selectMode ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleSelected(score.id);
+            }}
+            aria-label={isSelected ? `Deselect ${score.title}` : `Select ${score.title}`}
+            className={`absolute top-2.5 left-2.5 flex h-7 w-7 items-center justify-center rounded-full shadow-md transition-colors ${
+              isSelected
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                : 'bg-black/60 text-white ring-2 ring-white/80'
+            }`}
+          >
+            {isSelected && <Check className="h-4 w-4" />}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFavorite(score);
+            }}
+            title={score.favorite ? 'Unfavorite' : 'Favorite'}
+            aria-label={
+              score.favorite
+                ? `Unfavorite ${score.title}`
+                : `Favorite ${score.title}`
+            }
+            className={`absolute top-2.5 left-2.5 flex h-7 w-7 items-center justify-center rounded-full backdrop-blur-xs transition-opacity ${
+              score.favorite
+                ? 'bg-black/65 text-amber-400 opacity-100'
+                : 'bg-black/55 text-white/85 opacity-0 group-hover:opacity-100 focus:opacity-100'
+            }`}
+          >
+            <Star className={`h-3.5 w-3.5 ${score.favorite ? 'fill-current' : ''}`} />
+          </button>
+        )}
+
+        {!selectMode && (
+          <div className="absolute top-2.5 right-2.5 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+            {playlists.length > 0 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPlaylistPickerScoreId(
+                    playlistPickerScoreId === score.id ? null : score.id,
+                  );
+                }}
+                title="Add to Playlist"
+                aria-label={`Add ${score.title} to playlist`}
+                className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+              >
+                <ListMusic className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onEditScoreInfo(score);
+              }}
+              title="Details & Tags"
+              aria-label={`Edit details for ${score.title}`}
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onShareScore(score);
+              }}
+              title="Share Score"
+              aria-label={`Share ${score.title}`}
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onExportScore(score);
+              }}
+              title="Download PDF"
+              aria-label={`Download ${score.title} as PDF`}
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+            >
+              <Download className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRequestDeleteScores([score]);
+              }}
+              title="Delete score"
+              aria-label={`Delete ${score.title}`}
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-red-600"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {playlistPickerScoreId === score.id && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute top-11 right-2.5 z-20 flex min-w-36 flex-col gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 shadow-xl"
+          >
+            <span className="px-1.5 text-[10px] font-semibold text-[var(--text-muted)]">
+              Playlists
+            </span>
+            {playlists.map((pl) => {
+              const inList = score.playlistIds.includes(pl.id);
+              return (
+                <button
+                  key={pl.id}
+                  type="button"
+                  onClick={() => onToggleScoreInPlaylist(score, pl.id)}
+                  className={`flex items-center justify-between rounded-lg px-2 py-1 text-left text-xs ${
+                    inList
+                      ? 'bg-[var(--accent)]/15 font-semibold text-[var(--accent)]'
+                      : 'hover:bg-[var(--bg-elevated)]'
+                  }`}
+                >
+                  <span className="truncate">{pl.name}</span>
+                  {inList && <span>✓</span>}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </article>
+    );
+  };
+
+  return (
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!dragging) setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragging(false);
+      }}
+      onDrop={handleDrop}
+      onClick={() => {
+        if (playlistPickerScoreId) setPlaylistPickerScoreId(null);
+        if (bulkPlaylistMenuOpen) setBulkPlaylistMenuOpen(false);
+      }}
+      className="relative flex min-h-full flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+    >
+      {/* Compact single-row header */}
+      <header className="sticky top-0 z-30 flex h-15 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/92 px-4 backdrop-blur-md sm:px-6">
+        <div className="flex shrink-0 items-center gap-2">
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm">
+            <FileMusic className="h-4 w-4" />
+          </div>
+          <span className="text-base font-semibold tracking-tight">Folio</span>
+        </div>
+
+        <div className="relative flex-1 max-w-md">
+          <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search title, composer, arranger, tag…"
+            aria-label="Search library"
+            className="w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 pr-4 pl-10 text-sm outline-none transition-colors focus:border-[var(--accent)]"
+          />
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onOpenImslp}
+            title="Search IMSLP Public Domain Catalog"
+            aria-label="IMSLP Catalog"
+            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium hover:bg-[var(--bg-elevated)]"
+          >
+            <Library className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span className="hidden md:inline">IMSLP</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenCloud}
+            title="Google Drive & Dropbox"
+            aria-label="Cloud Sources"
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]"
+          >
+            <Cloud className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenSocial}
+            title="Friends & Shared Scores"
+            aria-label="Friends & Shared Scores"
+            className="relative flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]"
+          >
+            <Users className="h-4 w-4" />
+            {(inboxCount > 0 || onlineFriendsCount > 0 || serverOnline) && (
+              <span
+                className={`absolute top-1.5 right-1.5 h-2 w-2 rounded-full ${
+                  inboxCount > 0
+                    ? 'bg-amber-500'
+                    : onlineFriendsCount > 0
+                      ? 'bg-emerald-500'
+                      : 'bg-emerald-500/60'
+                }`}
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenThemes}
+            title={`Theme: ${getThemeLabel(theme)}`}
+            aria-label="Browse & choose color theme"
+            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium hover:bg-[var(--bg-elevated)]"
+          >
+            <Palette className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span className="hidden lg:inline">{getThemeLabel(theme)}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenImport}
+            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-fg)] shadow-xs transition-opacity hover:opacity-90"
+          >
+            <Plus className="h-4 w-4" />
+            <span className="hidden sm:inline">Import</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Non-blocking status toast */}
+      {toastMessage && (
+        <div className="fixed right-4 bottom-20 z-50 rounded-full bg-[var(--bg-surface)] px-4 py-2 text-xs font-semibold shadow-xl ring-1 ring-[var(--accent)]/40">
+          {toastMessage}
+        </div>
+      )}
+
+      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 pb-24 sm:px-6">
+        {/* Recently Played Shelf with Friendly "Show" Size Control */}
+        {scores.length > 0 && (
+          <section className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)]">
+                <Clock className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>Recently Played</span>
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                <span>Show</span>
+                <select
+                  aria-label="Recently played count"
+                  value={settings.recentLimit}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      ...settings,
+                      recentLimit: Number(e.target.value),
+                    })
+                  }
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)] outline-none"
+                >
+                  {RECENT_OPTIONS.map((n) => (
+                    <option key={n} value={n}>
+                      {n === 0 ? 'Off' : `Last ${n}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            {recentScores.length > 0 && (
+              <div className="flex gap-3.5 overflow-x-auto pb-1.5">
+                {recentScores.map((score) => (
+                  <div
+                    key={`recent-${score.id}`}
+                    className="group relative flex w-[138px] shrink-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-left shadow-xs transition-transform hover:-translate-y-0.5 hover:border-[var(--accent)]"
+                  >
+                    <button
+                      type="button"
+                      {...cardTouchLongPressProps(score)}
+                      onPointerEnter={() => onWarmScore(score)}
+                      onPointerDown={() => onWarmScore(score)}
+                      onClick={() => {
+                        if (cardLongPressFiredRef.current) {
+                          cardLongPressFiredRef.current = false;
+                          return;
+                        }
+                        onOpenScore(score.id);
+                      }}
+                      className="flex flex-1 flex-col text-left"
+                    >
+                      <div className="relative aspect-[3/4] w-full overflow-hidden">
+                        <AnnotatedThumbnail
+                          src={score.thumbnailDataUrl}
+                          alt=""
+                          annotations={score.annotations}
+                          annotationsVisible={score.annotationsVisible}
+                          pageNumber={1}
+                        />
+                        {score.favorite && (
+                          <Star className="absolute top-1.5 left-1.5 h-3.5 w-3.5 fill-amber-400 text-amber-400 drop-shadow" />
+                        )}
+                        <span className="absolute right-1.5 bottom-1.5 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                          {score.pageCount}p
+                        </span>
+                      </div>
+                      <div className="py-2 pr-7 pl-2.5">
+                        <p className="truncate text-xs font-semibold">{score.title}</p>
+                        {score.composer && (
+                          <p className="truncate text-[10px] text-[var(--text-muted)]">
+                            {score.composer}
+                          </p>
+                        )}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setActionSheetScoreId(score.id);
+                      }}
+                      title={`Options for ${score.title}`}
+                      aria-label={`More actions for ${score.title}`}
+                      className="absolute right-1 bottom-1.5 flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] active:scale-95"
+                    >
+                      <MoreHorizontal className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Collections (All / Favorites / Playlists) + Select + Sort Bar */}
+        <section className="flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setCollection('all')}
+                className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                  collection === 'all'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
+                }`}
+              >
+                All ({scores.length})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCollection('favorites')}
+                className={`inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                  collection === 'favorites'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
+                }`}
+              >
+                <Star className="h-3.5 w-3.5" />
+                Favorites ({scores.filter((s) => s.favorite).length})
+              </button>
+
+              {playlists.map((pl) => {
+                const active = collection === pl.id;
+                const count = scores.filter((s) => s.playlistIds.includes(pl.id)).length;
+                return (
+                  <span
+                    key={pl.id}
+                    className={`inline-flex items-center rounded-full text-xs font-semibold transition-colors ${
+                      active
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setCollection(pl.id)}
+                      className="inline-flex items-center gap-1.5 py-1.5 pr-1.5 pl-3"
+                    >
+                      <ListMusic className="h-3 w-3" />
+                      {pl.name} ({count})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (collection === pl.id) setCollection('all');
+                        onDeletePlaylist(pl.id);
+                      }}
+                      title={`Delete playlist ${pl.name}`}
+                      aria-label={`Delete playlist ${pl.name}`}
+                      className="mr-1.5 rounded-full p-0.5 opacity-60 hover:opacity-100"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                );
+              })}
+
+              {creatingPlaylist ? (
+                <form
+                  onSubmit={handleAddPlaylist}
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-surface)] px-2 py-0.5 ring-1 ring-[var(--accent)]"
+                >
+                  <input
+                    type="text"
+                    value={newPlaylistName}
+                    onChange={(e) => setNewPlaylistName(e.target.value)}
+                    placeholder="Playlist name…"
+                    autoFocus
+                    className="w-28 bg-transparent px-1.5 py-1 text-xs outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-full bg-[var(--accent)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-fg)]"
+                  >
+                    Add
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatingPlaylist(false);
+                      setNewPlaylistName('');
+                    }}
+                    className="p-0.5 text-[var(--text-muted)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setCreatingPlaylist(true)}
+                  className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Playlist
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {filtered.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectMode) exitSelectMode();
+                    else setSelectMode(true);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    selectMode
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]'
+                  }`}
+                >
+                  <CheckSquare className="h-3.5 w-3.5" />
+                  {selectMode ? 'Done' : 'Select'}
+                </button>
+              )}
+
+              <select
+                aria-label="Sort scores"
+                value={sortBy}
+                onChange={(e) => handleSortChange(e.target.value as SortKey)}
+                className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium outline-none"
+              >
+                <option value="lastOpened">Sort: Last Opened</option>
+                <option value="dateAdded">Sort: Date Added</option>
+                <option value="title">Sort: Title (A–Z)</option>
+                <option value="composer">Sort: Composer</option>
+              </select>
+            </div>
+          </div>
+
+          {allTags.length > 0 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+              {selectedTag && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedTag(null)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-fg)]"
+                >
+                  {selectedTag} <X className="h-3 w-3" />
+                </button>
+              )}
+              {allTags
+                .filter((t) => t !== selectedTag)
+                .map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => setSelectedTag(tag)}
+                    className="shrink-0 rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    {tag}
+                  </button>
+                ))}
+            </div>
+          )}
+        </section>
+
+        {/* Thumbnail-First Sheet Music Grid */}
+        {filtered.length === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 py-20 text-center">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+              <FileMusic className="h-7 w-7" />
+            </div>
+            <p className="text-sm font-medium">
+              {scores.length === 0 ? 'Your library is empty' : 'No matching scores'}
+            </p>
+            <div className="mt-1 flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={onOpenImport}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-fg)]"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Import PDFs or Images
+              </button>
+              <button
+                type="button"
+                onClick={onOpenImslp}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-surface)] px-4 py-2 text-xs font-semibold ring-1 ring-[var(--border-subtle)]"
+              >
+                <Library className="h-3.5 w-3.5 text-[var(--accent)]" />
+                Browse IMSLP
+              </button>
+            </div>
+          </div>
+        ) : composerGroups ? (
+          <div className="flex flex-col gap-7">
+            {composerGroups.map((group) => (
+              <section key={group.label} className="flex flex-col gap-3">
+                <div className="flex items-center gap-3">
+                  <h2 className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
+                    {group.label}
+                  </h2>
+                  <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-muted)]">
+                    {group.scores.length}
+                  </span>
+                  <div className="h-px flex-1 bg-[var(--border-subtle)]" />
+                </div>
+                <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+                  {group.scores.map(renderScoreCard)}
+                </div>
+              </section>
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+            {filtered.map(renderScoreCard)}
+          </div>
+        )}
+      </main>
+
+      {/* Floating Multi-Select Bulk Action Bar */}
+      {selectMode && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="fixed inset-x-0 bottom-4 z-40 flex justify-center px-3"
+        >
+          <div className="relative flex flex-wrap items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 py-2 shadow-[0_14px_40px_rgba(0,0,0,0.34)] backdrop-blur-md">
+            <span className="text-xs font-semibold">
+              {selectedScores.length} selected
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedIds.size === filtered.length) {
+                  setSelectedIds(new Set());
+                } else {
+                  setSelectedIds(new Set(filtered.map((s) => s.id)));
+                }
+              }}
+              className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium hover:opacity-85"
+            >
+              {selectedIds.size === filtered.length ? 'Clear' : 'Select All'}
+            </button>
+
+            <div className="h-4 w-px bg-[var(--border-subtle)]" />
+
+            <button
+              type="button"
+              disabled={selectedScores.length === 0}
+              onClick={() => onBulkFavorite(selectedScores)}
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+            >
+              <Star className="h-3.5 w-3.5 text-amber-500" /> Favorite
+            </button>
+
+            {playlists.length > 0 && (
+              <div className="relative">
+                <button
+                  type="button"
+                  disabled={selectedScores.length === 0}
+                  onClick={() => setBulkPlaylistMenuOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+                >
+                  <ListMusic className="h-3.5 w-3.5" /> Playlist
+                </button>
+                {bulkPlaylistMenuOpen && (
+                  <div className="absolute bottom-10 left-0 flex min-w-36 flex-col gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 shadow-xl">
+                    {playlists.map((pl) => (
+                      <button
+                        key={pl.id}
+                        type="button"
+                        onClick={() => {
+                          onBulkAddToPlaylist(selectedScores, pl.id);
+                          setBulkPlaylistMenuOpen(false);
+                        }}
+                        className="rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--bg-elevated)]"
+                      >
+                        {pl.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={selectedScores.length === 0}
+              onClick={() => onBulkDownload(selectedScores)}
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+            >
+              <Download className="h-3.5 w-3.5" /> Download
+            </button>
+
+            <button
+              type="button"
+              disabled={selectedScores.length === 0}
+              onClick={() => onBulkShareBundles(selectedScores)}
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+            >
+              <Share2 className="h-3.5 w-3.5" /> Share
+            </button>
+
+            <button
+              type="button"
+              disabled={selectedScores.length === 0}
+              onClick={() => {
+                onRequestDeleteScores(selectedScores);
+                exitSelectMode();
+              }}
+              className="inline-flex items-center gap-1 rounded-full bg-red-600/15 px-3 py-1 text-xs font-semibold text-red-500 hover:bg-red-600 hover:text-white disabled:opacity-35"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Delete
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Touch-friendly Score Action Sheet (iPad / Mobile / Desktop "..." menu) */}
+      <dialog
+        ref={actionDialogRef}
+        {...({ closedby: 'any' } as Record<string, string>)}
+        aria-labelledby="score-actions-title"
+        onClose={() => setActionSheetScoreId(null)}
+        className="folio-dialog !max-w-[min(92vw,380px)]"
+      >
+        {actionSheetScore && (
+          <div className="flex flex-col p-4">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+              <div className="min-w-0">
+                <h2 id="score-actions-title" className="truncate text-sm font-semibold">
+                  {actionSheetScore.title}
+                </h2>
+                <p className="truncate text-xs text-[var(--text-muted)]">
+                  {[actionSheetScore.composer, `${actionSheetScore.pageCount} pages`]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActionSheetScoreId(null)}
+                aria-label="Close options"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-2 flex flex-col gap-1">
+              <button
+                type="button"
+                onClick={() => onToggleFavorite(actionSheetScore)}
+                className="flex h-11 items-center gap-3 rounded-xl px-3 text-left text-sm font-medium transition-colors hover:bg-[var(--bg-elevated)] active:scale-[0.99]"
+              >
+                <Star
+                  className={`h-4 w-4 ${
+                    actionSheetScore.favorite
+                      ? 'fill-amber-400 text-amber-400'
+                      : 'text-[var(--text-muted)]'
+                  }`}
+                />
+                <span>
+                  {actionSheetScore.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionSheetScore;
+                  setActionSheetScoreId(null);
+                  onEditScoreInfo(target);
+                }}
+                className="flex h-11 items-center gap-3 rounded-xl px-3 text-left text-sm font-medium transition-colors hover:bg-[var(--bg-elevated)] active:scale-[0.99]"
+              >
+                <SlidersHorizontal className="h-4 w-4 text-[var(--text-muted)]" />
+                <span>Details & Tags</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionSheetScore;
+                  setActionSheetScoreId(null);
+                  onShareScore(target);
+                }}
+                className="flex h-11 items-center gap-3 rounded-xl px-3 text-left text-sm font-medium transition-colors hover:bg-[var(--bg-elevated)] active:scale-[0.99]"
+              >
+                <Share2 className="h-4 w-4 text-[var(--text-muted)]" />
+                <span>Share / AirDrop</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionSheetScore;
+                  setActionSheetScoreId(null);
+                  onExportScore(target);
+                }}
+                className="flex h-11 items-center gap-3 rounded-xl px-3 text-left text-sm font-medium transition-colors hover:bg-[var(--bg-elevated)] active:scale-[0.99]"
+              >
+                <Download className="h-4 w-4 text-[var(--text-muted)]" />
+                <span>Download PDF</span>
+              </button>
+
+              {playlists.length > 0 && (
+                <div className="my-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5">
+                  <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
+                    <ListMusic className="h-3.5 w-3.5" />
+                    <span>Playlists</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {playlists.map((pl) => {
+                      const inList = actionSheetScore.playlistIds.includes(pl.id);
+                      return (
+                        <button
+                          key={pl.id}
+                          type="button"
+                          onClick={() => onToggleScoreInPlaylist(actionSheetScore, pl.id)}
+                          className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
+                            inList
+                              ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                              : 'bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
+                          }`}
+                        >
+                          {inList && <Check className="h-3 w-3" />}
+                          <span>{pl.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="my-1 h-px bg-[var(--border-subtle)]" />
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionSheetScore;
+                  setActionSheetScoreId(null);
+                  onRequestDeleteScores([target]);
+                }}
+                className="flex h-11 items-center gap-3 rounded-xl px-3 text-left text-sm font-semibold text-red-500 transition-colors hover:bg-red-500/10 active:scale-[0.99]"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>Delete Score</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
+
+      {/* Drag & drop overlay */}
+      {dragging && (
+        <div className="pointer-events-none fixed inset-4 z-50 flex flex-col items-center justify-center gap-2 rounded-3xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-canvas)]/90 backdrop-blur-md">
+          <Upload className="h-8 w-8 text-[var(--accent)]" />
+          <p className="text-sm font-semibold">
+            Drop PDFs, Sheet Music Images, or .folio Files
+          </p>
+        </div>
+      )}
+    </div>
+  );
+};

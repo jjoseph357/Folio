@@ -1,0 +1,361 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Plus, Star, Tag, X } from 'lucide-react';
+import type { PlaylistRecord, ScoreRecord } from '../types/score';
+import { rememberUserTags, removeSavedTag } from '../storage/tagLibrary';
+
+interface ScoreInfoModalProps {
+  open: boolean;
+  score: ScoreRecord | null;
+  playlists: PlaylistRecord[];
+  availableTags: string[];
+  onTagsChanged?: () => void;
+  onSave: (updated: ScoreRecord) => void;
+  onClose: () => void;
+}
+
+function formatDate(ts: number): string {
+  if (!ts) return '—';
+  return new Date(ts).toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
+  open,
+  score,
+  playlists,
+  availableTags,
+  onTagsChanged,
+  onSave,
+  onClose,
+}) => {
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const [title, setTitle] = useState('');
+  const [composer, setComposer] = useState('');
+  const [arranger, setArranger] = useState('');
+  const [artist, setArtist] = useState('');
+  const [instrumentation, setInstrumentation] = useState('');
+  const [tags, setTags] = useState<string[]>([]);
+  const [tagInput, setTagInput] = useState('');
+  const [favorite, setFavorite] = useState(false);
+  const [playlistIds, setPlaylistIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open && score && !dialog.open) {
+      setTitle(score.title);
+      setComposer(score.composer);
+      setArranger(score.arranger);
+      setArtist(score.artist);
+      setInstrumentation(score.instrumentation);
+      setTags(score.tags);
+      setTagInput('');
+      setFavorite(score.favorite);
+      setPlaylistIds(score.playlistIds);
+      dialog.showModal();
+    } else if ((!open || !score) && dialog.open) {
+      dialog.close();
+    }
+  }, [open, score]);
+
+  const addTag = (raw: string) => {
+    const clean = raw.trim();
+    if (!clean) return;
+    if (!tags.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+      setTags([...tags, clean]);
+    }
+    rememberUserTags([clean]);
+    onTagsChanged?.();
+    setTagInput('');
+  };
+
+  const removeTag = (tag: string) => {
+    setTags(tags.filter((t) => t !== tag));
+  };
+
+  const togglePlaylist = (pid: string) => {
+    setPlaylistIds((prev) =>
+      prev.includes(pid) ? prev.filter((id) => id !== pid) : [...prev, pid],
+    );
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!score) return;
+    const pending = tagInput.trim();
+    const finalTags =
+      pending && !tags.some((t) => t.toLowerCase() === pending.toLowerCase())
+        ? [...tags, pending]
+        : tags;
+    if (finalTags.length > 0) {
+      rememberUserTags(finalTags);
+      onTagsChanged?.();
+    }
+    onSave({
+      ...score,
+      title: title.trim() || score.title,
+      composer: composer.trim(),
+      arranger: arranger.trim(),
+      artist: artist.trim(),
+      instrumentation: instrumentation.trim(),
+      tags: finalTags,
+      favorite,
+      playlistIds,
+    });
+    onClose();
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: 'any' } as Record<string, string>)}
+      aria-labelledby="score-info-title"
+      onClose={onClose}
+      className="folio-dialog !max-w-[min(94vw,580px)]"
+    >
+      {score && (
+        <form
+          onSubmit={handleSubmit}
+          className="flex max-h-[88vh] flex-col gap-4 overflow-y-auto p-6"
+        >
+          <div className="flex items-center justify-between">
+            <h1 id="score-info-title" className="text-base font-semibold">
+              Score Details & Tags
+            </h1>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setFavorite((f) => !f)}
+                title={favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+                aria-pressed={favorite}
+                className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+                  favorite
+                    ? 'bg-amber-500/15 text-amber-500'
+                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]'
+                }`}
+              >
+                <Star className={`h-4 w-4 ${favorite ? 'fill-current' : ''}`} />
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close"
+                className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 text-xs font-medium text-[var(--text-muted)] sm:col-span-2">
+              Title
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 text-xs font-medium text-[var(--text-muted)]">
+              Composer
+              <input
+                type="text"
+                value={composer}
+                onChange={(e) => setComposer(e.target.value)}
+                placeholder="e.g. Frédéric Chopin"
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 text-xs font-medium text-[var(--text-muted)]">
+              Arranger
+              <input
+                type="text"
+                value={arranger}
+                onChange={(e) => setArranger(e.target.value)}
+                placeholder="e.g. Franz Liszt"
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 text-xs font-medium text-[var(--text-muted)]">
+              Artist / Performer
+              <input
+                type="text"
+                value={artist}
+                onChange={(e) => setArtist(e.target.value)}
+                placeholder="e.g. Bill Evans"
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 text-xs font-medium text-[var(--text-muted)]">
+              Instrumentation
+              <input
+                type="text"
+                value={instrumentation}
+                onChange={(e) => setInstrumentation(e.target.value)}
+                placeholder="e.g. Violin + Piano, Vocals"
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              />
+            </label>
+          </div>
+
+          {/* Tags */}
+          <div className="flex flex-col gap-2">
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-muted)]">
+              <Tag className="h-3.5 w-3.5" /> Tags
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {tags.map((t) => (
+                <span
+                  key={t}
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)]/15 px-2.5 py-1 text-xs font-medium text-[var(--accent)]"
+                >
+                  {t}
+                  <button
+                    type="button"
+                    onClick={() => removeTag(t)}
+                    aria-label={`Remove ${t}`}
+                    className="hover:text-red-500"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={tagInput}
+                onChange={(e) => setTagInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addTag(tagInput);
+                  }
+                }}
+                placeholder="Create a new tag and press Enter…"
+                className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs outline-none focus:border-[var(--accent)]"
+              />
+              <button
+                type="button"
+                onClick={() => addTag(tagInput)}
+                className="inline-flex items-center gap-1 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-semibold hover:opacity-85"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add
+              </button>
+            </div>
+
+            {(() => {
+              const reusable = availableTags.filter(
+                (st) => !tags.some((t) => t.toLowerCase() === st.toLowerCase()),
+              );
+              if (reusable.length === 0) {
+                return (
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    {availableTags.length === 0
+                      ? 'Tags you create will automatically appear here as 1-tap options for all your other scores.'
+                      : 'All tags from your library are already added to this score.'}
+                  </p>
+                );
+              }
+              return (
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-medium text-[var(--text-muted)]">
+                    Your Tag Library
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {reusable.map((st) => (
+                      <span
+                        key={st}
+                        className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-muted)]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => addTag(st)}
+                          className="py-0.5 pr-1 pl-2.5 hover:text-[var(--text-primary)]"
+                        >
+                          + {st}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            removeSavedTag(st);
+                            onTagsChanged?.();
+                          }}
+                          title={`Remove "${st}" from tag suggestions`}
+                          aria-label={`Remove ${st} from tag suggestions`}
+                          className="py-0.5 pr-1.5 pl-0.5 opacity-55 hover:text-red-500 hover:opacity-100"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Playlists */}
+          {playlists.length > 0 && (
+            <div className="flex flex-col gap-2">
+              <span className="text-xs font-medium text-[var(--text-muted)]">
+                Playlists / Setlists
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {playlists.map((pl) => {
+                  const active = playlistIds.includes(pl.id);
+                  return (
+                    <button
+                      key={pl.id}
+                      type="button"
+                      onClick={() => togglePlaylist(pl.id)}
+                      className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                        active
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                          : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-85'
+                      }`}
+                    >
+                      {pl.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Read-only dates & page stats */}
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-xl bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[11px] text-[var(--text-muted)]">
+            <span>Added: {formatDate(score.addedAt)}</span>
+            <span>Last opened: {formatDate(score.lastOpenedAt)}</span>
+            <span>{score.pageCount} pages</span>
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl px-4 py-2 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90"
+            >
+              Save Details
+            </button>
+          </div>
+        </form>
+      )}
+    </dialog>
+  );
+};

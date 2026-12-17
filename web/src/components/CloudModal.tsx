@@ -1,0 +1,743 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  Cloud,
+  CloudUpload,
+  Copy,
+  Download,
+  ExternalLink,
+  FileText,
+  FolderOpen,
+  Image as ImageIcon,
+  Loader2,
+  LogIn,
+  LogOut,
+  RefreshCw,
+  Search,
+  Settings,
+  X,
+} from 'lucide-react';
+import {
+  connectCloudProvider,
+  disconnectCloud,
+  downloadCloudFile,
+  fetchCloudAccount,
+  getEffectiveClientId,
+  getOAuthRedirectUri,
+  getStoredAccount,
+  hasEnvClientId,
+  isCloudConnected,
+  listCloudScores,
+  uploadCloudPdf,
+  type CloudAccount,
+  type CloudFile,
+  type CloudProvider,
+} from '../services/cloudStorage';
+import { getScorePdf } from '../storage/db';
+import { exportAnnotatedPdf } from '../wasm/engine';
+import type { AppSettings, ScoreRecord } from '../types/score';
+
+interface CloudModalProps {
+  open: boolean;
+  initialProvider?: CloudProvider;
+  scores: ScoreRecord[];
+  settings: AppSettings;
+  onUpdateSettings: (next: AppSettings) => void;
+  onImportCloudFile: (
+    bytes: Uint8Array,
+    name: string,
+    isImage: boolean,
+  ) => Promise<void>;
+  onQuickDropFiles: (files: FileList) => Promise<void>;
+  onClose: () => void;
+}
+
+type ModalMode = 'import' | 'upload';
+
+function safePdfFilename(score: ScoreRecord): string {
+  const base = score.title
+    .replace(/[^a-zA-Z0-9 _-]/g, '')
+    .trim()
+    .replace(/\s+/g, '_');
+  return `${base || 'score'}.pdf`;
+}
+
+export const CloudModal: React.FC<CloudModalProps> = ({
+  open,
+  initialProvider,
+  scores,
+  settings,
+  onUpdateSettings,
+  onImportCloudFile,
+  onQuickDropFiles,
+  onClose,
+}) => {
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const filePickerRef = useRef<HTMLInputElement | null>(null);
+
+  const [provider, setProvider] = useState<CloudProvider>(initialProvider ?? 'google-drive');
+  const [mode, setMode] = useState<ModalMode>('import');
+  const [connected, setConnected] = useState(false);
+  const [account, setAccount] = useState<CloudAccount | null>(null);
+  const [showSetup, setShowSetup] = useState(false);
+
+  const [query, setQuery] = useState('');
+  const [files, setFiles] = useState<CloudFile[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+
+  const [importingId, setImportingId] = useState<string | null>(null);
+  const [importedIds, setImportedIds] = useState<Set<string>>(new Set());
+
+  const [includeAnnotations, setIncludeAnnotations] = useState(true);
+  const [uploadingId, setUploadingId] = useState<string | null>(null);
+  const [uploadedIds, setUploadedIds] = useState<Set<string>>(new Set());
+  const [syncProgress, setSyncProgress] = useState<string | null>(null);
+
+  const [error, setError] = useState<string | null>(null);
+  const [copiedUri, setCopiedUri] = useState(false);
+
+  const settingsKey =
+    provider === 'google-drive' ? settings.googleClientId : settings.dropboxAppKey;
+  const effectiveClientId = getEffectiveClientId(provider, settingsKey);
+  const configuredViaEnv = hasEnvClientId(provider);
+  const providerLabel = provider === 'google-drive' ? 'Google Drive' : 'Dropbox';
+
+  useEffect(() => {
+    if (initialProvider) setProvider(initialProvider);
+  }, [initialProvider]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open && !dialog.open) {
+      setError(null);
+      setShowSetup(false);
+      setSyncProgress(null);
+      dialog.showModal();
+    } else if (!open && dialog.open) {
+      dialog.close();
+    }
+  }, [open]);
+
+  const loadFiles = async (p: CloudProvider, q = '') => {
+    if (!isCloudConnected(p)) {
+      setConnected(false);
+      setAccount(null);
+      setFiles([]);
+      return;
+    }
+    setConnected(true);
+    setAccount(getStoredAccount(p));
+    fetchCloudAccount(p)
+      .then((acc) => {
+        if (acc) setAccount(acc);
+      })
+      .catch(() => undefined);
+
+    setLoading(true);
+    setError(null);
+    try {
+      const list = await listCloudScores(p, q);
+      setFiles(list);
+    } catch (err) {
+      if (!isCloudConnected(p)) {
+        setConnected(false);
+        setAccount(null);
+      }
+      setError(err instanceof Error ? err.message : 'Failed to list files');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open) {
+      setImportedIds(new Set());
+      setUploadedIds(new Set());
+      loadFiles(provider, '');
+    }
+  }, [open, provider]);
+
+  const handleSignIn = async () => {
+    setError(null);
+    if (!effectiveClientId) {
+      setShowSetup(true);
+      return;
+    }
+    setSigningIn(true);
+    try {
+      await connectCloudProvider(provider, effectiveClientId);
+      setShowSetup(false);
+      await loadFiles(provider, query);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'MISSING_CLIENT_ID') {
+        setShowSetup(true);
+      } else {
+        setError(err instanceof Error ? err.message : 'Sign-in failed');
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleDisconnect = () => {
+    disconnectCloud(provider);
+    setConnected(false);
+    setAccount(null);
+    setFiles([]);
+    setUploadedIds(new Set());
+    setImportedIds(new Set());
+  };
+
+  const handleImport = async (file: CloudFile) => {
+    setImportingId(file.id);
+    setError(null);
+    try {
+      const bytes = await downloadCloudFile(provider, file.id);
+      const isImage =
+        file.mimeType.startsWith('image/') ||
+        /\.(png|jpe?g|webp)$/i.test(file.name);
+      await onImportCloudFile(bytes, file.name, isImage);
+      setImportedIds((prev) => new Set(prev).add(file.id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Download failed');
+    } finally {
+      setImportingId(null);
+    }
+  };
+
+  const buildUploadPayload = async (score: ScoreRecord): Promise<{ bytes: Uint8Array; filename: string }> => {
+    const rawPdf = await getScorePdf(score.id);
+    if (!rawPdf) throw new Error(`PDF missing for "${score.title}"`);
+    const filename = safePdfFilename(score);
+    const hasMarks =
+      score.annotations.strokes.length + score.annotations.stickers.length > 0;
+    if (!includeAnnotations || !hasMarks) {
+      return { bytes: rawPdf, filename };
+    }
+    try {
+      const baked = exportAnnotatedPdf(rawPdf, score.annotations, {
+        includeAnnotations: true,
+        customPageOrder: null,
+      });
+      return { bytes: baked, filename };
+    } catch {
+      // Fallback gracefully to original PDF if encrypted
+      return { bytes: rawPdf, filename };
+    }
+  };
+
+  const handleUploadScore = async (score: ScoreRecord) => {
+    setUploadingId(score.id);
+    setError(null);
+    try {
+      const { bytes, filename } = await buildUploadPayload(score);
+      await uploadCloudPdf(provider, filename, bytes);
+      setUploadedIds((prev) => new Set(prev).add(score.id));
+      // Refresh cloud file list quietly so newly uploaded PDF appears on Import tab too
+      listCloudScores(provider, query)
+        .then(setFiles)
+        .catch(() => undefined);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Upload failed');
+    } finally {
+      setUploadingId(null);
+    }
+  };
+
+  const handleSyncAllScores = async () => {
+    if (scores.length === 0) return;
+    setError(null);
+    let uploaded = 0;
+    for (let i = 0; i < scores.length; i++) {
+      const score = scores[i];
+      setSyncProgress(`Syncing ${i + 1} / ${scores.length}: ${score.title}…`);
+      setUploadingId(score.id);
+      try {
+        const { bytes, filename } = await buildUploadPayload(score);
+        await uploadCloudPdf(provider, filename, bytes);
+        setUploadedIds((prev) => new Set(prev).add(score.id));
+        uploaded++;
+      } catch (err) {
+        setError(
+          `Stopped on "${score.title}": ${err instanceof Error ? err.message : 'Upload failed'}`,
+        );
+        break;
+      }
+    }
+    setUploadingId(null);
+    setSyncProgress(
+      uploaded > 0
+        ? `Synced ${uploaded} score${uploaded === 1 ? '' : 's'} to ${providerLabel} → /Folio Sheet Music`
+        : null,
+    );
+    listCloudScores(provider, query)
+      .then(setFiles)
+      .catch(() => undefined);
+  };
+
+  const redirectUri = getOAuthRedirectUri();
+
+  return (
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: 'any' } as Record<string, string>)}
+      aria-labelledby="cloud-dialog-title"
+      onClose={onClose}
+      className="folio-dialog !max-h-[90vh] !max-w-[min(94vw,640px)]"
+    >
+      <div className="flex max-h-[90vh] flex-col gap-4 p-5 sm:p-6">
+        {/* Header */}
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Cloud className="h-4 w-4 text-[var(--accent)]" />
+            <h1 id="cloud-dialog-title" className="text-base font-semibold">
+              Google Drive & Dropbox
+            </h1>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setShowSetup((v) => !v)}
+              title="Self-host OAuth setup"
+              aria-label="Self-host OAuth setup"
+              className={`flex h-8 w-8 items-center justify-center rounded-full ${
+                showSetup
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Provider Switcher */}
+        <div className="grid grid-cols-2 gap-2">
+          {(
+            [
+              ['google-drive', 'Google Drive'],
+              ['dropbox', 'Dropbox'],
+            ] as const
+          ).map(([id, label]) => {
+            const isConn = isCloudConnected(id);
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setProvider(id);
+                  setQuery('');
+                  setError(null);
+                  setSyncProgress(null);
+                }}
+                className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition-colors ${
+                  provider === id
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-85'
+                }`}
+              >
+                <span>{label}</span>
+                {isConn && (
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      provider === id ? 'bg-white' : 'bg-emerald-500'
+                    }`}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Clean Account Sign-In Card (when disconnected) */}
+        {!connected && (
+          <div className="flex flex-col items-center gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-6 text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent)]/15 text-[var(--accent)]">
+              <Cloud className="h-6 w-6" />
+            </div>
+            <div className="max-w-sm">
+              <h2 className="text-sm font-semibold">Sign in to {providerLabel}</h2>
+              <p className="mt-1 text-xs text-[var(--text-muted)]">
+                Import PDFs & sheet music images directly from your {providerLabel}, or
+                upload and sync your annotated library into{' '}
+                <span className="font-medium text-[var(--text-primary)]">
+                  /Folio Sheet Music
+                </span>
+                .
+              </p>
+            </div>
+
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={handleSignIn}
+                className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-5 py-2.5 text-xs font-semibold text-[var(--accent-fg)] shadow-xs hover:opacity-90 active:scale-95 disabled:opacity-50"
+              >
+                {signingIn ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <LogIn className="h-4 w-4" />
+                )}
+                <span>Sign in with {providerLabel}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => filePickerRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs font-medium hover:bg-[var(--bg-elevated)]"
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>Pick from Device / iPad Files</span>
+              </button>
+              <input
+                ref={filePickerRef}
+                type="file"
+                multiple
+                accept=".pdf,image/*,.folio"
+                className="hidden"
+                onChange={async (e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    await onQuickDropFiles(e.target.files);
+                    e.target.value = '';
+                    onClose();
+                  }
+                }}
+              />
+            </div>
+
+            <p className="text-[11px] text-[var(--text-muted)]">
+              Tip: On iPad, &ldquo;Pick from Device / iPad Files&rdquo; also opens your
+              installed Google Drive, Dropbox &amp; iCloud apps immediately.
+            </p>
+          </div>
+        )}
+
+        {/* Tucked-away Self-Host OAuth Setup (only opens if user clicks Sign In before configuring an app key, or taps the gear icon) */}
+        {showSetup && (
+          <div className="flex flex-col gap-3 rounded-2xl border border-[var(--accent)]/40 bg-[var(--bg-canvas)] p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold">
+                  One-time {providerLabel} App Connection (Self-Hosted)
+                </p>
+                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  {configuredViaEnv
+                    ? 'Configured via environment variable. You can override it below if needed.'
+                    : `Google & Dropbox require a free OAuth App ID once per hosted app. Add it once below (or in web/.env.local) and sign-in becomes 1-click for everyone.`}
+                </p>
+              </div>
+              <a
+                href={
+                  provider === 'google-drive'
+                    ? 'https://console.cloud.google.com/apis/credentials'
+                    : 'https://www.dropbox.com/developers/apps'
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:opacity-85"
+              >
+                <span>Open Console</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+
+            <label className="flex flex-col gap-1 text-xs font-medium text-[var(--text-muted)]">
+              {provider === 'google-drive'
+                ? 'Google OAuth 2.0 Client ID'
+                : 'Dropbox App Key'}
+              <input
+                type="text"
+                value={settingsKey}
+                onChange={(e) =>
+                  onUpdateSettings(
+                    provider === 'google-drive'
+                      ? { ...settings, googleClientId: e.target.value }
+                      : { ...settings, dropboxAppKey: e.target.value },
+                  )
+                }
+                placeholder={
+                  provider === 'google-drive'
+                    ? 'xxxx.apps.googleusercontent.com'
+                    : 'your-dropbox-app-key'
+                }
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              />
+            </label>
+
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+              <span className="truncate">
+                Authorized Redirect URI:{' '}
+                <code className="text-[var(--text-primary)]">{redirectUri}</code>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(redirectUri).catch(() => undefined);
+                  setCopiedUri(true);
+                  window.setTimeout(() => setCopiedUri(false), 1600);
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)]"
+              >
+                {copiedUri ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                {copiedUri ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+
+            {effectiveClientId && !connected && (
+              <button
+                type="button"
+                onClick={handleSignIn}
+                className="self-start rounded-xl bg-[var(--accent)] px-4 py-1.5 text-xs font-semibold text-[var(--accent-fg)]"
+              >
+                Continue to {providerLabel} Sign-In
+              </button>
+            )}
+          </div>
+        )}
+
+        {error && (
+          <div className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+            {error}
+          </div>
+        )}
+
+        {syncProgress && (
+          <div className="rounded-xl bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-500">
+            {syncProgress}
+          </div>
+        )}
+
+        {/* Signed-in 2-Way Import + Upload / Sync Workspace */}
+        {connected && (
+          <>
+            {/* Connected Account Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-semibold">
+                    {account?.name ?? `Signed in to ${providerLabel}`}
+                  </p>
+                  {account?.email && account.email !== account.name && (
+                    <p className="truncate text-[10px] text-[var(--text-muted)]">
+                      {account.email}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleDisconnect}
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-red-500"
+              >
+                <LogOut className="h-3 w-3" />
+                Sign out
+              </button>
+            </div>
+
+            {/* Import vs Upload / Sync Tabs */}
+            <div className="inline-flex self-start rounded-full bg-[var(--bg-canvas)] p-0.5 ring-1 ring-[var(--border-subtle)]">
+              <button
+                type="button"
+                onClick={() => setMode('import')}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition-colors ${
+                  mode === 'import'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Import from {providerLabel}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('upload')}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition-colors ${
+                  mode === 'upload'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <CloudUpload className="h-3.5 w-3.5" />
+                <span>Upload &amp; Sync ({scores.length})</span>
+              </button>
+            </div>
+
+            {mode === 'import' ? (
+              <>
+                <div className="flex items-center gap-2">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      loadFiles(provider, query);
+                    }}
+                    className="relative flex-1"
+                  >
+                    <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                    <input
+                      type="search"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      placeholder={`Search PDFs & images in ${providerLabel}…`}
+                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-1.5 pr-3 pl-9 text-xs outline-none focus:border-[var(--accent)]"
+                    />
+                  </form>
+                  <button
+                    type="button"
+                    onClick={() => loadFiles(provider, query)}
+                    title="Refresh file list"
+                    aria-label="Refresh file list"
+                    className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--bg-elevated)] hover:opacity-85"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+
+                <div className="flex min-h-[210px] flex-1 flex-col gap-1.5 overflow-y-auto">
+                  {loading ? (
+                    <div className="flex flex-1 items-center justify-center py-10 text-xs text-[var(--text-muted)]">
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading files…
+                    </div>
+                  ) : files.length === 0 ? (
+                    <p className="py-10 text-center text-xs text-[var(--text-muted)]">
+                      No PDF or image files found in {providerLabel}.
+                    </p>
+                  ) : (
+                    files.map((f) => {
+                      const busy = importingId === f.id;
+                      const done = importedIds.has(f.id);
+                      const isImg = f.mimeType.startsWith('image/');
+                      return (
+                        <div
+                          key={f.id}
+                          className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2"
+                        >
+                          <span className="flex min-w-0 items-center gap-2 text-xs">
+                            {isImg ? (
+                              <ImageIcon className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                            ) : (
+                              <FileText className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                            )}
+                            <span className="truncate font-medium">{f.name}</span>
+                          </span>
+                          <button
+                            type="button"
+                            disabled={Boolean(importingId)}
+                            onClick={() => handleImport(f)}
+                            className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+                              done
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
+                            }`}
+                          >
+                            {busy ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : done ? (
+                              <Check className="h-3.5 w-3.5" />
+                            ) : (
+                              <Download className="h-3.5 w-3.5" />
+                            )}
+                            {done ? 'Imported' : 'Import'}
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium">
+                    <input
+                      type="checkbox"
+                      checked={includeAnnotations}
+                      onChange={(e) => setIncludeAnnotations(e.target.checked)}
+                      className="h-3.5 w-3.5"
+                    />
+                    <span>Include baked-in annotations</span>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={Boolean(uploadingId) || scores.length === 0}
+                    onClick={handleSyncAllScores}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90 active:scale-95 disabled:opacity-40"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${uploadingId ? 'animate-spin' : ''}`}
+                    />
+                    <span>Sync All ({scores.length})</span>
+                  </button>
+                </div>
+
+                <div className="flex min-h-[210px] flex-1 flex-col gap-1.5 overflow-y-auto">
+                  {scores.length === 0 ? (
+                    <p className="py-10 text-center text-xs text-[var(--text-muted)]">
+                      Your library is empty — import a score first to upload it.
+                    </p>
+                  ) : (
+                    scores.map((s) => {
+                      const busy = uploadingId === s.id;
+                      const done = uploadedIds.has(s.id);
+                      const markCount =
+                        s.annotations.strokes.length + s.annotations.stickers.length;
+                      return (
+                        <div
+                          key={s.id}
+                          className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-semibold">{s.title}</p>
+                            <p className="truncate text-[11px] text-[var(--text-muted)]">
+                              {[
+                                s.composer,
+                                `${s.pageCount}p`,
+                                markCount > 0 ? `${markCount} marks` : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={Boolean(uploadingId)}
+                            onClick={() => handleUploadScore(s)}
+                            className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+                              done
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]'
+                            }`}
+                          >
+                            {busy ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : done ? (
+                              <Check className="h-3.5 w-3.5" />
+                            ) : (
+                              <CloudUpload className="h-3.5 w-3.5" />
+                            )}
+                            {done ? 'Uploaded' : 'Upload'}
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </dialog>
+  );
+};

@@ -1,0 +1,75 @@
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
+import { VitePWA } from 'vite-plugin-pwa';
+
+const apiProxy = {
+  '/api': {
+    target: 'http://127.0.0.1:3001',
+    changeOrigin: true,
+  },
+  '/ws': {
+    target: 'ws://127.0.0.1:3001',
+    ws: true,
+  },
+};
+
+export default defineConfig({
+  base: process.env.VITE_BASE_PATH || '/',
+  plugins: [
+    react(),
+    tailwindcss(),
+    VitePWA({
+      registerType: 'autoUpdate',
+      includeAssets: ['icon.svg'],
+      manifest: {
+        name: 'Folio — Sheet Music Reader',
+        short_name: 'Folio',
+        description: 'Fast, low-battery Rust-powered sheet music reader and annotator.',
+        theme_color: '#000000',
+        background_color: '#000000',
+        display: 'standalone',
+        orientation: 'any',
+        icons: [
+          {
+            src: 'icon.svg',
+            sizes: 'any',
+            type: 'image/svg+xml',
+            purpose: 'any maskable',
+          },
+        ],
+      },
+      workbox: {
+        maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
+        globPatterns: ['**/*.{js,css,html,svg,wasm,mjs}'],
+        globIgnores: ['pdfjs/**'],
+        navigateFallbackDenylist: [/\/api\//, /\/ws/, /\/pdfjs\//],
+        runtimeCaching: [
+          {
+            urlPattern: /\/pdfjs\/.*/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'folio-pdfjs-assets',
+              expiration: { maxEntries: 240, maxAgeSeconds: 60 * 60 * 24 * 90 },
+            },
+          },
+        ],
+      },
+    }),
+  ],
+  build: {
+    target: 'esnext',
+  },
+  optimizeDeps: {
+    exclude: ['pdfjs-dist'],
+  },
+  server: {
+    proxy: apiProxy,
+    fs: {
+      allow: ['..'],
+    },
+  },
+  preview: {
+    proxy: apiProxy,
+  },
+});

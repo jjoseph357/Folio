@@ -1,0 +1,175 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas-light: #f6f5f0;
+  --bg-canvas-dark: #000000;
+  --bg-surface-light: #ffffff;
+  --bg-surface-dark: #090a0d;
+  --bg-elevated-light: #efede6;
+  --bg-elevated-dark: #15171d;
+  --border-subtle-light: rgba(20, 20, 24, 0.1);
+  --border-subtle-dark: rgba(255, 255, 255, 0.1);
+  --text-primary-light: #16171a;
+  --text-primary-dark: #f2f1ec;
+  --text-muted-light: #62646c;
+  --text-muted-dark: #9498a3;
+  --accent-light: #c26d06;
+  --accent-dark: #f59e0b;
+  --accent-fg-light: #ffffff;
+  --accent-fg-dark: #111214;
+
+  --bg-canvas: var(--bg-canvas-light);
+  --bg-surface: var(--bg-surface-light);
+  --bg-elevated: var(--bg-elevated-light);
+  --border-subtle: var(--border-subtle-light);
+  --text-primary: var(--text-primary-light);
+  --text-muted: var(--text-muted-light);
+  --accent: var(--accent-light);
+  --accent-fg: var(--accent-fg-light);
+
+  @media (prefers-color-scheme: dark) {
+    --bg-canvas: var(--bg-canvas-dark);
+    --bg-surface: var(--bg-surface-dark);
+    --bg-elevated: var(--bg-elevated-dark);
+    --border-subtle: var(--border-subtle-dark);
+    --text-primary: var(--text-primary-dark);
+    --text-muted: var(--text-muted-dark);
+    --accent: var(--accent-dark);
+    --accent-fg: var(--accent-fg-dark);
+  }
+
+  @supports (color: light-dark(white, black)) {
+    --bg-canvas: light-dark(var(--bg-canvas-light), var(--bg-canvas-dark));
+    --bg-surface: light-dark(var(--bg-surface-light), var(--bg-surface-dark));
+    --bg-elevated: light-dark(var(--bg-elevated-light), var(--bg-elevated-dark));
+    --border-subtle: light-dark(var(--border-subtle-light), var(--border-subtle-dark));
+    --text-primary: light-dark(var(--text-primary-light), var(--text-primary-dark));
+    --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
+    --accent: light-dark(var(--accent-light), var(--accent-dark));
+    --accent-fg: light-dark(var(--accent-fg-light), var(--accent-fg-dark));
+  }
+
+  color-scheme: light dark;
+  accent-color: var(--accent);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: var(--bg-canvas-light);
+  --bg-surface: var(--bg-surface-light);
+  --bg-elevated: var(--bg-elevated-light);
+  --border-subtle: var(--border-subtle-light);
+  --text-primary: var(--text-primary-light);
+  --text-muted: var(--text-muted-light);
+  --accent: var(--accent-light);
+  --accent-fg: var(--accent-fg-light);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: var(--bg-canvas-dark);
+  --bg-surface: var(--bg-surface-dark);
+  --bg-elevated: var(--bg-elevated-dark);
+  --border-subtle: var(--border-subtle-dark);
+  --text-primary: var(--text-primary-dark);
+  --text-muted: var(--text-muted-dark);
+  --accent: var(--accent-dark);
+  --accent-fg: var(--accent-fg-dark);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+}
+
+/* Native <dialog> best practices */
+dialog.folio-dialog {
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.35);
+  max-width: min(92vw, 520px);
+  width: 100%;
+}
+
+dialog.folio-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.folio-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.folio-dialog::backdrop {
+  background: rgba(8, 9, 12, 0.56);
+  backdrop-filter: blur(8px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Popover progressive enhancement & polyfill support */
+@supports not selector(:popover-open) {
+  [popover]:not(.\:popover-open) {
+    display: none;
+  }
+}
+
+[popover].folio-popover {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.32);
+}
+
+[popover].folio-popover:is(:popover-open, .\:popover-open) {
+  display: block;
+}
+
+/* Battery-friendly offscreen skipping for library score cards */
+.score-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 280px;
+}
+
+/* Apple Pencil & touch canvas isolation (zero accidental scroll or browser zoom while drawing) */
+.ink-surface {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Subtle pulse when jumping to a D.S. / D.C. / Coda target page */
+@keyframes page-jump-highlight {
+  0% {
+    box-shadow: 0 0 0 3px var(--accent), 0 18px 40px rgba(0, 0, 0, 0.28);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent, 0 12px 32px rgba(0, 0, 0, 0.2);
+  }
+}
+
+.page-jump-pulse {
+  animation: page-jump-highlight 900ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.folio-no-scrollbar {
+  scrollbar-width: none;
+}
+.folio-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

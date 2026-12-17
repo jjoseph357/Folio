@@ -1,0 +1,18 @@
+# Rust
+/target
+/crates/*/pkg
+
+# Web & Cloudflare Worker
+/web/node_modules
+/web/dist
+/web/src/wasm-pkg
+/worker/node_modules
+/worker/.wrangler
+
+# Local build tools, server data & OS
+/.tools
+/.folio-data
+.env.local
+.env.*.local
+.DS_Store
+Thumbs.db
