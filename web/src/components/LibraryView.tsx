@@ -585,7 +585,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       className="relative flex min-h-full flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
     >
       {/* Compact single-row header */}
-      <header className="sticky top-0 z-30 flex h-15 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/92 px-4 backdrop-blur-md sm:px-6">
+      <header className="safe-pt sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/92 backdrop-blur-md">
+        <div className="flex h-15 items-center justify-between gap-3 px-4 sm:px-6">
         <div className="flex shrink-0 items-center gap-2">
           <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm">
             <FileMusic className="h-4 w-4" />
@@ -677,6 +678,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <Plus className="h-4 w-4" />
             <span className="hidden sm:inline">Import</span>
           </button>
+        </div>
         </div>
       </header>
 

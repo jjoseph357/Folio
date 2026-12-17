@@ -173,3 +173,14 @@ dialog.folio-dialog::backdrop {
 .folio-no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* iOS / iPadOS standalone Web App safe-area clearance (status bar, Dynamic Island, Home indicator) */
+.safe-pt {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.safe-bottom-dock {
+  bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+}
+.safe-bottom-strip {
+  bottom: calc(78px + env(safe-area-inset-bottom, 0px));
+}

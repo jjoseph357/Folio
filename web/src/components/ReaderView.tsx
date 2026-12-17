@@ -1421,7 +1421,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] select-none">
       {!focusMode && (
-        <header className="relative z-40 flex h-13 shrink-0 items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 px-2 sm:gap-2 sm:px-3 backdrop-blur-md">
+        <header className="safe-pt relative z-40 shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 backdrop-blur-md">
+          <div className="flex h-13 items-center gap-1.5 px-2 sm:gap-2 sm:px-3">
           <div className="flex max-w-[44%] shrink-0 items-center gap-1 sm:max-w-[38%] sm:gap-1.5">
             <button
               type="button"
@@ -1690,6 +1691,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </div>
             )}
           </div>
+          </div>
         </header>
       )}
 
@@ -1929,7 +1931,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             }}
             aria-label="Exit Focus Mode"
             title="Exit Focus Mode (F or tap center)"
-            className="absolute top-3 right-3 z-30 flex h-8 w-8 items-center justify-center rounded-full bg-black/30 text-white/75 opacity-35 backdrop-blur-xs transition-opacity hover:opacity-100"
+            style={{ top: 'calc(0.75rem + env(safe-area-inset-top, 0px))' }}
+            className="absolute right-3 z-30 flex h-8 w-8 items-center justify-center rounded-full bg-black/30 text-white/75 opacity-35 backdrop-blur-xs transition-opacity hover:opacity-100"
           >
             <Minimize2 className="h-4 w-4" />
           </button>
@@ -1956,7 +1959,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={(e) => e.stopPropagation()}
-          className="pointer-events-none fixed inset-x-0 bottom-[78px] z-20 flex justify-center px-3"
+          className="safe-bottom-strip pointer-events-none fixed inset-x-0 z-20 flex justify-center px-3"
         >
           <div className="pointer-events-auto flex max-w-[min(92vw,680px)] items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/88 py-1 pr-2 pl-2 shadow-md backdrop-blur-md">
             <button

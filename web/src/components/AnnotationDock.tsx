@@ -441,7 +441,7 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
         : 'Everything hidden · Tap to show Annotations & Jump buttons (H)';
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-4 z-30 flex flex-col items-center gap-2 px-3">
+    <div className="safe-bottom-dock pointer-events-none fixed inset-x-0 z-30 flex flex-col items-center gap-2 px-3">
       {/* Contextual Sticker Tray */}
       {mode === 'sticker' && (
         <div
