@@ -192,25 +192,25 @@ export const EditionPreview: React.FC<EditionPreviewProps> = ({
         </dl>
 
         <div className="mt-auto flex flex-col gap-2 pt-2">
+          <a
+            href={f.directUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-2.5 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            Open full score on IMSLP
+          </a>
           {f.thumbUrl && (
             <button
               type="button"
               onClick={onPlay}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-2.5 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-2.5 text-xs font-semibold hover:opacity-85"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
               Play in Folio
             </button>
           )}
-          <a
-            href={f.directUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-2.5 text-xs font-semibold hover:opacity-85"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-            Open full score on IMSLP
-          </a>
           <button
             type="button"
             onClick={onImport}
