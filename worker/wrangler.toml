@@ -1,10 +1,15 @@
 name = "folio-api"
 main = "src/index.ts"
-compatibility_date = "2025-04-01"
+compatibility_date = "2026-04-01"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
 
 # Free Cloudflare D1 SQLite database (5 GB free, no credit card required)
-# Run `npx wrangler d1 create folio-db` and paste your database_id below:
 [[d1_databases]]
 binding = "DB"
 database_name = "folio-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "5dc6edb9-4303-4229-b182-638b27feb287"

@@ -53,7 +53,7 @@ jobs:
           VITE_BASE_PATH: /Folio/
           VITE_GOOGLE_CLIENT_ID: ${{ vars.FOLIO_GOOGLE_CLIENT_ID || '258145958756-t000he3prb9v69oajg1k1jfodvhjqeup.apps.googleusercontent.com' }}
           VITE_DROPBOX_APP_KEY: ${{ vars.FOLIO_DROPBOX_APP_KEY || 'rrz8u29p6e6irni' }}
-          VITE_API_BASE: ${{ vars.FOLIO_API_BASE }}
+          VITE_API_BASE: ${{ vars.FOLIO_API_BASE || 'https://folio-api.jjoseph357.workers.dev' }}
         run: |
           npm run build
           cp dist/index.html dist/404.html
