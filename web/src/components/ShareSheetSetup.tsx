@@ -103,8 +103,11 @@ export const ShareSheetSetup: React.FC<{ serverOnline: boolean }> = ({ serverOnl
             it (connects automatically from your clipboard—no pasting needed).
           </li>
           <li>
-            Done! Tap <strong className="text-[var(--text-primary)]">Share → Send to Folio</strong>{' '}
-            on any PDF or image.
+            Done! When sharing any PDF or image, scroll down to the{' '}
+            <strong className="text-[var(--text-primary)]">Actions</strong> list and tap{' '}
+            <strong className="text-[var(--text-primary)]">Send to Folio</strong> (tip: tap{' '}
+            <strong className="text-[var(--text-primary)]">Edit Actions…</strong> at the bottom to
+            favorite it so it stays at the top).
           </li>
         </ol>
 
