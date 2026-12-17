@@ -987,6 +987,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             {filtered.map(renderScoreCard)}
           </div>
         )}
+
+        <footer className="mt-12 flex items-center justify-center gap-3 pb-4 text-[11px] text-[var(--text-muted)] opacity-70">
+          <a href="./privacy.html" className="hover:text-[var(--text-primary)] hover:underline">
+            Privacy Policy
+          </a>
+          <span aria-hidden="true">·</span>
+          <a href="./terms.html" className="hover:text-[var(--text-primary)] hover:underline">
+            Terms of Service
+          </a>
+        </footer>
       </main>
 
       {/* Floating Multi-Select Bulk Action Bar */}

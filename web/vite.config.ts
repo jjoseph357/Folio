@@ -43,7 +43,7 @@ export default defineConfig({
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,svg,wasm,mjs}'],
         globIgnores: ['pdfjs/**'],
-        navigateFallbackDenylist: [/\/api\//, /\/ws/, /\/pdfjs\//],
+        navigateFallbackDenylist: [/\/api\//, /\/ws/, /\/pdfjs\//, /\/privacy\.html$/, /\/terms\.html$/],
         runtimeCaching: [
           {
             urlPattern: /\/pdfjs\/.*/i,
