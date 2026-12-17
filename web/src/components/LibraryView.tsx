@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Check,
   CheckSquare,
   Clock,
@@ -29,6 +30,7 @@ import type {
 } from '../types/score';
 import { getThemeLabel, type ThemeId } from '../themes/themes';
 import { AnnotatedThumbnail } from './AnnotatedThumbnail';
+import { InstallAppBanner } from './InstallAppBanner';
 
 type SortKey = 'lastOpened' | 'dateAdded' | 'title' | 'composer';
 
@@ -60,6 +62,7 @@ interface LibraryViewProps {
   onOpenImport: () => void;
   onOpenImslp: () => void;
   onOpenCloud: () => void;
+  onOpenBackup: () => void;
   onOpenSocial: () => void;
   onQuickDropFiles: (files: FileList) => Promise<void>;
 }
@@ -102,6 +105,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onOpenImport,
   onOpenImslp,
   onOpenCloud,
+  onOpenBackup,
   onOpenSocial,
   onQuickDropFiles,
 }) => {
@@ -625,6 +629,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
           <button
             type="button"
+            onClick={onOpenBackup}
+            title="Transfer & Backup Entire Library"
+            aria-label="Transfer and Backup Library"
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]"
+          >
+            <ArrowLeftRight className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={onOpenSocial}
             title="Friends & Shared Scores"
             aria-label="Friends & Shared Scores"
@@ -674,6 +688,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       )}
 
       <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 pb-24 sm:px-6">
+        <InstallAppBanner />
+
         {/* Recently Played Shelf with Friendly "Show" Size Control */}
         {scores.length > 0 && (
           <section className="flex flex-col gap-2.5">
@@ -961,6 +977,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <Library className="h-3.5 w-3.5 text-[var(--accent)]" />
                 Browse IMSLP
               </button>
+              <button
+                type="button"
+                onClick={onOpenBackup}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-surface)] px-4 py-2 text-xs font-semibold ring-1 ring-[var(--border-subtle)]"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5 text-[var(--accent)]" />
+                Restore Backup
+              </button>
             </div>
           </div>
         ) : composerGroups ? (
@@ -1238,7 +1262,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         <div className="pointer-events-none fixed inset-4 z-50 flex flex-col items-center justify-center gap-2 rounded-3xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-canvas)]/90 backdrop-blur-md">
           <Upload className="h-8 w-8 text-[var(--accent)]" />
           <p className="text-sm font-semibold">
-            Drop PDFs, Sheet Music Images, or .folio Files
+            Drop PDFs, Sheet Music Images, .folio, or .foliolib Backups
           </p>
         </div>
       )}

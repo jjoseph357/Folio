@@ -14,9 +14,13 @@ import {
 import { getUserTagLibrary, rememberUserTags } from './storage/tagLibrary';
 import {
   ensureFolioEngine,
-  generateDemoScorePdf,
   imagesToPdf,
 } from './wasm/engine';
+import {
+  hasLibraryBackupMagic,
+  importFullLibrary,
+  isLibraryBackupFile,
+} from './services/libraryBackup';
 import { inspectAndThumbnailPdf } from './engine/pdfRenderer';
 import { evictScoreEngine, warmScore } from './engine/enginePool';
 import {
@@ -56,6 +60,7 @@ import { SocialModal } from './components/SocialModal';
 import { ShareModal } from './components/ShareModal';
 import { ConfirmDeleteDialog } from './components/ConfirmDeleteDialog';
 import { ThemePickerModal } from './components/ThemePickerModal';
+import { LibraryBackupModal } from './components/LibraryBackupModal';
 import {
   applyThemeToDocument,
   isValidThemeId,
@@ -85,6 +90,7 @@ export const App: React.FC = () => {
   const [cloudOpen, setCloudOpen] = useState(false);
   const [cloudInitialProvider, setCloudInitialProvider] = useState<CloudProvider>('google-drive');
   const [socialOpen, setSocialOpen] = useState(false);
+  const [backupOpen, setBackupOpen] = useState(false);
   const [themePickerOpen, setThemePickerOpen] = useState(false);
   const [editingInfoScore, setEditingInfoScore] = useState<ScoreRecord | null>(null);
   const [libraryExport, setLibraryExport] = useState<{
@@ -164,71 +170,8 @@ export const App: React.FC = () => {
           listPlaylists(),
         ]);
 
-        let loadedScores = existingScores;
-        if (loadedScores.length === 0 && !localStorage.getItem('folio-seeded-v1')) {
-          const demoPdf = generateDemoScorePdf();
-          const demoId = safeUuid();
-          const { pageCount, thumbnailDataUrl } = await inspectAndThumbnailPdf(
-            demoPdf,
-            440,
-            demoId,
-          );
-          const now = Date.now();
-          const demoScore: ScoreRecord = {
-            id: demoId,
-            title: 'Nocturne in E Minor, Op. 12',
-            composer: 'Folio Engraved Demo',
-            arranger: '',
-            artist: '',
-            instrumentation: 'Solo Piano',
-            tags: [],
-            favorite: true,
-            playlistIds: [],
-            pageCount,
-            addedAt: now,
-            lastOpenedAt: now,
-            lastCursor: 0,
-            thumbnailDataUrl,
-            layout: {
-              pagesPerView: window.innerWidth >= 900 ? 2 : 1,
-              flipStep: 1,
-              orientation: 'horizontal',
-              flipOrder: null,
-            },
-            annotations: { strokes: [], stickers: [] },
-            jumpMarkers: [
-              {
-                id: 'demo-ds',
-                sourcePage: 4,
-                x: 0.78,
-                y: 0.945,
-                label: 'D.S. al Coda',
-                targetPage: 2,
-                targetSequenceIndex: null,
-                color: '#d97706',
-              },
-              {
-                id: 'demo-coda',
-                sourcePage: 3,
-                x: 0.78,
-                y: 0.915,
-                label: 'To Coda ⌖',
-                targetPage: 5,
-                targetSequenceIndex: null,
-                color: '#2563eb',
-              },
-            ],
-            annotationsVisible: true,
-            practiceLog: [],
-            sourceKind: 'demo',
-          };
-          await saveScoreWithPdf(demoScore, demoPdf);
-          localStorage.setItem('folio-seeded-v1', '1');
-          loadedScores = [demoScore];
-        }
-
         if (!cancelled) {
-          setScores(loadedScores);
+          setScores(existingScores);
           setPlaylists(existingPlaylists);
           setReady(true);
         }
@@ -454,6 +397,18 @@ export const App: React.FC = () => {
       );
       const imageFiles = files.filter((f) => f.type.startsWith('image/'));
       const folioFiles = files.filter((f) => f.name.toLowerCase().endsWith('.folio'));
+      const backupFiles: File[] = [];
+      for (const f of files) {
+        if (
+          isLibraryBackupFile(f) ||
+          (!pdfFiles.includes(f) &&
+            !imageFiles.includes(f) &&
+            !folioFiles.includes(f) &&
+            (await hasLibraryBackupMagic(f)))
+        ) {
+          backupFiles.push(f);
+        }
+      }
 
       let importedCount = 0;
       const failures: string[] = [];
@@ -525,6 +480,18 @@ export const App: React.FC = () => {
         }
       }
 
+      // 4. Import any full-library .foliolib backup archives
+      for (const f of backupFiles) {
+        try {
+          const res = await importFullLibrary(f, onProgress);
+          importedCount += res.importedScores;
+          setSettings(loadSettings());
+          bumpTags();
+        } catch (err) {
+          failures.push(`${f.name}: ${err instanceof Error ? err.message : 'invalid backup'}`);
+        }
+      }
+
       await refreshLibrary();
       if (importedCount > 0) {
         showToast(
@@ -535,7 +502,7 @@ export const App: React.FC = () => {
       }
       return { importedCount, failures };
     },
-    [ingestPdfBytes, refreshLibrary, showToast],
+    [bumpTags, ingestPdfBytes, refreshLibrary, showToast],
   );
 
   const handleQuickDropFiles = useCallback(
@@ -866,6 +833,7 @@ export const App: React.FC = () => {
           onOpenImport={() => setImportOpen(true)}
           onOpenImslp={() => setImslpOpen(true)}
           onOpenCloud={() => setCloudOpen(true)}
+          onOpenBackup={() => setBackupOpen(true)}
           onOpenSocial={() => {
             setSocialOpen(true);
             if (serverOnline) refreshSocial().catch(() => undefined);
@@ -951,6 +919,19 @@ export const App: React.FC = () => {
         activeTheme={theme}
         onSelectTheme={setTheme}
         onClose={() => setThemePickerOpen(false)}
+      />
+
+      <LibraryBackupModal
+        open={backupOpen}
+        scoreCount={scores.length}
+        playlistCount={playlists.length}
+        onLibraryRestored={async (summary) => {
+          setSettings(loadSettings());
+          bumpTags();
+          await refreshLibrary();
+          showToast(summary);
+        }}
+        onClose={() => setBackupOpen(false)}
       />
 
       {/* Instant live pop-up banner when a friend sends you a score */}
