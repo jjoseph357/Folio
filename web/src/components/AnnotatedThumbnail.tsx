@@ -27,22 +27,32 @@ export const AnnotatedThumbnail: React.FC<AnnotatedThumbnailProps> = ({
   const behindCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const hasMarks =
+  const hasBehindMarks =
+    annotationsVisible &&
+    Boolean(
+      annotations?.strokes.some(
+        (s) => s.page === pageNumber && (s.tool === 'highlighter' || s.layer !== 'over'),
+      ),
+    );
+
+  const hasOverMarks =
     annotationsVisible &&
     Boolean(
       annotations &&
-        (annotations.strokes.some((s) => s.page === pageNumber) ||
+        (annotations.strokes.some(
+          (s) => s.page === pageNumber && s.tool !== 'highlighter' && s.layer === 'over',
+        ) ||
           annotations.stickers.some((s) => s.page === pageNumber) ||
           (annotations.textLabels ?? []).some((t) => t.page === pageNumber)),
     );
 
   useEffect(() => {
-    if (!hasMarks || !annotations) return;
+    if ((!hasBehindMarks && !hasOverMarks) || !annotations) return;
     const w = 480;
     const h = 640;
 
     const behindCanvas = behindCanvasRef.current;
-    if (behindCanvas) {
+    if (behindCanvas && hasBehindMarks) {
       if (behindCanvas.width !== w || behindCanvas.height !== h) {
         behindCanvas.width = w;
         behindCanvas.height = h;
@@ -55,7 +65,7 @@ export const AnnotatedThumbnail: React.FC<AnnotatedThumbnailProps> = ({
     }
 
     const overCanvas = overCanvasRef.current;
-    if (overCanvas) {
+    if (overCanvas && hasOverMarks) {
       if (overCanvas.width !== w || overCanvas.height !== h) {
         overCanvas.width = w;
         overCanvas.height = h;
@@ -66,7 +76,7 @@ export const AnnotatedThumbnail: React.FC<AnnotatedThumbnailProps> = ({
         drawPageAnnotationsOnCtx(octx, annotations, pageNumber, w, h, 'over');
       }
     }
-  }, [hasMarks, annotations, pageNumber]);
+  }, [hasBehindMarks, hasOverMarks, annotations, pageNumber]);
 
   return (
     <div className={`relative h-full w-full overflow-hidden bg-[#fbfaf6] ${className}`}>
@@ -84,18 +94,18 @@ export const AnnotatedThumbnail: React.FC<AnnotatedThumbnailProps> = ({
           <FileMusic className="h-8 w-8" />
         </div>
       )}
-      {hasMarks && (
-        <>
-          <canvas
-            ref={behindCanvasRef}
-            className="pointer-events-none absolute inset-0 h-full w-full"
-            style={{ mixBlendMode: 'multiply' }}
-          />
-          <canvas
-            ref={overCanvasRef}
-            className="pointer-events-none absolute inset-0 h-full w-full"
-          />
-        </>
+      {hasBehindMarks && (
+        <canvas
+          ref={behindCanvasRef}
+          className="pointer-events-none absolute inset-0 h-full w-full"
+          style={{ mixBlendMode: 'multiply' }}
+        />
+      )}
+      {hasOverMarks && (
+        <canvas
+          ref={overCanvasRef}
+          className="pointer-events-none absolute inset-0 h-full w-full"
+        />
       )}
     </div>
   );

@@ -285,6 +285,10 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     ctx.fillRect(0, 0, pxW, pxH);
   }, [displayPage, fitWidth, fitHeight, settledZoom]);
 
+  const hasOverStrokes =
+    annotationsVisible &&
+    strokes.some((s) => s.tool !== 'highlighter' && s.layer === 'over');
+
   // 3. Paint committed vector strokes BEFORE browser paint (Behind = multiply, Over = opaque above score)
   useLayoutEffect(() => {
     const behindCanvas = inkCanvasRef.current;
@@ -312,7 +316,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       }
     }
 
-    if (overCanvas) {
+    if (overCanvas && hasOverStrokes) {
       if (overCanvas.width !== pxW || overCanvas.height !== pxH) {
         overCanvas.width = pxW;
         overCanvas.height = pxH;
@@ -320,16 +324,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       const octx = overCanvas.getContext('2d');
       if (octx) {
         octx.clearRect(0, 0, pxW, pxH);
-        if (annotationsVisible) {
-          for (const stroke of strokes) {
-            if (stroke.tool !== 'highlighter' && stroke.layer === 'over') {
-              drawStrokeOnCtx(octx, stroke, pxW, pxH);
-            }
+        for (const stroke of strokes) {
+          if (stroke.tool !== 'highlighter' && stroke.layer === 'over') {
+            drawStrokeOnCtx(octx, stroke, pxW, pxH);
           }
         }
       }
     }
-  }, [strokes, annotationsVisible, fitWidth, fitHeight, settledZoom]);
+  }, [strokes, annotationsVisible, hasOverStrokes, fitWidth, fitHeight, settledZoom]);
 
   // Keep live overlay canvas sized crisply for current zoom
   useLayoutEffect(() => {
@@ -638,14 +640,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         }}
       />
 
-      {/* Layer 2b: Committed Vector Ink (Over Notes — opaque above score) */}
-      <canvas
-        ref={inkOverCanvasRef}
-        className="pointer-events-none absolute inset-0 h-full w-full"
-        style={{
-          opacity: annotationsVisible ? 1 : 0,
-        }}
-      />
+      {/* Layer 2b: Committed Vector Ink (Over Notes — mounted ONLY on pages with Over Notes strokes) */}
+      {hasOverStrokes && (
+        <canvas
+          ref={inkOverCanvasRef}
+          className="pointer-events-none absolute inset-0 h-full w-full"
+        />
+      )}
 
       {/* Layer 3: Active 120Hz Apple Pencil Overlay (matches active ink layer so live === committed!) */}
       <canvas
