@@ -135,12 +135,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const longPressFiredRef = useRef(false);
   const lastPenEventAtRef = useRef(0);
   const zoomRef = useRef(1);
-  zoomRef.current = zoom;
   const settledZoomRef = useRef(1);
   const pinchAnchorZoomRef = useRef(1);
   const pinchSettleTimerRef = useRef<number | null>(null);
   const panRef = useRef({ x: 0, y: 0 });
-  panRef.current = pan;
   const isPinchingRef = useRef(false);
   const activeTouchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartRef = useRef<{
@@ -152,8 +150,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     focalY: number;
   } | null>(null);
   const pinchRafRef = useRef<number | null>(null);
-  const pendingPinchTransformRef = useRef<{ zoom: number; pan: { x: number; y: number } } | null>(
-    null,
+  const pinchHistoryRef = useRef<Array<{ t: number; zoom: number; pan: { x: number; y: number } }>>(
+    [],
   );
   const postPinchPanRef = useRef<{
     pointerId: number;
@@ -173,53 +171,63 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     canTapFlip: boolean;
   } | null>(null);
 
+  const isGestureActive =
+    isPinchingRef.current || postPinchPanRef.current !== null || panDragRef.current !== null;
+  if (!isGestureActive) {
+    zoomRef.current = zoom;
+    panRef.current = pan;
+  }
+
+  const applySpreadTransformDom = useCallback((z: number, p: { x: number; y: number }) => {
+    const el = spreadContainerRef.current;
+    if (!el) return;
+    const liveScale = z / Math.max(1, settledZoomRef.current);
+    el.style.transform =
+      Math.abs(liveScale - 1) > 0.003
+        ? `translate3d(${p.x}px, ${p.y}px, 0) scale(${liveScale})`
+        : p.x !== 0 || p.y !== 0
+          ? `translate3d(${p.x}px, ${p.y}px, 0)`
+          : '';
+  }, []);
+
+  const scheduleGpuTransformRaf = useCallback(() => {
+    if (pinchRafRef.current !== null) return;
+    pinchRafRef.current = requestAnimationFrame(() => {
+      pinchRafRef.current = null;
+      applySpreadTransformDom(zoomRef.current, panRef.current);
+    });
+  }, [applySpreadTransformDom]);
+
   // Keep settledZoomRef synchronized atomically with the DOM layout resize so mid-gesture sharpening never jumps by 1 frame
   useLayoutEffect(() => {
     settledZoomRef.current = settledZoom;
-  }, [settledZoom]);
+    applySpreadTransformDom(zoomRef.current, panRef.current);
+  }, [settledZoom, applySpreadTransformDom]);
 
-  // Settle zoom layout into 1:1 native Retina pixels:
-  // - After lifting fingers / button zoom: settle cleanly in 100ms (or immediately on reset to 1x)
-  // - While STILL holding 2 fingers down to pan around: ignore tiny <8% finger-distance wobble and sharpen after 160ms!
+  // Settle zoom layout into 1:1 native Retina pixels when not actively pinching
+  // (mid-pinch pan sharpening is scheduled directly in pointermove with zero React re-renders!)
   useEffect(() => {
-    if (!isPinching) {
-      if (pinchSettleTimerRef.current !== null) {
-        window.clearTimeout(pinchSettleTimerRef.current);
-        pinchSettleTimerRef.current = null;
-      }
-      if (zoom <= 1.01) {
-        if (settledZoom !== 1) setSettledZoom(1);
-        return;
-      }
-      if (Math.abs(zoom - settledZoom) < 0.02) return;
-      const t = window.setTimeout(() => setSettledZoom(zoom), 100);
-      return () => window.clearTimeout(t);
+    if (isPinching) return;
+    if (pinchSettleTimerRef.current !== null) {
+      window.clearTimeout(pinchSettleTimerRef.current);
+      pinchSettleTimerRef.current = null;
     }
-
-    // Active 2-finger gesture: only postpone sharpening when zoom itself is actively changing (>8%),
-    // NOT during tiny ±2-5% finger-distance jitter while 2-finger panning!
-    const diffFromSettled = Math.abs(zoom - settledZoom) / Math.max(1, settledZoom);
-    if (diffFromSettled < 0.08) return;
-
-    const diffFromAnchor =
-      Math.abs(zoom - pinchAnchorZoomRef.current) / Math.max(1, pinchAnchorZoomRef.current);
-    if (pinchSettleTimerRef.current === null || diffFromAnchor > 0.08) {
-      pinchAnchorZoomRef.current = zoom;
-      if (pinchSettleTimerRef.current !== null) {
-        window.clearTimeout(pinchSettleTimerRef.current);
-      }
-      pinchSettleTimerRef.current = window.setTimeout(() => {
-        pinchSettleTimerRef.current = null;
-        const latest = zoomRef.current;
-        setSettledZoom(latest <= 1.02 ? 1 : latest);
-      }, 160);
+    if (zoom <= 1.01) {
+      if (settledZoom !== 1) setSettledZoom(1);
+      return;
     }
+    if (Math.abs(zoom - settledZoom) < 0.02) return;
+    const t = window.setTimeout(() => setSettledZoom(zoom), 100);
+    return () => window.clearTimeout(t);
   }, [zoom, settledZoom, isPinching]);
 
   useEffect(() => {
     return () => {
       if (pinchSettleTimerRef.current !== null) {
         window.clearTimeout(pinchSettleTimerRef.current);
+      }
+      if (pinchRafRef.current !== null) {
+        cancelAnimationFrame(pinchRafRef.current);
       }
     };
   }, []);
@@ -1293,9 +1301,33 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       isPinchingRef.current = true;
       setIsPinching(true);
       postPinchPanRef.current = null;
+      pinchHistoryRef.current = [{ t: performance.now(), zoom: curZoom, pan: curPan }];
+      pinchAnchorZoomRef.current = curZoom;
+      if (spreadContainerRef.current) {
+        spreadContainerRef.current.style.willChange = 'transform';
+      }
       swipeStart.current = null;
       panDragRef.current = null;
     }
+  };
+
+  const pickReleaseStableTransform = () => {
+    const now = performance.now();
+    const curZ = zoomRef.current;
+    const curP = panRef.current;
+    // Guard against capacitive fingertip peel jitter during the final ~30ms before pointerup
+    const history = pinchHistoryRef.current;
+    for (let i = history.length - 1; i >= 0; i--) {
+      const sample = history[i];
+      const age = now - sample.t;
+      if (age >= 26 && age <= 85) {
+        if (Math.abs(curZ - sample.zoom) / Math.max(1, sample.zoom) < 0.14) {
+          return { zoom: sample.zoom, pan: sample.pan };
+        }
+        break;
+      }
+    }
+    return { zoom: curZ, pan: curP };
   };
 
   const handleStagePointerMoveCapture = (e: React.PointerEvent) => {
@@ -1307,45 +1339,78 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       const midX = (pts[0].x + pts[1].x) / 2;
       const midY = (pts[0].y + pts[1].y) / 2;
       const start = pinchStartRef.current;
-      const nextZoom = Math.max(1, Math.min(3.5, start.zoom * (dist / start.dist)));
+      const rawZoom = Math.max(1, Math.min(3.5, start.zoom * (dist / start.dist)));
       const curRelX = midX - start.originCenterX;
       const curRelY = midY - start.originCenterY;
+      const rawPan =
+        rawZoom <= 1.01
+          ? { x: 0, y: 0 }
+          : clampPan(
+              curRelX - start.focalX * rawZoom,
+              curRelY - start.focalY * rawZoom,
+              rawZoom,
+            );
+
+      // Adaptive low-pass smoothing (One-Euro style): snappy on fast pinches, silky on micro-jitter
+      const prevZ = zoomRef.current;
+      const prevP = panRef.current;
+      const speedMetric =
+        Math.abs(rawZoom - prevZ) / Math.max(1, prevZ) +
+        Math.hypot(rawPan.x - prevP.x, rawPan.y - prevP.y) / 600;
+      const alpha = Math.min(0.68, Math.max(0.24, 0.24 + speedMetric * 3.4));
+
+      const nextZoom = prevZ + (rawZoom - prevZ) * alpha;
       const nextPan =
         nextZoom <= 1.01
           ? { x: 0, y: 0 }
           : clampPan(
-              curRelX - start.focalX * nextZoom,
-              curRelY - start.focalY * nextZoom,
+              prevP.x + (rawPan.x - prevP.x) * alpha,
+              prevP.y + (rawPan.y - prevP.y) * alpha,
               nextZoom,
             );
 
-      // Update GPU transform immediately & coalesce React state to 1 update per display frame (zero jank!)
-      if (spreadContainerRef.current) {
-        const liveScale = nextZoom / Math.max(1, settledZoomRef.current);
-        spreadContainerRef.current.style.transform =
-          Math.abs(liveScale - 1) > 0.003
-            ? `translate3d(${nextPan.x}px, ${nextPan.y}px, 0) scale(${liveScale})`
-            : `translate3d(${nextPan.x}px, ${nextPan.y}px, 0)`;
-      }
       zoomRef.current = nextZoom;
       panRef.current = nextPan;
-      pendingPinchTransformRef.current = { zoom: nextZoom, pan: nextPan };
-      if (pinchRafRef.current === null) {
-        pinchRafRef.current = requestAnimationFrame(() => {
-          pinchRafRef.current = null;
-          const pending = pendingPinchTransformRef.current;
-          if (pending) {
-            setZoom(pending.zoom);
-            setPan(pending.pan);
+
+      const now = performance.now();
+      const hist = pinchHistoryRef.current;
+      hist.push({ t: now, zoom: nextZoom, pan: nextPan });
+      while (hist.length > 14 || (hist.length > 1 && now - hist[0].t > 100)) {
+        hist.shift();
+      }
+
+      // Pure 120fps GPU transform update (ZERO React re-renders during pinch!)
+      scheduleGpuTransformRaf();
+
+      // If user holds steady zoom and pans around with 2 fingers without letting go,
+      // sharpen to 1:1 Retina once zoom hasn't actively changed (>8%) for 240ms
+      const diffFromSettled =
+        Math.abs(nextZoom - settledZoomRef.current) / Math.max(1, settledZoomRef.current);
+      if (diffFromSettled >= 0.08) {
+        const diffFromAnchor =
+          Math.abs(nextZoom - pinchAnchorZoomRef.current) /
+          Math.max(1, pinchAnchorZoomRef.current);
+        if (pinchSettleTimerRef.current === null || diffFromAnchor > 0.08) {
+          pinchAnchorZoomRef.current = nextZoom;
+          if (pinchSettleTimerRef.current !== null) {
+            window.clearTimeout(pinchSettleTimerRef.current);
           }
-        });
+          pinchSettleTimerRef.current = window.setTimeout(() => {
+            pinchSettleTimerRef.current = null;
+            const latestZ = zoomRef.current <= 1.02 ? 1 : zoomRef.current;
+            const latestP = latestZ <= 1.02 ? { x: 0, y: 0 } : panRef.current;
+            setZoom(latestZ);
+            setPan(latestP);
+            setSettledZoom(latestZ);
+          }, 240);
+        }
       }
     } else if (
       postPinchPanRef.current &&
       postPinchPanRef.current.pointerId === e.pointerId &&
       zoomRef.current > 1.01
     ) {
-      // Seamless 1-finger pan after lifting one finger from a 2-finger pinch!
+      // Seamless 120fps 1-finger pan after lifting one finger from a 2-finger pinch (ZERO React re-renders!)
       e.stopPropagation();
       const drag = postPinchPanRef.current;
       const curZoom = zoomRef.current;
@@ -1354,24 +1419,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         drag.originPanY + (e.clientY - drag.startY),
         curZoom,
       );
-      if (spreadContainerRef.current) {
-        const liveScale = curZoom / Math.max(1, settledZoomRef.current);
-        spreadContainerRef.current.style.transform =
-          Math.abs(liveScale - 1) > 0.003
-            ? `translate3d(${nextPan.x}px, ${nextPan.y}px, 0) scale(${liveScale})`
-            : `translate3d(${nextPan.x}px, ${nextPan.y}px, 0)`;
-      }
       panRef.current = nextPan;
-      pendingPinchTransformRef.current = { zoom: curZoom, pan: nextPan };
-      if (pinchRafRef.current === null) {
-        pinchRafRef.current = requestAnimationFrame(() => {
-          pinchRafRef.current = null;
-          const pending = pendingPinchTransformRef.current;
-          if (pending) {
-            setPan(pending.pan);
-          }
-        });
-      }
+      scheduleGpuTransformRaf();
     }
   };
 
@@ -1383,27 +1432,32 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     if (e.pointerType !== 'touch') return;
     activeTouchesRef.current.delete(e.pointerId);
     if (activeTouchesRef.current.size < 2) {
+      const wasTwoFingerPinch = pinchStartRef.current !== null;
       pinchStartRef.current = null;
+      if (pinchSettleTimerRef.current !== null) {
+        window.clearTimeout(pinchSettleTimerRef.current);
+        pinchSettleTimerRef.current = null;
+      }
 
       if (activeTouchesRef.current.size === 1 && isPinchingRef.current) {
-        // One finger lifted while the other stays down -> hand off smoothly to 1-finger pan & trigger crisp zoom settle!
+        // One finger lifted while the other stays down -> lock out peel jitter, hand off smoothly to 1-finger pan & sharpen!
         if (pinchRafRef.current !== null) {
           cancelAnimationFrame(pinchRafRef.current);
           pinchRafRef.current = null;
         }
-        const pending = pendingPinchTransformRef.current;
-        if (pending) {
-          pendingPinchTransformRef.current = null;
-          const finalZoom = pending.zoom <= 1.02 ? 1 : pending.zoom;
-          const finalPan = finalZoom <= 1.02 ? { x: 0, y: 0 } : pending.pan;
-          zoomRef.current = finalZoom;
-          panRef.current = finalPan;
-          setZoom(finalZoom);
-          setPan(finalPan);
-        }
+        const stable = wasTwoFingerPinch
+          ? pickReleaseStableTransform()
+          : { zoom: zoomRef.current, pan: panRef.current };
+        const finalZoom = stable.zoom <= 1.02 ? 1 : stable.zoom;
+        const finalPan = finalZoom <= 1.02 ? { x: 0, y: 0 } : stable.pan;
+        zoomRef.current = finalZoom;
+        panRef.current = finalPan;
+        applySpreadTransformDom(finalZoom, finalPan);
+        setZoom(finalZoom);
+        setPan(finalPan);
         setIsPinching(false);
 
-        if (zoomRef.current > 1.01) {
+        if (finalZoom > 1.01) {
           const firstRemaining = activeTouchesRef.current.entries().next().value as
             | [number, { x: number; y: number }]
             | undefined;
@@ -1413,23 +1467,34 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               pointerId: remId,
               startX: remPt.x,
               startY: remPt.y,
-              originPanX: panRef.current.x,
-              originPanY: panRef.current.y,
+              originPanX: finalPan.x,
+              originPanY: finalPan.y,
             };
           }
         }
-      } else if (activeTouchesRef.current.size === 0 && (isPinchingRef.current || postPinchPanRef.current)) {
+      } else if (
+        activeTouchesRef.current.size === 0 &&
+        (isPinchingRef.current || postPinchPanRef.current)
+      ) {
         postPinchPanRef.current = null;
         if (pinchRafRef.current !== null) {
           cancelAnimationFrame(pinchRafRef.current);
           pinchRafRef.current = null;
         }
-        const pending = pendingPinchTransformRef.current;
-        if (pending) {
-          pendingPinchTransformRef.current = null;
-          setZoom(pending.zoom <= 1.02 ? 1 : pending.zoom);
-          setPan(pending.zoom <= 1.02 ? { x: 0, y: 0 } : pending.pan);
+        const stable = wasTwoFingerPinch
+          ? pickReleaseStableTransform()
+          : { zoom: zoomRef.current, pan: panRef.current };
+        const finalZoom = stable.zoom <= 1.02 ? 1 : stable.zoom;
+        const finalPan = finalZoom <= 1.02 ? { x: 0, y: 0 } : stable.pan;
+        zoomRef.current = finalZoom;
+        panRef.current = finalPan;
+        if (spreadContainerRef.current) {
+          spreadContainerRef.current.style.willChange = '';
         }
+        applySpreadTransformDom(finalZoom, finalPan);
+        setZoom(finalZoom);
+        setPan(finalPan);
+        pinchHistoryRef.current = [];
         isPinchingRef.current = false;
         setIsPinching(false);
       }
@@ -1485,20 +1550,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const handleStagePointerMove = (e: React.PointerEvent) => {
     if (isPinchingRef.current) return;
 
-    // Single-finger / mouse pan drag when zoomed
+    // Single-finger / mouse pan drag when zoomed (pure 120fps GPU transform, ZERO React re-renders while dragging!)
     if (panDragRef.current && panDragRef.current.pointerId === e.pointerId) {
       const dx = e.clientX - panDragRef.current.startX;
       const dy = e.clientY - panDragRef.current.startY;
       if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
         panDragRef.current.moved = true;
       }
-      setPan(
-        clampPan(
-          panDragRef.current.originPanX + dx,
-          panDragRef.current.originPanY + dy,
-          zoomRef.current,
-        ),
+      panRef.current = clampPan(
+        panDragRef.current.originPanX + dx,
+        panDragRef.current.originPanY + dy,
+        zoomRef.current,
       );
+      scheduleGpuTransformRaf();
     }
   };
 
@@ -1506,7 +1570,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     if (panDragRef.current && panDragRef.current.pointerId === e.pointerId) {
       const drag = panDragRef.current;
       panDragRef.current = null;
-      if (drag.moved) return;
+      if (drag.moved) {
+        if (pinchRafRef.current !== null) {
+          cancelAnimationFrame(pinchRafRef.current);
+          pinchRafRef.current = null;
+        }
+        applySpreadTransformDom(zoomRef.current, panRef.current);
+        setPan(panRef.current);
+        return;
+      }
       // In Pencil-Only mode while zoomed in, a quick 1-finger tap (without dragging) flips pages!
       if (
         drag.canTapFlip &&
@@ -1900,12 +1972,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <p className="mt-1.5 text-xs text-[var(--text-muted)]">{docError}</p>
           </div>
         ) : (() => {
-          const liveScale = zoom / Math.max(1, settledZoom);
+          const renderZoom = isGestureActive ? zoomRef.current : zoom;
+          const renderPan = isGestureActive ? panRef.current : pan;
+          const liveScale = renderZoom / Math.max(1, settledZoom);
           const hasLiveScale = Math.abs(liveScale - 1) > 0.003;
           const transformStyle = hasLiveScale
-            ? `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${liveScale})`
-            : pan.x !== 0 || pan.y !== 0
-              ? `translate3d(${pan.x}px, ${pan.y}px, 0)`
+            ? `translate3d(${renderPan.x}px, ${renderPan.y}px, 0) scale(${liveScale})`
+            : renderPan.x !== 0 || renderPan.y !== 0
+              ? `translate3d(${renderPan.x}px, ${renderPan.y}px, 0)`
               : undefined;
           return (
           <div
