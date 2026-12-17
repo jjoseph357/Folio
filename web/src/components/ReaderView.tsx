@@ -943,24 +943,57 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setPan({ x: 0, y: 0 });
   }, []);
 
-  // Desktop Ctrl/Cmd + Wheel or Trackpad Pinch zoom toward cursor
+  // Desktop Ctrl/Cmd + Wheel zoom, zoomed pan, and normal scroll-wheel page turning
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
+    let wheelAccum = 0;
+    let lastWheelEventAt = 0;
+    let lastFlipAt = 0;
+
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         const factor = Math.exp(-e.deltaY * 0.004);
         applyZoom(zoomRef.current * factor, e.clientX, e.clientY);
-      } else if (zoomRef.current > 1.01) {
+        return;
+      }
+
+      if (zoomRef.current > 1.01) {
         e.preventDefault();
         const cur = panRef.current;
         setPan(clampPan(cur.x - e.deltaX, cur.y - e.deltaY, zoomRef.current));
+        return;
+      }
+
+      // Normal 100% view: mouse wheel / trackpad scrolls cleanly through pages
+      const primaryDelta =
+        Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (primaryDelta === 0) return;
+
+      e.preventDefault();
+      const now = performance.now();
+
+      // Reset accumulator if user paused scrolling or reversed direction
+      if (now - lastWheelEventAt > 220 || wheelAccum * primaryDelta < 0) {
+        wheelAccum = 0;
+      }
+      lastWheelEventAt = now;
+
+      // Cooldown prevents smooth trackpad momentum from flying past multiple spreads at once
+      if (now - lastFlipAt < 160) return;
+
+      wheelAccum += primaryDelta;
+      if (Math.abs(wheelAccum) >= 45) {
+        if (wheelAccum > 0) goNext();
+        else goPrev();
+        wheelAccum = 0;
+        lastFlipAt = now;
       }
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [applyZoom, clampPan]);
+  }, [applyZoom, clampPan, goNext, goPrev]);
 
   const flashHint = useCallback((text: string, durationMs = 2400) => {
     setHintPill(text);

@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  ChevronRight,
   Cloud,
   CloudUpload,
   Copy,
   Download,
   ExternalLink,
   FileText,
+  Folder,
   FolderOpen,
   Image as ImageIcon,
   Loader2,
@@ -90,6 +92,7 @@ export const CloudModal: React.FC<CloudModalProps> = ({
   const [showSetup, setShowSetup] = useState(false);
 
   const [query, setQuery] = useState('');
+  const [folderStack, setFolderStack] = useState<Array<{ id: string; name: string }>>([]);
   const [files, setFiles] = useState<CloudFile[]>([]);
   const [dropboxThumbs, setDropboxThumbs] = useState<Record<string, string>>({});
   const [failedThumbs, setFailedThumbs] = useState<Set<string>>(new Set());
@@ -144,7 +147,9 @@ export const CloudModal: React.FC<CloudModalProps> = ({
     };
   }, []);
 
-  const loadFiles = async (p: CloudProvider, q = '') => {
+  const currentFolderId = folderStack.length > 0 ? folderStack[folderStack.length - 1].id : undefined;
+
+  const loadFiles = async (p: CloudProvider, q = '', folderId?: string) => {
     if (!isCloudConnected(p)) {
       setConnected(false);
       setAccount(null);
@@ -163,10 +168,11 @@ export const CloudModal: React.FC<CloudModalProps> = ({
     setError(null);
     setFailedThumbs(new Set());
     try {
-      const list = await listCloudScores(p, q);
+      const list = await listCloudScores(p, q, folderId);
       setFiles(list);
-      if (p === 'dropbox' && list.length > 0) {
-        fetchDropboxThumbnails(list.map((f) => f.id))
+      const nonFolderFiles = list.filter((f) => !f.isFolder);
+      if (p === 'dropbox' && nonFolderFiles.length > 0) {
+        fetchDropboxThumbnails(nonFolderFiles.map((f) => f.id))
           .then((map) => setDropboxThumbs((prev) => ({ ...prev, ...map })))
           .catch(() => undefined);
       }
@@ -185,11 +191,29 @@ export const CloudModal: React.FC<CloudModalProps> = ({
     if (open) {
       cancelPendingSignIn();
       setError(null);
+      setQuery('');
+      setFolderStack([]);
       setImportedIds(new Set());
       setUploadedIds(new Set());
-      loadFiles(provider, '');
+      loadFiles(provider, '', undefined);
     }
   }, [open, provider]);
+
+  const handleOpenFolder = (folder: CloudFile) => {
+    const nextStack = [...folderStack, { id: folder.id, name: folder.name }];
+    setFolderStack(nextStack);
+    setQuery('');
+    loadFiles(provider, '', folder.id);
+  };
+
+  const handleBreadcrumbClick = (index: number) => {
+    // index === -1 goes back to Root ("My Drive" / "Dropbox")
+    const nextStack = index < 0 ? [] : folderStack.slice(0, index + 1);
+    const nextFolderId = nextStack.length > 0 ? nextStack[nextStack.length - 1].id : undefined;
+    setFolderStack(nextStack);
+    setQuery('');
+    loadFiles(provider, '', nextFolderId);
+  };
 
   const handleSignIn = async () => {
     setError(null);
@@ -208,7 +232,8 @@ export const CloudModal: React.FC<CloudModalProps> = ({
       });
       if (authAbortRef.current !== controller) return;
       setShowSetup(false);
-      await loadFiles(provider, query);
+      setFolderStack([]);
+      await loadFiles(provider, query, undefined);
     } catch (err) {
       if (err instanceof Error && err.message === 'CANCELLED') {
         // User cancelled or switched tabs — keep UI clean and ready to retry
@@ -230,6 +255,7 @@ export const CloudModal: React.FC<CloudModalProps> = ({
     setConnected(false);
     setAccount(null);
     setFiles([]);
+    setFolderStack([]);
     setUploadedIds(new Set());
     setImportedIds(new Set());
   };
@@ -637,7 +663,7 @@ export const CloudModal: React.FC<CloudModalProps> = ({
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      loadFiles(provider, query);
+                      loadFiles(provider, query, currentFolderId);
                     }}
                     className="relative flex-1"
                   >
@@ -645,21 +671,64 @@ export const CloudModal: React.FC<CloudModalProps> = ({
                     <input
                       type="search"
                       value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                      placeholder={`Search PDFs & images in ${providerLabel}…`}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setQuery(val);
+                        if (val === '') loadFiles(provider, '', currentFolderId);
+                      }}
+                      placeholder={`Search all folders in ${providerLabel}…`}
                       className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-1.5 pr-3 pl-9 text-xs outline-none focus:border-[var(--accent)]"
                     />
                   </form>
                   <button
                     type="button"
-                    onClick={() => loadFiles(provider, query)}
-                    title="Refresh file list"
-                    aria-label="Refresh file list"
+                    onClick={() => loadFiles(provider, query, currentFolderId)}
+                    title="Refresh folder"
+                    aria-label="Refresh folder"
                     className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--bg-elevated)] hover:opacity-85"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
                   </button>
                 </div>
+
+                {/* Folder Breadcrumb Trail */}
+                {!query.trim() && (
+                  <nav
+                    aria-label="Folder path"
+                    className="folio-no-scrollbar flex items-center gap-1 overflow-x-auto text-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleBreadcrumbClick(-1)}
+                      className={`shrink-0 rounded-lg px-2 py-1 font-semibold transition-colors ${
+                        folderStack.length === 0
+                          ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {provider === 'google-drive' ? 'My Drive' : 'Dropbox'}
+                    </button>
+                    {folderStack.map((seg, idx) => {
+                      const isLast = idx === folderStack.length - 1;
+                      return (
+                        <React.Fragment key={seg.id}>
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-60" />
+                          <button
+                            type="button"
+                            onClick={() => handleBreadcrumbClick(idx)}
+                            className={`max-w-[180px] shrink-0 truncate rounded-lg px-2 py-1 font-semibold transition-colors ${
+                              isLast
+                                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                                : 'text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {seg.name}
+                          </button>
+                        </React.Fragment>
+                      );
+                    })}
+                  </nav>
+                )}
 
                 <div className="min-h-[240px] flex-1 overflow-y-auto pr-0.5">
                   {loading ? (
@@ -668,87 +737,119 @@ export const CloudModal: React.FC<CloudModalProps> = ({
                     </div>
                   ) : files.length === 0 ? (
                     <p className="py-12 text-center text-xs text-[var(--text-muted)]">
-                      No PDF or image files found in {providerLabel}.
+                      {query.trim()
+                        ? `No matching PDFs, images, or folders in ${providerLabel}.`
+                        : 'This folder has no PDFs, sheet images, or subfolders.'}
                     </p>
                   ) : (
-                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                      {files.map((f) => {
-                        const busy = importingId === f.id;
-                        const done = importedIds.has(f.id);
-                        const isImg = f.mimeType.startsWith('image/');
-                        const thumbSrc =
-                          !failedThumbs.has(f.id)
-                            ? f.thumbnailUrl || dropboxThumbs[f.id]
-                            : undefined;
-                        const sizeText = formatFileSize(f.sizeBytes);
-                        return (
-                          <div
-                            key={f.id}
-                            className="flex flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] transition-colors hover:border-[var(--accent)]/50"
-                          >
-                            {/* File Page 1 / Image Thumbnail */}
-                            <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#f7f5ef] dark:bg-[#14161b]">
-                              {thumbSrc ? (
-                                <img
-                                  src={thumbSrc}
-                                  alt={f.name}
-                                  loading="lazy"
-                                  referrerPolicy="no-referrer"
-                                  onError={() =>
-                                    setFailedThumbs((prev) => new Set(prev).add(f.id))
-                                  }
-                                  className="h-full w-full object-cover object-top"
-                                />
-                              ) : (
-                                <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-[var(--text-muted)]">
-                                  {isImg ? (
-                                    <ImageIcon className="h-7 w-7 text-[var(--accent)] opacity-75" />
-                                  ) : (
-                                    <FileText className="h-7 w-7 text-[var(--accent)] opacity-75" />
-                                  )}
-                                  <span className="text-[10px] font-medium uppercase tracking-wide opacity-65">
-                                    {isImg ? 'Image' : 'PDF'}
-                                  </span>
-                                </div>
-                              )}
-                              {sizeText && (
-                                <span className="absolute right-1.5 bottom-1.5 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
-                                  {sizeText}
-                                </span>
-                              )}
-                            </div>
-
-                            {/* File Name & Import Button */}
-                            <div className="flex flex-1 flex-col justify-between gap-2 p-2.5">
-                              <p
-                                title={f.name}
-                                className="line-clamp-2 text-xs font-medium leading-snug text-[var(--text-primary)]"
-                              >
-                                {f.name}
-                              </p>
+                    <div className="flex flex-col gap-4">
+                      {/* Folders Section */}
+                      {files.some((f) => f.isFolder) && (
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                          {files
+                            .filter((f) => f.isFolder)
+                            .map((folder) => (
                               <button
+                                key={folder.id}
                                 type="button"
-                                disabled={Boolean(importingId)}
-                                onClick={() => handleImport(f)}
-                                className={`inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all active:scale-95 disabled:opacity-40 ${
-                                  done
-                                    ? 'bg-emerald-600 text-white'
-                                    : 'bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
-                                }`}
+                                onClick={() => handleOpenFolder(folder)}
+                                title={`Open folder "${folder.name}"`}
+                                className="flex items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-left transition-colors hover:border-[var(--accent)]/60 hover:bg-[var(--bg-elevated)] active:scale-[0.98]"
                               >
-                                {busy ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : done ? (
-                                  <Check className="h-3.5 w-3.5" />
-                                ) : (
-                                  <Download className="h-3.5 w-3.5" />
-                                )}
-                                {done ? 'Imported' : 'Import'}
+                                <Folder className="h-4 w-4 shrink-0 fill-[var(--accent)]/20 text-[var(--accent)]" />
+                                <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--text-primary)]">
+                                  {folder.name}
+                                </span>
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-60" />
                               </button>
-                            </div>
-                          </div>
-                        );
-                      })}
+                            ))}
+                        </div>
+                      )}
+
+                      {/* PDF & Image Thumbnail Cards Grid */}
+                      {files.some((f) => !f.isFolder) && (
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                          {files
+                            .filter((f) => !f.isFolder)
+                            .map((f) => {
+                              const busy = importingId === f.id;
+                              const done = importedIds.has(f.id);
+                              const isImg = f.mimeType.startsWith('image/');
+                              const thumbSrc =
+                                !failedThumbs.has(f.id)
+                                  ? f.thumbnailUrl || dropboxThumbs[f.id]
+                                  : undefined;
+                              const sizeText = formatFileSize(f.sizeBytes);
+                              return (
+                                <div
+                                  key={f.id}
+                                  className="flex flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] transition-colors hover:border-[var(--accent)]/50"
+                                >
+                                  {/* File Page 1 / Image Thumbnail */}
+                                  <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#f7f5ef] dark:bg-[#14161b]">
+                                    {thumbSrc ? (
+                                      <img
+                                        src={thumbSrc}
+                                        alt={f.name}
+                                        loading="lazy"
+                                        referrerPolicy="no-referrer"
+                                        onError={() =>
+                                          setFailedThumbs((prev) => new Set(prev).add(f.id))
+                                        }
+                                        className="h-full w-full object-cover object-top"
+                                      />
+                                    ) : (
+                                      <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-[var(--text-muted)]">
+                                        {isImg ? (
+                                          <ImageIcon className="h-7 w-7 text-[var(--accent)] opacity-75" />
+                                        ) : (
+                                          <FileText className="h-7 w-7 text-[var(--accent)] opacity-75" />
+                                        )}
+                                        <span className="text-[10px] font-medium uppercase tracking-wide opacity-65">
+                                          {isImg ? 'Image' : 'PDF'}
+                                        </span>
+                                      </div>
+                                    )}
+                                    {sizeText && (
+                                      <span className="absolute right-1.5 bottom-1.5 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                                        {sizeText}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {/* File Name & Import Button */}
+                                  <div className="flex flex-1 flex-col justify-between gap-2 p-2.5">
+                                    <p
+                                      title={f.name}
+                                      className="line-clamp-2 text-xs font-medium leading-snug text-[var(--text-primary)]"
+                                    >
+                                      {f.name}
+                                    </p>
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(importingId)}
+                                      onClick={() => handleImport(f)}
+                                      className={`inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+                                        done
+                                          ? 'bg-emerald-600 text-white'
+                                          : 'bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
+                                      }`}
+                                    >
+                                      {busy ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                      ) : done ? (
+                                        <Check className="h-3.5 w-3.5" />
+                                      ) : (
+                                        <Download className="h-3.5 w-3.5" />
+                                      )}
+                                      {done ? 'Imported' : 'Import'}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

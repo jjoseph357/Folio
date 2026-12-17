@@ -4,6 +4,7 @@ export interface CloudFile {
   id: string;
   name: string;
   mimeType: string;
+  isFolder?: boolean;
   sizeBytes?: number;
   modifiedAt?: string;
   thumbnailUrl?: string;
@@ -360,21 +361,30 @@ export async function fetchCloudAccount(provider: CloudProvider): Promise<CloudA
 export async function listCloudScores(
   provider: CloudProvider,
   query = '',
+  folderId?: string,
 ): Promise<CloudFile[]> {
   const token = getStoredToken(provider);
   if (!token) throw new Error('Not signed in');
 
+  const trimmedQuery = query.trim();
+
   if (provider === 'google-drive') {
     const qParts = [
       'trashed = false',
-      "(mimeType = 'application/pdf' or mimeType contains 'image/')",
+      "(mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/pdf' or mimeType contains 'image/')",
     ];
-    if (query.trim()) {
-      qParts.push(`name contains '${query.trim().replace(/'/g, "\\'")}'`);
+    if (trimmedQuery) {
+      qParts.push(`name contains '${trimmedQuery.replace(/'/g, "\\'")}'`);
+    } else {
+      const parentId = (folderId || 'root').replace(/'/g, "\\'");
+      qParts.push(`'${parentId}' in parents`);
     }
+    const orderBy = trimmedQuery ? 'folder,modifiedTime desc' : 'folder,name';
     const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
       qParts.join(' and '),
-    )}&fields=files(id,name,mimeType,size,modifiedTime,thumbnailLink)&pageSize=50&orderBy=modifiedTime desc`;
+    )}&fields=files(id,name,mimeType,size,modifiedTime,thumbnailLink)&pageSize=100&orderBy=${encodeURIComponent(
+      orderBy,
+    )}`;
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -384,18 +394,25 @@ export async function listCloudScores(
     }
     if (!res.ok) throw new Error('Google Drive file listing failed');
     const data = await res.json();
-    return ((data.files ?? []) as Array<Record<string, string>>).map((f) => ({
-      id: f.id,
-      name: f.name,
-      mimeType: f.mimeType,
-      sizeBytes: f.size ? Number(f.size) : undefined,
-      modifiedAt: f.modifiedTime,
-      thumbnailUrl: f.thumbnailLink ? f.thumbnailLink.replace(/=s\d+$/, '=s400') : undefined,
-    }));
+    return ((data.files ?? []) as Array<Record<string, string>>).map((f) => {
+      const isFolder = f.mimeType === 'application/vnd.google-apps.folder';
+      return {
+        id: f.id,
+        name: f.name,
+        mimeType: f.mimeType,
+        isFolder,
+        sizeBytes: f.size ? Number(f.size) : undefined,
+        modifiedAt: f.modifiedTime,
+        thumbnailUrl:
+          !isFolder && f.thumbnailLink
+            ? f.thumbnailLink.replace(/=s\d+$/, '=s400')
+            : undefined,
+      };
+    });
   }
 
   // Dropbox API v2
-  if (query.trim()) {
+  if (trimmedQuery) {
     const res = await fetch('https://api.dropboxapi.com/2/files/search_v2', {
       method: 'POST',
       headers: {
@@ -403,7 +420,7 @@ export async function listCloudScores(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        query: query.trim(),
+        query: trimmedQuery,
         options: { file_extensions: ['pdf', 'png', 'jpg', 'jpeg', 'webp'], max_results: 50 },
       }),
     });
@@ -415,14 +432,25 @@ export async function listCloudScores(
     const data = await res.json();
     return ((data.matches ?? []) as Array<{ metadata?: { metadata?: Record<string, unknown> } }>)
       .map((m) => m.metadata?.metadata)
-      .filter((m): m is Record<string, unknown> => Boolean(m && m['.tag'] === 'file'))
-      .map((f) => ({
-        id: String(f.path_lower || f.id),
-        name: String(f.name),
-        mimeType: String(f.name).toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/*',
-        sizeBytes: typeof f.size === 'number' ? f.size : undefined,
-        modifiedAt: typeof f.server_modified === 'string' ? f.server_modified : undefined,
-      }));
+      .filter(
+        (m): m is Record<string, unknown> =>
+          Boolean(m && (m['.tag'] === 'file' || m['.tag'] === 'folder')),
+      )
+      .map((f) => {
+        const isFolder = f['.tag'] === 'folder';
+        return {
+          id: String(f.path_lower || f.id),
+          name: String(f.name),
+          mimeType: isFolder
+            ? 'folder'
+            : String(f.name).toLowerCase().endsWith('.pdf')
+              ? 'application/pdf'
+              : 'image/*',
+          isFolder,
+          sizeBytes: typeof f.size === 'number' ? f.size : undefined,
+          modifiedAt: typeof f.server_modified === 'string' ? f.server_modified : undefined,
+        };
+      });
   }
 
   const res = await fetch('https://api.dropboxapi.com/2/files/list_folder', {
@@ -431,7 +459,7 @@ export async function listCloudScores(
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ path: '', recursive: true, limit: 100 }),
+    body: JSON.stringify({ path: folderId || '', recursive: false, limit: 200 }),
   });
   if (res.status === 401) {
     disconnectCloud(provider);
@@ -442,16 +470,28 @@ export async function listCloudScores(
   return ((data.entries ?? []) as Array<Record<string, unknown>>)
     .filter(
       (e) =>
-        e['.tag'] === 'file' &&
-        /\.(pdf|png|jpe?g|webp)$/i.test(String(e.name ?? '')),
+        e['.tag'] === 'folder' ||
+        (e['.tag'] === 'file' && /\.(pdf|png|jpe?g|webp)$/i.test(String(e.name ?? ''))),
     )
-    .map((f) => ({
-      id: String(f.path_lower || f.id),
-      name: String(f.name),
-      mimeType: String(f.name).toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/*',
-      sizeBytes: typeof f.size === 'number' ? f.size : undefined,
-      modifiedAt: typeof f.server_modified === 'string' ? f.server_modified : undefined,
-    }));
+    .map((f) => {
+      const isFolder = f['.tag'] === 'folder';
+      return {
+        id: String(f.path_lower || f.id),
+        name: String(f.name),
+        mimeType: isFolder
+          ? 'folder'
+          : String(f.name).toLowerCase().endsWith('.pdf')
+            ? 'application/pdf'
+            : 'image/*',
+        isFolder,
+        sizeBytes: typeof f.size === 'number' ? f.size : undefined,
+        modifiedAt: typeof f.server_modified === 'string' ? f.server_modified : undefined,
+      };
+    })
+    .sort((a, b) => {
+      if (a.isFolder !== b.isFolder) return a.isFolder ? -1 : 1;
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+    });
 }
 
 export async function fetchDropboxThumbnails(
