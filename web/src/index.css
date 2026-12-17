@@ -180,7 +180,7 @@ dialog.folio-dialog::backdrop {
 }
 @media (display-mode: standalone) and (pointer: coarse) {
   .safe-pt {
-    padding-top: calc(env(safe-area-inset-top, 0px) + 18px);
+    padding-top: calc(env(safe-area-inset-top, 0px) + 26px);
   }
 }
 .safe-bottom-dock {
