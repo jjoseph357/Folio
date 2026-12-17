@@ -155,6 +155,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const pendingPinchTransformRef = useRef<{ zoom: number; pan: { x: number; y: number } } | null>(
     null,
   );
+  const postPinchPanRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originPanX: number;
+    originPanY: number;
+  } | null>(null);
   const panDragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -1285,6 +1292,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       };
       isPinchingRef.current = true;
       setIsPinching(true);
+      postPinchPanRef.current = null;
       swipeStart.current = null;
       panDragRef.current = null;
     }
@@ -1332,6 +1340,38 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           }
         });
       }
+    } else if (
+      postPinchPanRef.current &&
+      postPinchPanRef.current.pointerId === e.pointerId &&
+      zoomRef.current > 1.01
+    ) {
+      // Seamless 1-finger pan after lifting one finger from a 2-finger pinch!
+      e.stopPropagation();
+      const drag = postPinchPanRef.current;
+      const curZoom = zoomRef.current;
+      const nextPan = clampPan(
+        drag.originPanX + (e.clientX - drag.startX),
+        drag.originPanY + (e.clientY - drag.startY),
+        curZoom,
+      );
+      if (spreadContainerRef.current) {
+        const liveScale = curZoom / Math.max(1, settledZoomRef.current);
+        spreadContainerRef.current.style.transform =
+          Math.abs(liveScale - 1) > 0.003
+            ? `translate3d(${nextPan.x}px, ${nextPan.y}px, 0) scale(${liveScale})`
+            : `translate3d(${nextPan.x}px, ${nextPan.y}px, 0)`;
+      }
+      panRef.current = nextPan;
+      pendingPinchTransformRef.current = { zoom: curZoom, pan: nextPan };
+      if (pinchRafRef.current === null) {
+        pinchRafRef.current = requestAnimationFrame(() => {
+          pinchRafRef.current = null;
+          const pending = pendingPinchTransformRef.current;
+          if (pending) {
+            setPan(pending.pan);
+          }
+        });
+      }
     }
   };
 
@@ -1344,7 +1384,42 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     activeTouchesRef.current.delete(e.pointerId);
     if (activeTouchesRef.current.size < 2) {
       pinchStartRef.current = null;
-      if (activeTouchesRef.current.size === 0 && isPinchingRef.current) {
+
+      if (activeTouchesRef.current.size === 1 && isPinchingRef.current) {
+        // One finger lifted while the other stays down -> hand off smoothly to 1-finger pan & trigger crisp zoom settle!
+        if (pinchRafRef.current !== null) {
+          cancelAnimationFrame(pinchRafRef.current);
+          pinchRafRef.current = null;
+        }
+        const pending = pendingPinchTransformRef.current;
+        if (pending) {
+          pendingPinchTransformRef.current = null;
+          const finalZoom = pending.zoom <= 1.02 ? 1 : pending.zoom;
+          const finalPan = finalZoom <= 1.02 ? { x: 0, y: 0 } : pending.pan;
+          zoomRef.current = finalZoom;
+          panRef.current = finalPan;
+          setZoom(finalZoom);
+          setPan(finalPan);
+        }
+        setIsPinching(false);
+
+        if (zoomRef.current > 1.01) {
+          const firstRemaining = activeTouchesRef.current.entries().next().value as
+            | [number, { x: number; y: number }]
+            | undefined;
+          if (firstRemaining) {
+            const [remId, remPt] = firstRemaining;
+            postPinchPanRef.current = {
+              pointerId: remId,
+              startX: remPt.x,
+              startY: remPt.y,
+              originPanX: panRef.current.x,
+              originPanY: panRef.current.y,
+            };
+          }
+        }
+      } else if (activeTouchesRef.current.size === 0 && (isPinchingRef.current || postPinchPanRef.current)) {
+        postPinchPanRef.current = null;
         if (pinchRafRef.current !== null) {
           cancelAnimationFrame(pinchRafRef.current);
           pinchRafRef.current = null;
