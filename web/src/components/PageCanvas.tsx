@@ -49,6 +49,8 @@ interface PageCanvasProps {
   textLabels: TextLabelItem[];
   jumpMarkers: JumpMarker[];
   isHighlighted: boolean;
+  spreadPosition?: 'single' | 'first' | 'middle' | 'last';
+  spreadOrientation?: 'horizontal' | 'vertical';
   onAddStroke: (stroke: InkStroke) => void;
   onRemoveStrokes: (ids: string[]) => void;
   onReplacePageStrokes: (
@@ -92,6 +94,8 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   textLabels,
   jumpMarkers,
   isHighlighted,
+  spreadPosition = 'single',
+  spreadOrientation = 'horizontal',
   onAddStroke,
   onRemoveStrokes,
   onReplacePageStrokes,
@@ -625,9 +629,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     <div
       ref={containerRef}
       style={{ width: `${fitWidth}px`, height: `${fitHeight}px` }}
-      className={`relative shrink-0 overflow-hidden rounded-[6px] bg-[#fcfbf7] shadow-[0_12px_36px_rgba(0,0,0,0.22)] ring-1 ring-black/10 dark:ring-white/10 ${
-        isHighlighted ? 'page-jump-pulse' : ''
-      }`}
+      className={`relative shrink-0 overflow-hidden bg-[#fcfbf7] shadow-[0_12px_36px_rgba(0,0,0,0.22)] ${
+        spreadPosition === 'single'
+          ? 'rounded-[6px] ring-1 ring-black/10 dark:ring-white/10'
+          : spreadOrientation === 'vertical'
+            ? `${spreadPosition === 'first' ? 'rounded-t-[6px]' : spreadPosition === 'last' ? 'rounded-b-[6px] border-t border-[#d4d4d8]' : 'border-t border-[#d4d4d8]'}`
+            : `${spreadPosition === 'first' ? 'rounded-l-[6px]' : spreadPosition === 'last' ? 'rounded-r-[6px] border-l border-[#d4d4d8]' : 'border-l border-[#d4d4d8]'}`
+      } ${isHighlighted ? 'page-jump-pulse' : ''}`}
     >
       {/* Layer 1: Cached PDF Bitmap */}
       <canvas

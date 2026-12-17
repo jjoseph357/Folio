@@ -615,8 +615,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   }, []);
 
   const visibleCount = Math.max(1, spread.slots.length);
-  const gapPx = 14;
-  const padX = focusMode ? 12 : 24;
+  const gapPx = 0;
+  const padX = focusMode ? 8 : visibleCount > 1 ? 16 : 24;
   const padY = focusMode ? 12 : 132;
   const availW = Math.max(240, stageSize.width - padX * 2);
   const availH = Math.max(240, stageSize.height - padY);
@@ -1985,7 +1985,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           <div
             ref={spreadContainerRef}
             style={{
-              gap: `${gapPx * Math.max(1, settledZoom)}px`,
               transform: transformStyle,
               transformOrigin: 'center center',
             }}
@@ -1993,7 +1992,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               hasLiveScale ? 'will-change-transform' : ''
             } ${safeLayout.orientation === 'vertical' ? 'flex-col' : 'flex-row'}`}
           >
-            {spread.slots.map((slot, slotIdx) => (
+            {spread.slots.map((slot, slotIdx) => {
+              const spreadPosition =
+                visibleCount === 1
+                  ? 'single'
+                  : slotIdx === 0
+                    ? 'first'
+                    : slotIdx === visibleCount - 1
+                      ? 'last'
+                      : 'middle';
+              return (
               <PageCanvas
                 key={slotIdx}
                 pageNumber={slot.pageNumber}
@@ -2003,6 +2011,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 maxCssHeight={pageMaxH}
                 settledZoom={settledZoom}
                 isPinching={isPinching}
+                spreadPosition={spreadPosition}
+                spreadOrientation={safeLayout.orientation}
                 annotationsVisible={score.annotationsVisible}
                 jumpMarkersVisible={score.jumpMarkersVisible ?? true}
                 annotationMode={annotationMode}
@@ -2053,7 +2063,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 }}
                 onMoveJump={handleMoveJump}
               />
-            ))}
+              );
+            })}
           </div>
           );
         })()}
