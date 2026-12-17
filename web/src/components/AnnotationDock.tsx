@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Check,
   CornerUpRight,
+  Droplet,
   Eraser,
   Eye,
   EyeOff,
@@ -34,6 +35,8 @@ interface AnnotationDockProps {
   onColorChange: (color: string) => void;
   width: number;
   onWidthChange: (width: number) => void;
+  opacity: number;
+  onOpacityChange: (opacity: number) => void;
   inkLayer: InkLayer;
   onInkLayerChange: (layer: InkLayer) => void;
   eraserMode: EraserMode;
@@ -59,6 +62,15 @@ const DEFAULT_HIGHLIGHTER_COLORS = ['#fde047', '#fb923c', '#f472b6', '#4ade80', 
 
 type SizedToolKey = 'pen' | 'pencil' | 'highlighter' | 'eraser';
 type ColorToolKey = 'pen' | 'pencil' | 'highlighter' | 'sticker';
+type OpacityToolKey = 'pen' | 'pencil' | 'highlighter';
+
+const DEFAULT_OPACITIES: Record<OpacityToolKey, number> = {
+  pen: 1.0,
+  pencil: 0.88,
+  highlighter: 0.36,
+};
+
+const OPACITY_PRESETS = [0.25, 0.5, 0.75, 1.0];
 
 const SIZE_RANGES: Record<
   SizedToolKey,
@@ -84,6 +96,7 @@ type SavedSizes = Record<SizedToolKey, number[]>;
 interface LastToolPrefs {
   colors: Partial<Record<ColorToolKey, string>>;
   sizes: Partial<Record<SizedToolKey, number>>;
+  opacities?: Partial<Record<OpacityToolKey, number>>;
 }
 
 function loadSavedColors(): SavedColors {
@@ -143,12 +156,14 @@ function loadLastToolPrefs(): LastToolPrefs {
       return {
         colors: parsed.colors && typeof parsed.colors === 'object' ? parsed.colors : {},
         sizes: parsed.sizes && typeof parsed.sizes === 'object' ? parsed.sizes : {},
+        opacities:
+          parsed.opacities && typeof parsed.opacities === 'object' ? parsed.opacities : {},
       };
     }
   } catch {
     // Ignore storage errors
   }
-  return { colors: {}, sizes: {} };
+  return { colors: {}, sizes: {}, opacities: {} };
 }
 
 export const AnnotationDock: React.FC<AnnotationDockProps> = ({
@@ -158,6 +173,8 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
   onColorChange,
   width,
   onWidthChange,
+  opacity,
+  onOpacityChange,
   inkLayer,
   onInkLayerChange,
   eraserMode,
@@ -181,6 +198,7 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
   const [favSizes, setFavSizes] = useState<SavedSizes>(loadSavedSizes);
   const [lastToolPrefs, setLastToolPrefs] = useState<LastToolPrefs>(loadLastToolPrefs);
   const [editingSaved, setEditingSaved] = useState(false);
+  const [opacityTrayOpen, setOpacityTrayOpen] = useState(false);
 
   useEffect(() => {
     try {
@@ -206,8 +224,9 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
     }
   }, [lastToolPrefs]);
 
-  // Automatically close Edit mode if the user switches away from drawing/eraser tools
+  // Automatically close Edit & Opacity popovers when switching tools
   useEffect(() => {
+    setOpacityTrayOpen(false);
     if (
       mode !== 'pen' &&
       mode !== 'pencil' &&
@@ -233,6 +252,9 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
       ? mode
       : null;
 
+  const opacityTool: OpacityToolKey | null =
+    mode === 'pen' || mode === 'pencil' || mode === 'highlighter' ? mode : null;
+
   const activeSizeValue = sizedTool === 'eraser' ? eraserRadius : width;
   const activeRange = sizedTool ? SIZE_RANGES[sizedTool] : null;
   const toolFavSizes = sizedTool ? favSizes[sizedTool] : [];
@@ -257,6 +279,17 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
       setLastToolPrefs((prev) => ({
         ...prev,
         sizes: { ...prev.sizes, [sizedTool]: nextVal },
+      }));
+    }
+  };
+
+  const handleSetOpacity = (nextVal: number) => {
+    const clamped = Math.max(0.1, Math.min(1, Math.round(nextVal * 100) / 100));
+    onOpacityChange(clamped);
+    if (opacityTool) {
+      setLastToolPrefs((prev) => ({
+        ...prev,
+        opacities: { ...(prev.opacities ?? {}), [opacityTool]: clamped },
       }));
     }
   };
@@ -343,6 +376,7 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
           favSizes.highlighter[Math.min(1, favSizes.highlighter.length - 1)] ??
           0.026,
       );
+      onOpacityChange(lastToolPrefs.opacities?.highlighter ?? DEFAULT_OPACITIES.highlighter);
     } else if (next === 'pen') {
       const rememberedColor = lastToolPrefs.colors.pen;
       const fallbackColor = favColors.ink[1] ?? favColors.ink[0] ?? '#dc2626';
@@ -352,6 +386,7 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
           favSizes.pen[Math.min(1, favSizes.pen.length - 1)] ??
           0.0042,
       );
+      onOpacityChange(lastToolPrefs.opacities?.pen ?? DEFAULT_OPACITIES.pen);
     } else if (next === 'pencil') {
       const rememberedColor = lastToolPrefs.colors.pencil;
       const fallbackColor = favColors.ink[0] ?? '#1e293b';
@@ -361,6 +396,7 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
           favSizes.pencil[Math.min(1, favSizes.pencil.length - 1)] ??
           0.005,
       );
+      onOpacityChange(lastToolPrefs.opacities?.pencil ?? DEFAULT_OPACITIES.pencil);
     } else if (next === 'sticker') {
       const rememberedColor = lastToolPrefs.colors.sticker;
       const fallbackColor = favColors.ink[1] ?? favColors.ink[0] ?? '#dc2626';
@@ -426,6 +462,63 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
               </button>
             );
           })}
+        </div>
+      )}
+
+      {/* Contextual Compact Opacity Mini-Tray (only opens when user taps the Opacity pill!) */}
+      {opacityTool && opacityTrayOpen && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="pointer-events-auto flex max-w-[min(94vw,460px)] flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3.5 py-2 shadow-xl backdrop-blur-md"
+        >
+          <div
+            className="flex h-6 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-black/15 bg-[#fcfbf7]"
+            style={{
+              backgroundImage:
+                'repeating-linear-gradient(to bottom, transparent 0, transparent 5px, rgba(0,0,0,0.16) 5px, rgba(0,0,0,0.16) 6px)',
+            }}
+            title={`Preview at ${Math.round(opacity * 100)}% opacity`}
+          >
+            <span
+              className="h-2.5 w-7 rounded-full"
+              style={{ backgroundColor: color, opacity }}
+            />
+          </div>
+
+          <div className="flex items-center gap-1">
+            {OPACITY_PRESETS.map((p) => {
+              const active = Math.abs(opacity - p) < 0.03;
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => handleSetOpacity(p)}
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums transition-colors ${
+                    active
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-85'
+                  }`}
+                >
+                  {Math.round(p * 100)}%
+                </button>
+              );
+            })}
+          </div>
+
+          <input
+            type="range"
+            aria-label={`${opacityTool} opacity`}
+            min={0.1}
+            max={1}
+            step={0.05}
+            value={opacity}
+            onChange={(e) => handleSetOpacity(Number(e.target.value))}
+            className="w-24 accent-[var(--accent)]"
+          />
+
+          <span className="w-9 text-right text-[11px] font-semibold tabular-nums text-[var(--text-primary)]">
+            {Math.round(opacity * 100)}%
+          </span>
         </div>
       )}
 
@@ -695,6 +788,27 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
                 )}
               </button>
             </div>
+          )}
+
+          {/* Compact Opacity Pill (Pen, Pencil, Mark — pops open clean mini-tray on tap) */}
+          {opacityTool && (
+            <>
+              <div className="h-4 w-px bg-[var(--border-subtle)]" />
+              <button
+                type="button"
+                onClick={() => setOpacityTrayOpen((v) => !v)}
+                aria-expanded={opacityTrayOpen}
+                title="Adjust stroke opacity"
+                className={`inline-flex w-[62px] shrink-0 items-center justify-center gap-1 rounded-full py-1 text-[11px] font-semibold tabular-nums transition-colors ${
+                  opacityTrayOpen
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-85'
+                }`}
+              >
+                <Droplet className="h-3 w-3 shrink-0" />
+                <span>{Math.round(opacity * 100)}%</span>
+              </button>
+            </>
           )}
 
           {/* Explicit Edit / Reset / Done control for removing unwanted swatches or sizes */}

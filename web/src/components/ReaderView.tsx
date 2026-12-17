@@ -169,6 +169,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [annotationMode, setAnnotationMode] = useState<AnnotationMode>('off');
   const [strokeColor, setStrokeColor] = useState('#dc2626');
   const [strokeWidth, setStrokeWidth] = useState(0.0042);
+  const [strokeOpacity, setStrokeOpacity] = useState(1.0);
   const [inkLayer, setInkLayer] = useState<InkLayer>(() => {
     try {
       return localStorage.getItem('folio-ink-layer-v1') === 'over' ? 'over' : 'behind';
@@ -1738,6 +1739,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 annotationMode={annotationMode}
                 strokeColor={strokeColor}
                 strokeWidth={strokeWidth}
+                strokeOpacity={strokeOpacity}
                 inkLayer={inkLayer}
                 eraserMode={eraserMode}
                 eraserRadius={eraserRadius}
@@ -2077,6 +2079,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           onColorChange={setStrokeColor}
           width={strokeWidth}
           onWidthChange={setStrokeWidth}
+          opacity={strokeOpacity}
+          onOpacityChange={setStrokeOpacity}
           inkLayer={inkLayer}
           onInkLayerChange={setInkLayer}
           eraserMode={eraserMode}

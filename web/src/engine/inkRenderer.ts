@@ -115,7 +115,7 @@ export function drawStrokeOnCtx(
 
     ctx.strokeStyle = style;
     ctx.fillStyle = style;
-    ctx.globalAlpha = Math.min(0.92, stroke.opacity);
+    ctx.globalAlpha = Math.max(0.05, Math.min(1, stroke.opacity));
     ctx.lineWidth = lineW;
 
     if (stroke.points.length === 1) {
@@ -132,11 +132,12 @@ export function drawStrokeOnCtx(
     return;
   }
 
-  // 3. Pen: crisp, fully opaque liquid ink with smooth pressure taper
+  // 3. Pen: crisp liquid ink with smooth pressure taper (single continuous path when translucent for zero joint overlap!)
   const pts = stroke.points.length >= 3 ? smoothStroke(stroke.points, 2) : stroke.points;
+  const effOpacity = Math.max(0.05, Math.min(1, stroke.opacity));
   ctx.strokeStyle = stroke.color;
   ctx.fillStyle = stroke.color;
-  ctx.globalAlpha = 1;
+  ctx.globalAlpha = effOpacity;
 
   const baseW = Math.max(1.2, stroke.width * w);
   if (pts.length === 1) {
@@ -144,6 +145,17 @@ export function drawStrokeOnCtx(
     ctx.beginPath();
     ctx.arc(pts[0].x * w, pts[0].y * h, r, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  if (effOpacity < 0.99) {
+    let sumP = 0;
+    for (const p of pts) sumP += p.pressure;
+    const avgP = sumP / pts.length;
+    ctx.lineWidth = Math.max(0.9, baseW * (0.38 + avgP * 1.24));
+    traceSmoothSinglePath(ctx, pts, w, h);
+    ctx.stroke();
     ctx.restore();
     return;
   }

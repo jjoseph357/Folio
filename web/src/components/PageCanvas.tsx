@@ -36,6 +36,7 @@ interface PageCanvasProps {
   annotationMode: AnnotationMode;
   strokeColor: string;
   strokeWidth: number;
+  strokeOpacity: number;
   inkLayer: InkLayer;
   eraserMode: EraserMode;
   eraserRadius: number;
@@ -78,6 +79,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   annotationMode,
   strokeColor,
   strokeWidth,
+  strokeOpacity,
   inkLayer,
   eraserMode,
   eraserRadius,
@@ -376,7 +378,6 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       const pts = livePoints.current;
       if (pts.length === 0) return;
 
-      const opacity = tool === 'highlighter' ? 0.36 : tool === 'pencil' ? 0.88 : 1.0;
       drawStrokeOnCtx(
         ctx,
         {
@@ -385,14 +386,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           tool,
           color: strokeColor,
           width: strokeWidth,
-          opacity,
+          opacity: strokeOpacity,
           points: pts,
         },
         canvas.width,
         canvas.height,
       );
     },
-    [pageNumber, strokeColor, strokeWidth],
+    [pageNumber, strokeColor, strokeWidth, strokeOpacity],
   );
 
   const isDrawingTool =
@@ -561,19 +562,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         livePoints.current,
         annotationMode === 'highlighter' ? 0.0018 : 0.0004,
       );
-      const opacity =
-        annotationMode === 'highlighter'
-          ? 0.36
-          : annotationMode === 'pencil'
-            ? 0.88
-            : 1.0;
       onAddStroke({
         id: safeUuid(),
         page: pageNumber,
         tool: annotationMode,
         color: strokeColor,
         width: strokeWidth,
-        opacity,
+        opacity: strokeOpacity,
         layer: annotationMode === 'highlighter' ? 'behind' : inkLayer,
         points: simplified,
       });
