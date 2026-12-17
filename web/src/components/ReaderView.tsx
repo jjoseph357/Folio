@@ -124,6 +124,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   // Zoom & Pan state (works seamlessly for both reading and precision Apple Pencil annotations)
   const [zoom, setZoom] = useState(1);
+  const [settledZoom, setSettledZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isPinching, setIsPinching] = useState(false);
   const [hintPill, setHintPill] = useState<string | null>(null);
@@ -132,8 +133,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const hintTimerRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressFiredRef = useRef(false);
+  const lastPenEventAtRef = useRef(0);
   const zoomRef = useRef(1);
   zoomRef.current = zoom;
+  const settledZoomRef = useRef(1);
+  settledZoomRef.current = settledZoom;
   const panRef = useRef({ x: 0, y: 0 });
   panRef.current = pan;
   const isPinchingRef = useRef(false);
@@ -154,10 +158,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     pointerId: number;
     startX: number;
     startY: number;
+    startTime: number;
     originPanX: number;
     originPanY: number;
     moved: boolean;
+    canTapFlip: boolean;
   } | null>(null);
+
+  // Settle zoom layout 120ms after pinching/zooming ends so Safari/Chrome composite at 1:1 native Retina pixels (zero scale() blur!)
+  useEffect(() => {
+    if (isPinching) return;
+    if (zoom <= 1.01) {
+      if (settledZoom !== 1) setSettledZoom(1);
+      return;
+    }
+    if (Math.abs(zoom - settledZoom) < 0.02) return;
+    const t = window.setTimeout(() => setSettledZoom(zoom), 120);
+    return () => window.clearTimeout(t);
+  }, [zoom, settledZoom, isPinching]);
 
   // Metronome & practice session state
   const [sessionId] = useState(() => safeUuid());
@@ -505,6 +523,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   // Reset zoom ONLY if actually zoomed, & debounce cursor persistence/presence off the page-flip critical path
   useEffect(() => {
     if (zoomRef.current !== 1) setZoom(1);
+    if (settledZoomRef.current !== 1) setSettledZoom(1);
     if (panRef.current.x !== 0 || panRef.current.y !== 0) setPan({ x: 0, y: 0 });
 
     const leadPage = spread.slots[0]?.pageNumber ?? 1;
@@ -1199,6 +1218,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   // Capture-phase touch tracking so focal-point 2-finger pinch-to-zoom & pan locks onto the exact spot between your fingers!
   const handleStagePointerDownCapture = (e: React.PointerEvent) => {
+    if (e.pointerType === 'pen') {
+      lastPenEventAtRef.current = performance.now();
+      return;
+    }
     if (e.pointerType !== 'touch' || isInteractiveTarget(e.target)) return;
     activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (activeTouchesRef.current.size >= 2) {
@@ -1250,7 +1273,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       // Update GPU transform immediately & coalesce React state to 1 update per display frame (zero jank!)
       if (spreadContainerRef.current) {
-        spreadContainerRef.current.style.transform = `translate3d(${nextPan.x}px, ${nextPan.y}px, 0) scale(${nextZoom})`;
+        const liveScale = nextZoom / Math.max(1, settledZoomRef.current);
+        spreadContainerRef.current.style.transform = `translate3d(${nextPan.x}px, ${nextPan.y}px, 0) scale(${liveScale})`;
       }
       zoomRef.current = nextZoom;
       panRef.current = nextPan;
@@ -1269,6 +1293,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   };
 
   const handleStagePointerUpCapture = (e: React.PointerEvent) => {
+    if (e.pointerType === 'pen') {
+      lastPenEventAtRef.current = performance.now();
+      return;
+    }
     if (e.pointerType !== 'touch') return;
     activeTouchesRef.current.delete(e.pointerId);
     if (activeTouchesRef.current.size < 2) {
@@ -1290,15 +1318,26 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   };
 
+  const isFreehandMode =
+    annotationMode === 'pen' ||
+    annotationMode === 'pencil' ||
+    annotationMode === 'highlighter' ||
+    annotationMode === 'eraser';
+
   const handleStagePointerDown = (e: React.PointerEvent) => {
     if (isInteractiveTarget(e.target) || isPinchingRef.current) return;
+
+    const isPencilOnlyFingerNav =
+      pencilOnly && e.pointerType === 'touch' && isFreehandMode;
+    const isPalmContact =
+      e.pointerType === 'touch' && (e.width > 38 || e.height > 38);
 
     // Pan when zoomed in (or middle-click/Alt+drag even while annotating)
     const allowPanDrag =
       e.button === 1 ||
       e.altKey ||
       (zoomRef.current > 1.01 &&
-        (annotationMode === 'off' || (pencilOnly && e.pointerType === 'touch')));
+        (annotationMode === 'off' || isPencilOnlyFingerNav));
 
     if (allowPanDrag) {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -1306,14 +1345,22 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         pointerId: e.pointerId,
         startX: e.clientX,
         startY: e.clientY,
+        startTime: performance.now(),
         originPanX: panRef.current.x,
         originPanY: panRef.current.y,
         moved: false,
+        canTapFlip:
+          isPencilOnlyFingerNav &&
+          !isPalmContact &&
+          performance.now() - lastPenEventAtRef.current > 380,
       };
       return;
     }
 
-    if (annotationMode !== 'off') return;
+    if (annotationMode !== 'off' && !isPencilOnlyFingerNav) return;
+    if (isPencilOnlyFingerNav && (isPalmContact || performance.now() - lastPenEventAtRef.current <= 380)) {
+      return;
+    }
     swipeStart.current = { x: e.clientX, y: e.clientY, t: performance.now() };
   };
 
@@ -1339,14 +1386,29 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const handleStagePointerUp = (e: React.PointerEvent) => {
     if (panDragRef.current && panDragRef.current.pointerId === e.pointerId) {
-      const didMove = panDragRef.current.moved;
+      const drag = panDragRef.current;
       panDragRef.current = null;
-      if (didMove) return;
+      if (drag.moved) return;
+      // In Pencil-Only mode while zoomed in, a quick 1-finger tap (without dragging) flips pages!
+      if (
+        drag.canTapFlip &&
+        !isPinchingRef.current &&
+        performance.now() - drag.startTime < 350 &&
+        performance.now() - lastPenEventAtRef.current > 380
+      ) {
+        const ratio = e.clientX / Math.max(1, window.innerWidth);
+        if (ratio < 0.4) goPrev();
+        else goNext();
+      }
+      return;
     }
+
+    const isPencilOnlyFingerNav =
+      pencilOnly && e.pointerType === 'touch' && isFreehandMode;
 
     if (
       isPinchingRef.current ||
-      annotationMode !== 'off' ||
+      (annotationMode !== 'off' && !isPencilOnlyFingerNav) ||
       !swipeStart.current ||
       isInteractiveTarget(e.target) ||
       zoomRef.current > 1.01
@@ -1719,17 +1781,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <p className="text-sm font-semibold text-red-500">Could not open PDF</p>
             <p className="mt-1.5 text-xs text-[var(--text-muted)]">{docError}</p>
           </div>
-        ) : (
+        ) : (() => {
+          const liveScale = zoom / Math.max(1, settledZoom);
+          const hasLiveScale = isPinching || Math.abs(liveScale - 1) > 0.002;
+          const transformStyle = hasLiveScale
+            ? `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${liveScale})`
+            : pan.x !== 0 || pan.y !== 0
+              ? `translate3d(${pan.x}px, ${pan.y}px, 0)`
+              : undefined;
+          return (
           <div
             ref={spreadContainerRef}
             style={{
-              gap: `${gapPx}px`,
-              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+              gap: `${gapPx * Math.max(1, settledZoom)}px`,
+              transform: transformStyle,
               transformOrigin: 'center center',
             }}
-            className={`flex items-center justify-center will-change-transform ${
-              safeLayout.orientation === 'vertical' ? 'flex-col' : 'flex-row'
-            }`}
+            className={`flex items-center justify-center ${
+              hasLiveScale ? 'will-change-transform' : ''
+            } ${safeLayout.orientation === 'vertical' ? 'flex-col' : 'flex-row'}`}
           >
             {spread.slots.map((slot, slotIdx) => (
               <PageCanvas
@@ -1739,7 +1809,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 docReady={docReady}
                 targetCssWidth={pageTargetW}
                 maxCssHeight={pageMaxH}
-                zoom={zoom}
+                settledZoom={settledZoom}
                 isPinching={isPinching}
                 annotationsVisible={score.annotationsVisible}
                 jumpMarkersVisible={score.jumpMarkersVisible ?? true}
@@ -1793,7 +1863,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               />
             ))}
           </div>
-        )}
+          );
+        })()}
 
         {/* Side Prev/Next buttons stay accessible even while placing Jump buttons, Text labels, or Annotating */}
         {!focusMode && (
@@ -2111,7 +2182,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             setPencilOnly(next);
             flashHint(
               next
-                ? 'Pencil Only ON · Palm rejected; fingers pan & zoom'
+                ? 'Pencil Only ON · Finger tap flips, drag pans, pinch zooms'
                 : 'Finger + Pencil ON · Pinch with 2 fingers to zoom',
               2800,
             );

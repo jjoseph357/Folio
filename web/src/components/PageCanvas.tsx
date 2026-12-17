@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  computeClampedPixelSize,
   computeFitCssWidth,
   type PdfRenderEngine,
   type RenderedPage,
@@ -29,7 +30,7 @@ interface PageCanvasProps {
   docReady: boolean;
   targetCssWidth: number;
   maxCssHeight: number;
-  zoom: number;
+  settledZoom: number;
   isPinching: boolean;
   annotationsVisible: boolean;
   jumpMarkersVisible: boolean;
@@ -72,7 +73,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   docReady,
   targetCssWidth,
   maxCssHeight,
-  zoom,
+  settledZoom,
   isPinching,
   annotationsVisible,
   jumpMarkersVisible,
@@ -139,22 +140,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   } | null>(null);
   const suppressNextClickRef = useRef(false);
 
-  // Debounce high-resolution PDF re-rasterization while zooming (and NEVER re-rasterize mid-pinch!)
-  const [settledZoom, setSettledZoom] = useState(zoom);
-  useEffect(() => {
-    if (isPinching) return;
-    if (Math.abs(zoom - settledZoom) < 0.05) return;
-    const t = window.setTimeout(() => setSettledZoom(zoom), 120);
-    return () => window.clearTimeout(t);
-  }, [zoom, settledZoom, isPinching]);
-
   // Synchronous 0ms RAM cache lookup on Render 1 (no extra React render cycle or white flash!)
+  const zoomFactor = Math.max(1, settledZoom);
   const initialAspect =
     rendered && rendered.pageNumber === pageNumber
       ? rendered.aspectRatio
       : engine.getCachedAspect(pageNumber);
   const approxFitWidth = computeFitCssWidth(targetCssWidth, maxCssHeight, initialAspect);
-  const approxRenderWidth = Math.min(2600, Math.round(approxFitWidth * Math.max(1, settledZoom)));
+  const approxRenderWidth = approxFitWidth * zoomFactor;
   const syncCached = engine.getCachedPage(pageNumber, approxRenderWidth);
 
   const displayPage: RenderedPage | null =
@@ -165,9 +158,12 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       : syncCached;
 
   const aspectRatio = displayPage?.aspectRatio ?? initialAspect;
-  const fitWidth = computeFitCssWidth(targetCssWidth, maxCssHeight, aspectRatio);
-  const fitHeight = fitWidth / Math.max(0.2, aspectRatio);
-  const effectiveRenderWidth = Math.min(2600, Math.round(fitWidth * Math.max(1, settledZoom)));
+  const baseFitWidth = computeFitCssWidth(targetCssWidth, maxCssHeight, aspectRatio);
+  const baseFitHeight = baseFitWidth / Math.max(0.2, aspectRatio);
+  // Real layout CSS size scales by settledZoom so Safari/Chrome composite at 1:1 native Retina pixels (zero CSS-scale blur!)
+  const fitWidth = baseFitWidth * zoomFactor;
+  const fitHeight = baseFitHeight * zoomFactor;
+  const effectiveRenderWidth = fitWidth;
 
   // Clear any in-progress live stroke if the reused canvas slot switches to a new page
   useLayoutEffect(() => {
@@ -208,7 +204,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   useEffect(() => {
     let cancelled = false;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const desiredPx = Math.max(240, Math.min(2600, Math.round(effectiveRenderWidth * dpr)));
+    const { width: desiredPx } = computeClampedPixelSize(
+      effectiveRenderWidth,
+      aspectRatio,
+      dpr,
+      3800,
+      12_000_000,
+    );
     const cached = engine.getCachedPage(pageNumber, effectiveRenderWidth);
 
     setRenderError(null);
@@ -258,15 +260,21 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     const canvas = pdfCanvasRef.current;
     if (!canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const scaleFactor = Math.min(3.5, Math.max(1, settledZoom));
-    const pxW = Math.max(1, Math.min(3200, Math.round(fitWidth * scaleFactor * dpr)));
-    const pxH = Math.max(1, Math.min(4200, Math.round(fitHeight * scaleFactor * dpr)));
+    const { width: pxW, height: pxH } = computeClampedPixelSize(
+      fitWidth,
+      aspectRatio,
+      dpr,
+      3800,
+      12_000_000,
+    );
     if (canvas.width !== pxW || canvas.height !== pxH) {
       canvas.width = pxW;
       canvas.height = pxH;
     }
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
     if (displayPage) {
       const bmp = displayPage.bitmap;
@@ -305,9 +313,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     // Supersample lazily-mounted ink canvases to at least 2x for crisp anti-aliased curves on 1x PC monitors
     // (already 2x on Retina iPad Pro, so zero extra work there; 0 bytes on unannotated pages!)
     const inkDpr = Math.min(Math.max(window.devicePixelRatio || 1, 2), 2.5);
-    const scaleFactor = Math.min(3.5, Math.max(1, settledZoom));
-    const pxW = Math.max(1, Math.min(2600, Math.round(fitWidth * scaleFactor * inkDpr)));
-    const pxH = Math.max(1, Math.min(3400, Math.round(fitHeight * scaleFactor * inkDpr)));
+    const { width: pxW, height: pxH } = computeClampedPixelSize(
+      fitWidth,
+      aspectRatio,
+      inkDpr,
+      3400,
+      10_000_000,
+    );
 
     if (behindCanvas && hasBehindStrokes) {
       if (behindCanvas.width !== pxW || behindCanvas.height !== pxH) {
@@ -348,9 +360,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     const canvas = liveCanvasRef.current;
     if (!canvas) return;
     const inkDpr = Math.min(Math.max(window.devicePixelRatio || 1, 2), 2.5);
-    const scaleFactor = Math.min(3.5, Math.max(1, settledZoom));
-    const pxW = Math.max(1, Math.min(2600, Math.round(fitWidth * scaleFactor * inkDpr)));
-    const pxH = Math.max(1, Math.min(3400, Math.round(fitHeight * scaleFactor * inkDpr)));
+    const { width: pxW, height: pxH } = computeClampedPixelSize(
+      fitWidth,
+      aspectRatio,
+      inkDpr,
+      3400,
+      10_000_000,
+    );
     if (canvas.width !== pxW || canvas.height !== pxH) {
       canvas.width = pxW;
       canvas.height = pxH;
@@ -930,7 +946,10 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
               ...visuals.containerStyle,
               left: `${posX * 100}%`,
               top: `${posY * 100}%`,
-              transform: 'translate(-50%, -50%)',
+              transform:
+                zoomFactor > 1.001
+                  ? `translate(-50%, -50%) scale(${zoomFactor})`
+                  : 'translate(-50%, -50%)',
             }}
             className={`pointer-events-auto absolute z-10 flex items-center whitespace-nowrap font-bold shadow-[0_6px_18px_rgba(0,0,0,0.28)] touch-none transition-transform hover:scale-105 active:scale-95 ${
               annotationMode === 'jump' ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'

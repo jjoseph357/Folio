@@ -223,6 +223,30 @@ export function computeFitCssWidth(
 }
 
 /**
+ * Computes crisp physical pixel dimensions for a page canvas while strictly staying below
+ * iOS/iPadOS Safari's 16.7 MP single-canvas limit (12 MP ceiling = ~3000×4000px razor-sharp
+ * Retina detail at 350% zoom with zero blank-canvas risk).
+ */
+export function computeClampedPixelSize(
+  cssWidth: number,
+  aspectRatio: number,
+  dpr: number,
+  maxWidth = 3800,
+  maxPixels = 12_000_000,
+): { width: number; height: number } {
+  const safeAspect = Math.max(0.2, aspectRatio);
+  let width = Math.max(240, Math.min(maxWidth, Math.round(cssWidth * dpr)));
+  let height = Math.max(1, Math.round(width / safeAspect));
+  const area = width * height;
+  if (area > maxPixels) {
+    const shrink = Math.sqrt(maxPixels / area);
+    width = Math.max(240, Math.floor(width * shrink));
+    height = Math.max(1, Math.floor(width / safeAspect));
+  }
+  return { width, height };
+}
+
+/**
  * High-speed, low-battery PDF rasterizer with:
  * - Zero-copy GPU ImageBitmap caching (24-page RAM LRU)
  * - Persistent IndexedDB disk page cache (instant 3-8ms cold opens & jumps!)
@@ -303,9 +327,10 @@ export class PdfRenderEngine {
     return this.pageAspects.get(pageNumber) ?? 612 / 792;
   }
 
-  private desiredPixelWidth(targetCssWidth: number): number {
+  private desiredPixelWidth(targetCssWidth: number, pageNumber?: number): number {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    return Math.max(240, Math.min(2600, Math.round(targetCssWidth * dpr)));
+    const aspect = pageNumber !== undefined ? this.getCachedAspect(pageNumber) : 612 / 792;
+    return computeClampedPixelSize(targetCssWidth, aspect, dpr, 3800, 12_000_000).width;
   }
 
   private isClosedBitmap(bmp: ImageBitmap | HTMLCanvasElement): boolean {
@@ -459,7 +484,7 @@ export class PdfRenderEngine {
       throw new Error('PDF engine destroyed');
     }
 
-    const desiredPx = this.desiredPixelWidth(targetCssWidth);
+    const desiredPx = this.desiredPixelWidth(targetCssWidth, pageNumber);
     const key = this.cacheKey(pageNumber, targetCssWidth);
 
     // 1. Exact or adequately sharp RAM cache hit (zero re-render!)
@@ -827,9 +852,25 @@ export class PdfRenderEngine {
   }
 
   private cacheKey(pageNumber: number, targetCssWidth: number): string {
-    const desired = this.desiredPixelWidth(targetCssWidth);
-    const pxWidth = Math.max(240, Math.min(2600, Math.round(desired / 160) * 160));
+    const desired = this.desiredPixelWidth(targetCssWidth, pageNumber);
+    const pxWidth = Math.max(240, Math.min(3840, Math.round(desired / 160) * 160));
     return `${pageNumber}@${pxWidth}`;
+  }
+
+  private pruneZoomedCache(): void {
+    // Keep at most 4 high-res zoomed bitmaps (>2000px wide) in RAM so iPad GPU memory stays lean
+    const zoomed: CacheEntry[] = [];
+    for (const entry of this.cache.values()) {
+      if (entry.rendered.width > 2000) zoomed.push(entry);
+    }
+    if (zoomed.length <= 4) return;
+    zoomed.sort((a, b) => a.lastUsed - b.lastUsed);
+    const excess = zoomed.length - 4;
+    for (let i = 0; i < excess; i++) {
+      const victim = zoomed[i];
+      this.cache.delete(victim.key);
+      this.disposeBitmap(victim.rendered.bitmap);
+    }
   }
 
   private scheduleDiskPersist(rendered: RenderedPage): void {
@@ -934,7 +975,14 @@ export class PdfRenderEngine {
     const aspectRatio = baseVp.width / Math.max(1, baseVp.height);
     this.pageAspects.set(pageNumber, aspectRatio);
 
-    const desiredPx = this.desiredPixelWidth(targetCssWidth);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const { width: desiredPx } = computeClampedPixelSize(
+      targetCssWidth,
+      aspectRatio,
+      dpr,
+      3800,
+      12_000_000,
+    );
     const scale = desiredPx / Math.max(1, baseVp.width);
     const vp = page.getViewport({ scale });
 
@@ -982,6 +1030,9 @@ export class PdfRenderEngine {
         rendered,
         lastUsed: performance.now(),
       });
+      if (rendered.width > 2000) {
+        this.pruneZoomedCache();
+      }
       this.scheduleDiskPersist(rendered);
     } else {
       this.disposeBitmap(bitmap);
