@@ -2251,8 +2251,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         )}
 
-        {/* Same button, same corner, both ways: it only drops below the status bar in Focus
-            Mode (no header there) and below the reset-zoom pill while zoomed. */}
+        {/* Same button, same corner, both ways: crisp & full-contrast normally, subtly dimmed (yet always visible) in Focus Mode. */}
         <button
           type="button"
           onClick={(e) => {
@@ -2268,9 +2267,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 ? '6rem'
                 : '0.75rem',
           }}
-          className="absolute right-3 z-30 flex h-8 w-8 items-center justify-center rounded-full bg-black/30 text-white/75 opacity-35 backdrop-blur-xs transition-opacity hover:opacity-100"
+          className={`absolute right-3 z-30 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] text-[var(--text-primary)] shadow-md backdrop-blur-md transition-all active:scale-95 ${
+            focusMode
+              ? 'bg-[var(--bg-surface)]/80 opacity-75 hover:opacity-100'
+              : 'bg-[var(--bg-surface)]/95 hover:bg-[var(--bg-elevated)]'
+          }`}
         >
-          {focusMode ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          {focusMode ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4 text-[var(--accent)]" />}
         </button>
 
         {!focusMode && annotationMode === 'jump' && (

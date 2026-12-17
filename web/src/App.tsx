@@ -855,11 +855,11 @@ export const App: React.FC = () => {
   const dropDoneRef = useRef(new Set<string>());
   useEffect(() => {
     if (!serverOnline || !ready) return;
-    const key = getDropKey();
     let cancelled = false;
 
     const check = async () => {
       if (dropBusyRef.current || document.visibilityState !== 'visible') return;
+      const key = getDropKey();
       dropBusyRef.current = true;
       try {
         const drops = await fetchDrops(key);
