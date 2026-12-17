@@ -111,6 +111,7 @@ async function imslpApi<T>(params: Record<string, string>, cacheTtl = 6 * 3600):
 }
 
 export function parseImslpTitle(pageTitle: string): [string, string] {
+  pageTitle = pageTitle.replace(/_/g, ' ');
   const openIdx = pageTitle.lastIndexOf('(');
   if (openIdx > 0 && pageTitle.endsWith(')')) {
     const work = pageTitle.slice(0, openIdx).trim();
@@ -1238,7 +1239,7 @@ async function parseWorkPage(title: string, withWikitext: boolean): Promise<Pars
 // ─────────────────────────────────────────────────────────────────────────────
 
 export async function handleImslpStats(titleParam: string): Promise<Response> {
-  const title = titleParam.trim();
+  const title = titleParam.replace(/_/g, ' ').trim();
   if (!title) return Response.json({ error: 'Missing work title' }, { status: 400 });
   try {
     const page = await fetchWorkPage(title);
@@ -1257,7 +1258,7 @@ export async function handleImslpStats(titleParam: string): Promise<Response> {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export async function handleImslpWorkFiles(titleParam: string): Promise<Response> {
-  const title = titleParam.trim();
+  const title = titleParam.replace(/_/g, ' ').trim();
   if (!title) {
     return Response.json({ error: 'Missing work title' }, { status: 400 });
   }
