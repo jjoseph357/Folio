@@ -285,12 +285,19 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     ctx.fillRect(0, 0, pxW, pxH);
   }, [displayPage, fitWidth, fitHeight, settledZoom]);
 
+  const hasBehindStrokes =
+    annotationsVisible &&
+    strokes.some((s) => s.tool === 'highlighter' || s.layer !== 'over');
+
   const hasOverStrokes =
     annotationsVisible &&
     strokes.some((s) => s.tool !== 'highlighter' && s.layer === 'over');
 
-  // 3. Paint committed vector strokes BEFORE browser paint (Behind = multiply, Over = opaque above score)
+  const interactiveInk = annotationMode !== 'off';
+
+  // 3. Paint committed vector strokes BEFORE browser paint (only mounted on pages that actually have strokes!)
   useLayoutEffect(() => {
+    if (!hasBehindStrokes && !hasOverStrokes) return;
     const behindCanvas = inkCanvasRef.current;
     const overCanvas = inkOverCanvasRef.current;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -298,7 +305,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     const pxW = Math.max(1, Math.min(3200, Math.round(fitWidth * scaleFactor * dpr)));
     const pxH = Math.max(1, Math.min(4200, Math.round(fitHeight * scaleFactor * dpr)));
 
-    if (behindCanvas) {
+    if (behindCanvas && hasBehindStrokes) {
       if (behindCanvas.width !== pxW || behindCanvas.height !== pxH) {
         behindCanvas.width = pxW;
         behindCanvas.height = pxH;
@@ -306,11 +313,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       const bctx = behindCanvas.getContext('2d');
       if (bctx) {
         bctx.clearRect(0, 0, pxW, pxH);
-        if (annotationsVisible) {
-          for (const stroke of strokes) {
-            if (stroke.tool === 'highlighter' || stroke.layer !== 'over') {
-              drawStrokeOnCtx(bctx, stroke, pxW, pxH);
-            }
+        for (const stroke of strokes) {
+          if (stroke.tool === 'highlighter' || stroke.layer !== 'over') {
+            drawStrokeOnCtx(bctx, stroke, pxW, pxH);
           }
         }
       }
@@ -331,10 +336,11 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         }
       }
     }
-  }, [strokes, annotationsVisible, hasOverStrokes, fitWidth, fitHeight, settledZoom]);
+  }, [strokes, hasBehindStrokes, hasOverStrokes, fitWidth, fitHeight, settledZoom]);
 
-  // Keep live overlay canvas sized crisply for current zoom
+  // Keep live overlay canvas sized crisply ONLY when an annotation tool is actually active
   useLayoutEffect(() => {
+    if (!interactiveInk) return;
     const canvas = liveCanvasRef.current;
     if (!canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -345,7 +351,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       canvas.width = pxW;
       canvas.height = pxH;
     }
-  }, [fitWidth, fitHeight, settledZoom]);
+  }, [interactiveInk, fitWidth, fitHeight, settledZoom]);
 
   const toNormPoint = useCallback((e: PointerEvent | React.PointerEvent): InkPoint | null => {
     const el = containerRef.current;
@@ -606,7 +612,6 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     }
   };
 
-  const interactiveInk = annotationMode !== 'off';
   const cursorClass =
     annotationMode === 'off'
       ? ''
@@ -630,15 +635,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         className="pointer-events-none absolute inset-0 h-full w-full"
       />
 
-      {/* Layer 2a: Committed Vector Ink (Behind Notes — multiply blend) */}
-      <canvas
-        ref={inkCanvasRef}
-        className="pointer-events-none absolute inset-0 h-full w-full"
-        style={{
-          mixBlendMode: 'multiply',
-          opacity: annotationsVisible ? 1 : 0,
-        }}
-      />
+      {/* Layer 2a: Committed Vector Ink (Behind Notes — mounted ONLY on pages with behind-notes strokes) */}
+      {hasBehindStrokes && (
+        <canvas
+          ref={inkCanvasRef}
+          className="pointer-events-none absolute inset-0 h-full w-full"
+          style={{ mixBlendMode: 'multiply' }}
+        />
+      )}
 
       {/* Layer 2b: Committed Vector Ink (Over Notes — mounted ONLY on pages with Over Notes strokes) */}
       {hasOverStrokes && (
@@ -648,25 +652,25 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         />
       )}
 
-      {/* Layer 3: Active 120Hz Apple Pencil Overlay (matches active ink layer so live === committed!) */}
-      <canvas
-        ref={liveCanvasRef}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={finalizePointer}
-        onPointerCancel={finalizePointer}
-        onClick={handleCanvasClick}
-        onPointerLeave={() => setEraserHover(null)}
-        className={`ink-surface absolute inset-0 h-full w-full ${cursorClass} ${
-          interactiveInk ? 'pointer-events-auto' : 'pointer-events-none'
-        }`}
-        style={{
-          mixBlendMode:
-            (annotationMode === 'pen' || annotationMode === 'pencil') && inkLayer === 'over'
-              ? 'normal'
-              : 'multiply',
-        }}
-      />
+      {/* Layer 3: Active 120Hz Apple Pencil Overlay (mounted ONLY when an annotation tool is active!) */}
+      {interactiveInk && (
+        <canvas
+          ref={liveCanvasRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={finalizePointer}
+          onPointerCancel={finalizePointer}
+          onClick={handleCanvasClick}
+          onPointerLeave={() => setEraserHover(null)}
+          className={`ink-surface pointer-events-auto absolute inset-0 h-full w-full ${cursorClass}`}
+          style={{
+            mixBlendMode:
+              (annotationMode === 'pen' || annotationMode === 'pencil') && inkLayer === 'over'
+                ? 'normal'
+                : 'multiply',
+          }}
+        />
+      )}
 
       {/* Live Eraser Size Preview Ring */}
       {annotationMode === 'eraser' && eraserHover && (
