@@ -412,9 +412,12 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
   const dotPreviewPx = (val: number, tool: SizedToolKey) => {
     const r = SIZE_RANGES[tool];
     const frac = Math.max(0, Math.min(1, (val - r.min) / Math.max(0.0001, r.max - r.min)));
-    // Always return an even integer (6..18px) so every dot centers with exact pixel symmetry inside 28x28 buttons
-    return 6 + Math.round(frac * 6) * 2;
+    // Shared SVG <circle cx="14" cy="14"> stays concentric at any subpixel radius and distinguishes nearby sizes
+    return Number((5 + frac * 13).toFixed(2));
   };
+
+  const formatSizeLabel = (val: number) =>
+    `Size ${(val * 1000).toFixed(1).replace(/\.0$/, '')}`;
 
   // Visibility button state (2-state when no jump markers, 3-state cycle when jump markers exist)
   const hideButtonActive = !annotationsVisible || (hasJumpMarkers && !jumpMarkersVisible);
@@ -713,7 +716,7 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
                             ? toolFavSizes.length > 1
                               ? 'Tap to remove this size preset'
                               : 'Keep at least 1 size'
-                            : `Size ${Math.round(sz * 1000)}`
+                            : formatSizeLabel(sz)
                         }
                         aria-label={editingSaved ? 'Remove size preset' : 'Select size preset'}
                         onClick={() =>

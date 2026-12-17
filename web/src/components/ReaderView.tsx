@@ -1870,9 +1870,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           />
         )}
 
-        {/* Floating 1-tap Reset Zoom pill whenever zoomed in (also accessible on mobile/Focus Mode) */}
+        {/* Floating 1-tap Reset Zoom pill whenever zoomed in — pinned top-right so bottom annotation trays never cover it */}
         {zoom > 1.01 && (
-          <div className="absolute right-4 bottom-20 z-30 flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 px-2 py-1 text-xs font-semibold shadow-lg backdrop-blur-md">
+          <div
+            className={`absolute right-3 z-30 flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 px-2 py-1 text-xs font-semibold shadow-lg backdrop-blur-md ${
+              focusMode
+                ? 'bottom-4 right-4'
+                : handsFreeBadge ||
+                    hintPill ||
+                    annotationMode === 'jump' ||
+                    annotationMode === 'text'
+                  ? 'top-12 sm:top-3'
+                  : 'top-3'
+            }`}
+          >
             <button
               type="button"
               onClick={(e) => {
