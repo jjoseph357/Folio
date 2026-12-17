@@ -520,22 +520,38 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
                 />
               </label>
 
-              {/* Only show "+ Save" when the user picked a custom color not in their swatches yet */}
-              {!isColorSaved && !editingSaved && (
-                <button
-                  type="button"
-                  onClick={saveCurrentColor}
-                  title="Save this custom color to your swatches"
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-fg)] shadow-xs transition-opacity hover:opacity-90"
-                >
-                  <span
-                    className="h-2.5 w-2.5 rounded-full border border-white/60"
-                    style={{ backgroundColor: color }}
-                  />
-                  <Plus className="h-3 w-3" />
-                  Save
-                </button>
-              )}
+              {/* Fixed-width Save button so picking colors NEVER shifts the toolbar width */}
+              <button
+                type="button"
+                disabled={isColorSaved || editingSaved}
+                onClick={saveCurrentColor}
+                title={
+                  isColorSaved
+                    ? 'Color is already in your swatches'
+                    : 'Save this custom color to your swatches'
+                }
+                className={`inline-flex w-[68px] shrink-0 items-center justify-center gap-1 rounded-full py-0.5 text-[11px] font-semibold transition-colors ${
+                  !isColorSaved && !editingSaved
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs hover:opacity-90'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] opacity-45'
+                }`}
+              >
+                {!isColorSaved && !editingSaved ? (
+                  <>
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/60"
+                      style={{ backgroundColor: color }}
+                    />
+                    <Plus className="h-3 w-3 shrink-0" />
+                    <span>Save</span>
+                  </>
+                ) : (
+                  <>
+                    <Check className="h-3 w-3 shrink-0" />
+                    <span>Saved</span>
+                  </>
+                )}
+              </button>
             </div>
           )}
 
@@ -609,18 +625,34 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
                 className="w-20 sm:w-24"
               />
 
-              {/* Only show "+ Save" when the slider is set to a custom size not yet in quick presets */}
-              {!isSizeSaved && !editingSaved && (
-                <button
-                  type="button"
-                  onClick={saveCurrentSize}
-                  title="Save this thickness as a quick-tap size dot"
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-fg)] shadow-xs transition-opacity hover:opacity-90"
-                >
-                  <Plus className="h-3 w-3" />
-                  Save
-                </button>
-              )}
+              {/* Fixed-width Save button so dragging the size slider NEVER shifts the toolbar! */}
+              <button
+                type="button"
+                disabled={isSizeSaved || editingSaved}
+                onClick={saveCurrentSize}
+                title={
+                  isSizeSaved
+                    ? 'Thickness is already saved as a quick-tap dot'
+                    : 'Save this thickness as a quick-tap size dot'
+                }
+                className={`inline-flex w-16 shrink-0 items-center justify-center gap-1 rounded-full py-0.5 text-[11px] font-semibold transition-colors ${
+                  !isSizeSaved && !editingSaved
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs hover:opacity-90'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] opacity-45'
+                }`}
+              >
+                {!isSizeSaved && !editingSaved ? (
+                  <>
+                    <Plus className="h-3 w-3 shrink-0" />
+                    <span>Save</span>
+                  </>
+                ) : (
+                  <>
+                    <Check className="h-3 w-3 shrink-0" />
+                    <span>Saved</span>
+                  </>
+                )}
+              </button>
             </div>
           )}
 
