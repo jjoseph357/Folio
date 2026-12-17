@@ -585,7 +585,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       className="relative flex min-h-full flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
     >
       {/* Compact single-row header */}
-      <header className="safe-pt sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/92 backdrop-blur-md">
+      <header className="safe-pt sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
         <div className="flex h-15 items-center justify-between gap-3 px-4 sm:px-6">
         <div className="flex shrink-0 items-center gap-2">
           <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm">
