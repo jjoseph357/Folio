@@ -1,0 +1,570 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Download, Layers, Loader2, Search, Star, UserRound, X } from 'lucide-react';
+import {
+  fetchImslpStats,
+  searchImslp,
+  type ImslpComposerMatch,
+  type ImslpSearchBy,
+  type ImslpWorkStats,
+  type ImslpWorkSummary,
+} from '../../services/imslpClient';
+import {
+  INSTRUMENTS,
+  PERIODS,
+  RESULT_SORTS,
+  formatCount,
+  sortWorks,
+  workMetaLine,
+  type ResultSort,
+} from './format';
+import { ScoreThumb } from './ScoreThumb';
+
+interface SearchViewProps {
+  onOpenWork: (work: ImslpWorkSummary) => void;
+}
+
+const MODES: Array<[ImslpSearchBy, string]> = [
+  ['any', 'Anything'],
+  ['title', 'Title'],
+  ['composer', 'Composer'],
+];
+
+const PLACEHOLDERS: Record<ImslpSearchBy, string> = {
+  any: 'Title, composer, opus, key, catalogue no.… e.g. "Chopin nocturne Op.9"',
+  title: 'Work title, e.g. "Clair de lune" or "Cello Suite"',
+  composer: 'Composer name, e.g. "Debussy" or "Clara Schumann"',
+};
+
+const SUGGESTIONS: Array<{ label: string; q: string; by: ImslpSearchBy }> = [
+  { label: 'Chopin nocturnes', q: 'Chopin nocturne', by: 'any' },
+  { label: 'Moonlight Sonata', q: 'Piano Sonata No.14 Beethoven', by: 'any' },
+  { label: 'Bach cello suites', q: 'Bach cello suite', by: 'any' },
+  { label: 'Clair de lune', q: 'Clair de lune Debussy', by: 'any' },
+  { label: 'Gymnopédies', q: 'Gymnopédies', by: 'title' },
+  { label: 'Mozart', q: 'Mozart', by: 'composer' },
+  { label: 'Clara Schumann', q: 'Clara Schumann', by: 'composer' },
+  { label: 'Scott Joplin', q: 'Joplin', by: 'composer' },
+];
+
+/** How long to wait for download stats before showing a page anyway. */
+const RANK_TIMEOUT_MS = 6000;
+
+const selectClass =
+  'h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs font-medium text-[var(--text-primary)] outline-none focus:border-[var(--accent)]';
+
+export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork }) => {
+  const [query, setQuery] = useState('');
+  const [by, setBy] = useState<ImslpSearchBy>('any');
+  const [instrument, setInstrument] = useState('');
+  const [period, setPeriod] = useState('');
+  const [sort, setSort] = useState<ResultSort>('popular');
+
+  const [pages, setPages] = useState<ImslpWorkSummary[][]>([]);
+  const [stats, setStats] = useState<Map<string, ImslpWorkStats | null>>(() => new Map());
+  const [timedOutPages, setTimedOutPages] = useState<Set<number>>(() => new Set());
+  const [composers, setComposers] = useState<ImslpComposerMatch[]>([]);
+  const [composer, setComposer] = useState<ImslpComposerMatch | null>(null);
+  const [within, setWithin] = useState('');
+  const [total, setTotal] = useState<number | null>(null);
+  const [next, setNext] = useState<{ q: string; offset: number } | null>(null);
+  const [submittedQuery, setSubmittedQuery] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const requestId = useRef(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadStatsFor = useCallback((works: ImslpWorkSummary[], pageIndex: number, rid: number) => {
+    for (const w of works) {
+      fetchImslpStats(w.pageTitle).then((s) => {
+        if (requestId.current !== rid) return;
+        setStats((prev) => {
+          const m = new Map(prev);
+          m.set(w.pageTitle, s);
+          return m;
+        });
+      });
+    }
+    window.setTimeout(() => {
+      if (requestId.current !== rid) return;
+      setTimedOutPages((prev) => new Set(prev).add(pageIndex));
+    }, RANK_TIMEOUT_MS);
+  }, []);
+
+  interface RunArgs {
+    q?: string;
+    by?: ImslpSearchBy;
+    instrument?: string;
+    period?: string;
+    sort?: ResultSort;
+    composer?: ImslpComposerMatch | null;
+    within?: string;
+  }
+
+  const runSearch = useCallback(
+    async (args: RunArgs = {}) => {
+      const q = (args.q ?? query).trim();
+      const mode = args.by ?? by;
+      const comp = args.composer !== undefined ? args.composer : null;
+      if (!q && !comp) return;
+      const rid = ++requestId.current;
+      setLoading(true);
+      setError(null);
+      setPages([]);
+      setTimedOutPages(new Set());
+      setNext(null);
+      setSubmittedQuery(q);
+      if (mode !== 'composer') {
+        setComposers([]);
+        setComposer(null);
+        setTotal(null);
+      }
+      try {
+        const res = await searchImslp({
+          q,
+          by: mode,
+          instrument: (args.instrument ?? instrument) || null,
+          period: (args.period ?? period) || null,
+          composer: mode === 'composer' ? (comp?.category ?? null) : null,
+          within: mode === 'composer' ? (args.within ?? within).trim() || null : null,
+          order: (args.sort ?? sort) === 'az' ? 'az' : 'popular',
+        });
+        if (requestId.current !== rid) return;
+        setPages(res.results.length > 0 ? [res.results] : []);
+        setNext(res.next);
+        if (mode === 'composer') {
+          if (res.composers) setComposers(res.composers);
+          setComposer(res.composer ?? null);
+          setTotal(res.total ?? null);
+        }
+        loadStatsFor(res.results, 0, rid);
+      } catch (err) {
+        if (requestId.current !== rid) return;
+        setError(err instanceof Error ? err.message : 'IMSLP search failed');
+      } finally {
+        if (requestId.current === rid) setLoading(false);
+      }
+    },
+    [query, by, instrument, period, sort, within, loadStatsFor],
+  );
+
+  const loadMore = async () => {
+    if (!next || loadingMore) return;
+    const rid = requestId.current;
+    setLoadingMore(true);
+    try {
+      const res = await searchImslp({
+        q: next.q,
+        by,
+        exact: by !== 'composer',
+        offset: next.offset,
+        instrument: instrument || null,
+        period: period || null,
+        composer: by === 'composer' ? (composer?.category ?? null) : null,
+        within: by === 'composer' ? within.trim() || null : null,
+        order: sort === 'az' ? 'az' : 'popular',
+      });
+      if (requestId.current !== rid) return;
+      const seen = new Set(pages.flat().map((w) => w.pageTitle));
+      const fresh = res.results.filter((w) => !seen.has(w.pageTitle));
+      const pageIndex = pages.length;
+      if (fresh.length > 0) setPages((prev) => [...prev, fresh]);
+      setNext(res.next);
+      loadStatsFor(fresh, pageIndex, rid);
+    } catch (err) {
+      if (requestId.current === rid) {
+        setError(err instanceof Error ? err.message : 'Could not load more results');
+      }
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const hasSearched = submittedQuery.length > 0 || composer !== null;
+
+  // Re-run the server search when a filter or the search mode changes.
+  const changeMode = (mode: ImslpSearchBy) => {
+    setBy(mode);
+    setWithin('');
+    if (query.trim()) runSearch({ by: mode, within: '', composer: null });
+    inputRef.current?.focus();
+  };
+  const changeInstrument = (v: string) => {
+    setInstrument(v);
+    if (hasSearched) runSearch({ instrument: v, composer });
+  };
+  const changePeriod = (v: string) => {
+    setPeriod(v);
+    if (hasSearched) runSearch({ period: v, composer });
+  };
+  const changeSort = (v: ResultSort) => {
+    const serverOrderChanged = by === 'composer' && (v === 'az') !== (sort === 'az');
+    setSort(v);
+    if (serverOrderChanged && hasSearched) runSearch({ sort: v, composer });
+  };
+
+  const needsStats = sort === 'popular' || sort === 'rating';
+  // In composer mode every result matches the composer; rank by the "within" words instead.
+  const rankQuery = by === 'composer' ? within : submittedQuery;
+
+  const rendered = useMemo(
+    () =>
+      pages.map((page, i) => {
+        const settled = page.every((w) => stats.has(w.pageTitle));
+        const ready = !needsStats || settled || timedOutPages.has(i);
+        const pending = page.filter((w) => !stats.has(w.pageTitle)).length;
+        return { ready, pending, works: ready ? sortWorks(page, sort, stats, rankQuery) : page };
+      }),
+    [pages, stats, sort, needsStats, timedOutPages, rankQuery],
+  );
+
+  const resultCount = pages.reduce((n, p) => n + p.length, 0);
+  const rankingLabel = RESULT_SORTS.find(([k]) => k === sort)?.[1].toLowerCase() ?? '';
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Search controls */}
+      <div className="flex flex-col gap-2.5 border-b border-[var(--border-subtle)] px-5 pb-3.5">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            runSearch({ composer: null });
+          }}
+          className="flex gap-2"
+        >
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              ref={inputRef}
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={PLACEHOLDERS[by]}
+              enterKeyHint="search"
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-2.5 pr-3 pl-10 text-sm outline-none focus:border-[var(--accent)]"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={!query.trim()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40"
+          >
+            {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+            Search
+          </button>
+        </form>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="radiogroup"
+            aria-label="Search by"
+            className="flex items-center gap-0.5 rounded-full bg-[var(--bg-elevated)] p-0.5 text-xs"
+          >
+            {MODES.map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="radio"
+                aria-checked={by === key}
+                onClick={() => changeMode(key)}
+                className={`rounded-full px-3 py-1 font-semibold transition-colors ${
+                  by === key
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <select
+            aria-label="Instrument"
+            value={instrument}
+            onChange={(e) => changeInstrument(e.target.value)}
+            className={selectClass}
+          >
+            <option value="">Any instrument</option>
+            {INSTRUMENTS.map((i) => (
+              <option key={i} value={i.toLowerCase()}>
+                {i}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Period"
+            value={period}
+            onChange={(e) => changePeriod(e.target.value)}
+            className={selectClass}
+          >
+            <option value="">Any period</option>
+            {PERIODS.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Sort results"
+            value={sort}
+            onChange={(e) => changeSort(e.target.value as ResultSort)}
+            className={`${selectClass} ml-auto`}
+          >
+            {RESULT_SORTS.map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {by === 'composer' && composer && (
+          <div className="flex flex-col gap-2">
+            {composers.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {composers.map((c) => (
+                  <button
+                    key={c.category}
+                    type="button"
+                    onClick={() => {
+                      setWithin('');
+                      runSearch({ composer: c, within: '' });
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      composer.category === c.category
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <UserRound className="h-3 w-3" />
+                    {c.name}
+                    <span className="opacity-60">{formatCount(c.workCount)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                runSearch({ composer });
+              }}
+              className="relative"
+            >
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+              <input
+                type="search"
+                value={within}
+                onChange={(e) => setWithin(e.target.value)}
+                placeholder={`Search within ${composer.name}'s works… e.g. "prelude"`}
+                enterKeyHint="search"
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-1.5 pr-8 pl-8 text-xs outline-none focus:border-[var(--accent)]"
+              />
+              {within && (
+                <button
+                  type="button"
+                  aria-label="Clear"
+                  onClick={() => {
+                    setWithin('');
+                    runSearch({ composer, within: '' });
+                  }}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded-full p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </form>
+          </div>
+        )}
+      </div>
+
+      {/* Results */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        {error && (
+          <div className="mb-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">{error}</div>
+        )}
+
+        {loading ? (
+          <ResultsSkeleton label="Searching IMSLP…" />
+        ) : resultCount === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-3 py-14 text-center text-xs text-[var(--text-muted)]">
+            <p className="max-w-sm">
+              {hasSearched
+                ? by === 'composer' && !composer
+                  ? `No composer on IMSLP matched "${submittedQuery}".`
+                  : `No works matched "${submittedQuery}"${
+                      instrument || period ? ' with these filters' : ''
+                    }. Try fewer words, another mode, or clearing filters.`
+                : 'Search over 200,000 public-domain works on IMSLP. Results are ranked by real downloads and ratings, with a preview of each score.'}
+            </p>
+            {!hasSearched && (
+              <div className="flex max-w-md flex-wrap justify-center gap-1.5">
+                {SUGGESTIONS.map((s) => (
+                  <button
+                    key={s.label}
+                    type="button"
+                    onClick={() => {
+                      setQuery(s.q);
+                      setBy(s.by);
+                      runSearch({ q: s.q, by: s.by, composer: null, within: '' });
+                    }}
+                    className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] hover:opacity-85"
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
+            <p className="mb-3 text-[11px] font-medium text-[var(--text-muted)]">
+              {by === 'composer' && composer
+                ? `${composer.name} · ${formatCount(total ?? composer.workCount)} works${
+                    within ? ` matching "${within}"` : ''
+                  }`
+                : `${resultCount}${next ? '+' : ''} works`}
+              {` · ${rankingLabel}`}
+            </p>
+            <div className="flex flex-col gap-4">
+              {rendered.map((page, i) =>
+                page.ready ? (
+                  <div
+                    key={i}
+                    className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
+                  >
+                    {page.works.map((w) => (
+                      <WorkCard
+                        key={w.pageTitle}
+                        work={w}
+                        stats={stats.get(w.pageTitle)}
+                        statsSettled={stats.has(w.pageTitle)}
+                        onOpen={() => onOpenWork(w)}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <ResultsSkeleton
+                    key={i}
+                    count={page.works.length}
+                    label={`Ranking by ${sort === 'rating' ? 'rating' : 'downloads'}… ${
+                      page.works.length - page.pending
+                    }/${page.works.length}`}
+                  />
+                ),
+              )}
+            </div>
+            {next && (
+              <div className="flex justify-center pt-5 pb-2">
+                <button
+                  type="button"
+                  onClick={loadMore}
+                  disabled={loadingMore}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-elevated)] px-4 py-2 text-xs font-semibold hover:opacity-85 disabled:opacity-50"
+                >
+                  {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  Load more
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const ResultsSkeleton: React.FC<{ count?: number; label: string }> = ({ count = 10, label }) => (
+  <div className="flex flex-col gap-3">
+    <p className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+      <Loader2 className="h-3 w-3 animate-spin" /> {label}
+    </p>
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+      {Array.from({ length: Math.min(count, 15) }, (_, i) => (
+        <div
+          key={i}
+          className="overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+        >
+          <div className="aspect-[3/4] animate-pulse bg-[var(--bg-elevated)]" />
+          <div className="flex flex-col gap-1.5 p-2.5">
+            <div className="h-3 w-4/5 animate-pulse rounded bg-[var(--bg-elevated)]" />
+            <div className="h-2.5 w-1/2 animate-pulse rounded bg-[var(--bg-elevated)]" />
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+);
+
+interface WorkCardProps {
+  work: ImslpWorkSummary;
+  stats: ImslpWorkStats | null | undefined;
+  statsSettled: boolean;
+  onOpen: () => void;
+}
+
+const WorkCard: React.FC<WorkCardProps> = ({ work, stats, statsSettled, onOpen }) => {
+  const meta = workMetaLine(work);
+  const editions = stats?.editionCount ?? work.scoreCount + work.arrangementCount;
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="group flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-left transition-[border-color,transform] hover:-translate-y-0.5 hover:border-[var(--accent)] focus-visible:border-[var(--accent)] focus-visible:outline-none"
+    >
+      <ScoreThumb
+        src={work.thumbUrl}
+        alt={`First page of ${work.workTitle}`}
+        className="aspect-[3/4] w-full border-b border-[var(--border-subtle)]"
+      />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5 p-2.5">
+        <p className="line-clamp-2 text-[13px] leading-snug font-semibold">{work.workTitle}</p>
+        {work.composer && (
+          <p className="truncate text-xs text-[var(--accent)]">{work.composer}</p>
+        )}
+        {meta && <p className="truncate text-[11px] text-[var(--text-muted)]">{meta}</p>}
+        {work.instrumentation && (
+          <p className="truncate text-[11px] text-[var(--text-muted)] capitalize">
+            {work.instrumentation}
+          </p>
+        )}
+        <div className="mt-auto flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pt-1.5 text-[11px] text-[var(--text-muted)]">
+          {stats ? (
+            <>
+              <span
+                className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]"
+                title={`${stats.totalDownloads.toLocaleString()} total downloads`}
+              >
+                <Download className="h-3 w-3 text-[var(--accent)]" />
+                {formatCount(stats.totalDownloads)}
+              </span>
+              {stats.rating !== null && (
+                <span
+                  className="inline-flex items-center gap-1"
+                  title={`${stats.rating.toFixed(1)} / 5 from ${stats.ratingCount} ratings`}
+                >
+                  <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+                  {stats.rating.toFixed(1)}
+                </span>
+              )}
+            </>
+          ) : !statsSettled ? (
+            <span className="h-2.5 w-14 animate-pulse rounded bg-[var(--bg-elevated)]" />
+          ) : null}
+          {editions > 0 && (
+            <span className="inline-flex items-center gap-1" title="PDF editions on IMSLP">
+              <Layers className="h-3 w-3" />
+              {editions}
+            </span>
+          )}
+        </div>
+      </div>
+    </button>
+  );
+};

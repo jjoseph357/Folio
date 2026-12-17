@@ -1,4 +1,9 @@
-import { handleImslpDownload, handleImslpSearch, handleImslpWorkFiles } from './imslp';
+import {
+  handleImslpDownload,
+  handleImslpSearch,
+  handleImslpStats,
+  handleImslpWorkFiles,
+} from './imslp';
 import {
   handleAddFriend,
   handleCreateShare,
@@ -46,7 +51,10 @@ export default {
 
       // ── IMSLP Proxy ───────────────────────────────────────────────────────
       if (method === 'GET' && path === '/api/imslp/search') {
-        return withCors(await handleImslpSearch(url.searchParams.get('q') ?? ''));
+        return withCors(await handleImslpSearch(url.searchParams));
+      }
+      if (method === 'GET' && path === '/api/imslp/stats') {
+        return withCors(await handleImslpStats(url.searchParams.get('title') ?? ''));
       }
       if (method === 'GET' && path === '/api/imslp/work') {
         return withCors(await handleImslpWorkFiles(url.searchParams.get('title') ?? ''));

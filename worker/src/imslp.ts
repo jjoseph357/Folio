@@ -1,9 +1,69 @@
-export interface ImslpSearchItem {
+/**
+ * IMSLP catalog proxy for the Cloudflare Worker.
+ *
+ * Everything goes through IMSLP's public MediaWiki API (`api.php`), which is not
+ * behind IMSLP's bot check. Actual PDF files *are* behind a human-verification
+ * CAPTCHA, so the app never downloads them server-side: users open the edition on
+ * IMSLP themselves and drop the PDF back into Folio, where it is fully previewed
+ * before import.
+ *
+ * Endpoints:
+ *   GET /api/imslp/search    – works by keyword / title / composer, with filters,
+ *                              work metadata (opus, key, year, period, instruments)
+ *                              and a first-page thumbnail per work.
+ *   GET /api/imslp/stats     – download & rating totals for one work (cheap, cached;
+ *                              the client fans these out to rank results).
+ *   GET /api/imslp/work      – one work's metadata plus every PDF edition with its
+ *                              first-page thumbnail, publisher/editor, section,
+ *                              downloads and rating.
+ *   GET /api/imslp/download  – kept for compatibility (works only when IMSLP serves
+ *                              the PDF without verification).
+ */
+
+const USER_AGENT = 'FolioSheetMusic/1.0 (+https://jjoseph357.github.io/Folio/)';
+const API = 'https://imslp.org/api.php';
+const PAGE_SIZE = 24;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Types (mirrored in web/src/services/imslpClient.ts and folio-server/imslp.rs)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface ImslpWorkSummary {
   pageTitle: string;
   workTitle: string;
   composer: string;
-  snippet: string;
   pageUrl: string;
+  alternativeTitle: string | null;
+  opus: string | null;
+  key: string | null;
+  year: string | null;
+  period: string | null;
+  instrumentation: string | null;
+  movements: string | null;
+  /** PDF files in the original-score section of the page. */
+  scoreCount: number;
+  /** PDF files under "Arrangements and Transcriptions". */
+  arrangementCount: number;
+  /** First page of the main complete score (IMSLP CDN thumbnail). */
+  thumbUrl: string | null;
+}
+
+export interface ImslpComposerMatch {
+  /** Category title without the namespace, e.g. "Chopin, Frédéric". */
+  category: string;
+  /** Display name, e.g. "Frédéric Chopin". */
+  name: string;
+  workCount: number;
+}
+
+export interface ImslpWorkStats {
+  pageTitle: string;
+  totalDownloads: number;
+  topDownloads: number;
+  /** Rating-count-weighted average rating out of 5, or null if never rated. */
+  rating: number | null;
+  ratingCount: number;
+  editionCount: number;
 }
 
 export interface ImslpFileItem {
@@ -12,36 +72,88 @@ export interface ImslpFileItem {
   displayName: string;
   sizeLabel: string | null;
   pagesLabel: string | null;
+  pageCount: number | null;
   downloads: number;
   rating: number | null;
   ratingCount: number;
   directUrl: string;
+  /** Index of the edition block this file belongs to (files of one edition share it). */
+  editionIndex: number;
+  /** First page of this edition (IMSLP CDN thumbnail, ~1200px tall). */
+  thumbUrl: string | null;
+  /** Uploader-provided sample page image ("Preview" link), when present. */
+  previewUrl: string | null;
+  /** Tab heading: "Scores", "Parts", "Arrangements and Transcriptions", … */
+  section: string | null;
+  /** Sub-heading: "Complete", "Selections", "No.2 in E-flat major", … */
+  group: string | null;
+  /** Arrangement heading: "For Violin and Piano (Sarasate)". */
+  arrangement: string | null;
+  isArrangement: boolean;
+  editor: string | null;
+  arranger: string | null;
+  publisher: string | null;
+  publishedYear: string | null;
 }
 
-const USER_AGENT = 'FolioSheetMusic/1.0 (+https://jjoseph357.github.io/Folio/)';
+// ─────────────────────────────────────────────────────────────────────────────
+// Small helpers
+// ─────────────────────────────────────────────────────────────────────────────
 
-function parseImslpTitle(pageTitle: string): [string, string] {
+async function imslpApi<T>(params: Record<string, string>, cacheTtl = 6 * 3600): Promise<T> {
+  const url = `${API}?${new URLSearchParams({ ...params, format: 'json' }).toString()}`;
+  const resp = await fetch(url, {
+    headers: { 'User-Agent': USER_AGENT },
+    cf: { cacheTtl, cacheEverything: true },
+  });
+  if (!resp.ok) throw new Error(`IMSLP API HTTP ${resp.status}`);
+  return (await resp.json()) as T;
+}
+
+export function parseImslpTitle(pageTitle: string): [string, string] {
   const openIdx = pageTitle.lastIndexOf('(');
   if (openIdx > 0 && pageTitle.endsWith(')')) {
     const work = pageTitle.slice(0, openIdx).trim();
     const rawComposer = pageTitle.slice(openIdx + 1, -1).trim();
-    const commaIdx = rawComposer.indexOf(',');
-    const composer =
-      commaIdx >= 0
-        ? `${rawComposer.slice(commaIdx + 1).trim()} ${rawComposer.slice(0, commaIdx).trim()}`
-        : rawComposer;
-    return [work, composer];
+    return [work, displayPersonName(rawComposer)];
   }
   return [pageTitle.trim(), ''];
 }
 
-function stripHtmlTags(input: string): string {
+/** "Chopin, Frédéric" → "Frédéric Chopin". */
+function displayPersonName(raw: string): string {
+  const commaIdx = raw.indexOf(',');
+  return commaIdx >= 0
+    ? `${raw.slice(commaIdx + 1).trim()} ${raw.slice(0, commaIdx).trim()}`
+    : raw;
+}
+
+function workUrl(pageTitle: string): string {
+  return `https://imslp.org/wiki/${encodeURIComponent(pageTitle.replace(/ /g, '_'))}`;
+}
+
+function absolutizeImslpUrl(src: string): string {
+  if (src.startsWith('//')) return `https:${src}`;
+  if (src.startsWith('/')) return `https://imslp.org${src}`;
+  return src.replace(/^http:\/\//, 'https://');
+}
+
+function decodeEntities(input: string): string {
   return input
-    .replace(/<[^>]*>/g, '')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
     .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, '&')
-    .replace(/&#039;/g, "'")
-    .replace(/&#160;/g, ' ');
+    .replace(/&apos;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function stripHtml(input: string): string {
+  return decodeEntities(input.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, ''))
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function extractBetween(haystack: string, startPat: string, endPat: string): string | null {
@@ -53,15 +165,347 @@ function extractBetween(haystack: string, startPat: string, endPat: string): str
   return haystack.slice(from, e);
 }
 
-function buildSearchCandidates(raw: string): string[] {
+function chunk<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Wikitext → work metadata
+// ─────────────────────────────────────────────────────────────────────────────
+
+const KEY_LETTERS = /^([A-Ga-g])(b|#|s|-flat|-sharp)?$/;
+
+/** IMSLP's {{Key|Eb}} → "E-flat major", {{key|c#}} → "C-sharp minor". */
+export function keyName(code: string): string {
+  const c = code.trim();
+  const m = KEY_LETTERS.exec(c);
+  if (!m) return c;
+  const letter = m[1];
+  const acc = m[2] === 'b' || m[2] === '-flat' ? '-flat' : m[2] ? '-sharp' : '';
+  const mode = letter === letter.toUpperCase() ? 'major' : 'minor';
+  return `${letter.toUpperCase()}${acc} ${mode}`;
+}
+
+/** Turns a wikitext field value into readable text. */
+export function cleanWikiValue(raw: string): string {
+  let v = raw;
+  v = v.replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, '').replace(/<ref[^>]*\/>/gi, '');
+  v = v.replace(/<br\s*\/?>/gi, '; ');
+  // {{key|Eb}}
+  v = v.replace(/\{\{\s*key\s*\|\s*([^}|]+)\s*\}\}/gi, (_, k: string) => keyName(k));
+  // Innermost templates first, a few passes for nesting
+  for (let i = 0; i < 4 && v.includes('{{'); i++) {
+    v = v.replace(/\{\{([^{}]*)\}\}/g, (_, inner: string) => {
+      const parts = inner.split('|').map((p) => p.trim());
+      const name = parts.shift()?.toLowerCase() ?? '';
+      const args = parts.filter((p) => p && !p.includes('='));
+      if (/^link(ed|arr|comp|tra|ly|perf)?$/.test(name) && args.length >= 2) {
+        return `${args[0]} ${args[1]}`;
+      }
+      return args.join(' ');
+    });
+  }
+  v = v.replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, '$1');
+  v = v.replace(/\[https?:\/\/\S+\s+([^\]]*)\]/g, '$1');
+  v = v.replace(/'''?/g, '');
+  v = v.replace(/<[^>]*>/g, '');
+  return decodeEntities(v).replace(/\s+/g, ' ').replace(/^[;,:\s]+|[;,:\s]+$/g, '').trim();
+}
+
+function wikiField(section: string, name: string): string | null {
+  const re = new RegExp(`^\\|\\s*${name.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}\\s*=(.*)$`, 'mi');
+  const m = re.exec(section);
+  if (!m) return null;
+  const cleaned = cleanWikiValue(m[1]);
+  return cleaned || null;
+}
+
+interface WikiWorkInfo {
+  workTitle: string | null;
+  alternativeTitle: string | null;
+  opus: string | null;
+  key: string | null;
+  year: string | null;
+  period: string | null;
+  instrumentation: string | null;
+  movements: string | null;
+  tags: string | null;
+  scoreCount: number;
+  arrangementCount: number;
+  mainPdf: string | null;
+  thumbFile: string | null;
+  isWorkPage: boolean;
+}
+
+const PDF_NAME_RE = /^\|\s*File Name (\d+)\s*=\s*(.+?\.pdf)\s*$/gim;
+
+export function parseWorkWikitext(wikitext: string): WikiWorkInfo {
+  const isWorkPage = wikitext.includes('{{#fte:imslppage');
+  const infoIdx = wikitext.indexOf('*****WORK INFO*****');
+  const info = infoIdx >= 0 ? wikitext.slice(infoIdx) : wikitext;
+
+  const filesStart = wikitext.indexOf('*****FILES*****');
+  const filesEnd = infoIdx >= 0 ? infoIdx : wikitext.length;
+  const files = filesStart >= 0 ? wikitext.slice(filesStart, filesEnd) : '';
+  const arrIdx = files.search(/^=+\s*Arrangements/im);
+  const original = arrIdx >= 0 ? files.slice(0, arrIdx) : files;
+  const arranged = arrIdx >= 0 ? files.slice(arrIdx) : '';
+
+  const countPdfs = (s: string) => Array.from(s.matchAll(PDF_NAME_RE)).length;
+
+  // Prefer a "Complete Score" PDF from the original (non-arranged) section.
+  let mainPdf: string | null = null;
+  let firstPdf: string | null = null;
+  let thumbFile: string | null = null;
+  for (const block of original.split('{{#fte:imslpfile').slice(1)) {
+    const descs = new Map<string, string>();
+    for (const m of block.matchAll(/^\|\s*File Description (\d+)\s*=\s*(.*)$/gim)) {
+      descs.set(m[1], m[2]);
+    }
+    for (const m of block.matchAll(PDF_NAME_RE)) {
+      const name = m[2].trim();
+      if (!firstPdf) firstPdf = name;
+      if (!mainPdf && /complete score|^score$/i.test((descs.get(m[1]) ?? '').trim())) {
+        mainPdf = name;
+      }
+    }
+    if (!thumbFile) {
+      const tn = /^\|\s*Thumb Filename\s*=\s*(.+)$/im.exec(block);
+      if (tn && tn[1].trim()) thumbFile = tn[1].trim();
+    }
+    if (mainPdf) break;
+  }
+  if (!mainPdf) mainPdf = firstPdf;
+  if (!mainPdf) {
+    const any = PDF_NAME_RE.exec(files);
+    PDF_NAME_RE.lastIndex = 0;
+    if (any) mainPdf = any[2].trim();
+  }
+
+  return {
+    workTitle: wikiField(info, 'Work Title'),
+    alternativeTitle: wikiField(info, 'Alternative Title'),
+    opus: wikiField(info, 'Opus/Catalogue Number'),
+    key: wikiField(info, 'Key'),
+    year: wikiField(info, 'Year/Date of Composition'),
+    period: wikiField(info, 'Piece Style'),
+    instrumentation: wikiField(info, 'Instrumentation'),
+    movements: wikiField(info, 'Number of Movements/Sections'),
+    tags: wikiField(info, 'Tags'),
+    scoreCount: countPdfs(original),
+    arrangementCount: countPdfs(arranged),
+    mainPdf,
+    thumbFile,
+    isWorkPage,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Filters
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** IMSLP tag abbreviations, so "piano" also matches works tagged "pf". */
+const INSTRUMENT_TAGS: Record<string, string[]> = {
+  piano: ['pf'],
+  violin: ['vn'],
+  viola: ['va'],
+  cello: ['vc'],
+  'double bass': ['db'],
+  flute: ['fl'],
+  oboe: ['ob'],
+  clarinet: ['cl'],
+  bassoon: ['bn'],
+  horn: ['hn'],
+  trumpet: ['tpt'],
+  trombone: ['tbn'],
+  guitar: ['gtr'],
+  harp: ['hp'],
+  organ: ['org'],
+  harpsichord: ['hpd'],
+  voice: ['v', 'voice', 'sop', 'alto', 'ten', 'bass'],
+  choir: ['ch', 'mixed chorus', 'chorus'],
+  orchestra: ['orch'],
+};
+
+export interface SearchFilters {
+  instrument: string | null;
+  period: string | null;
+}
+
+function matchesFilters(info: WikiWorkInfo, filters: SearchFilters): boolean {
+  if (filters.instrument) {
+    const want = filters.instrument.toLowerCase();
+    const instr = (info.instrumentation ?? '').toLowerCase();
+    const tags = (info.tags ?? '')
+      .toLowerCase()
+      .split(/[;,]/)
+      .map((t) => t.trim());
+    const wordHit = new RegExp(`\\b${want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(instr);
+    const tagHit = (INSTRUMENT_TAGS[want] ?? []).some((abbr) => tags.includes(abbr));
+    if (want === 'choir' && /chor|choir|satb|mixed voices/.test(instr)) {
+      // matched by instrumentation description
+    } else if (!wordHit && !tagHit) {
+      return false;
+    }
+  }
+  if (filters.period) {
+    const p = (info.period ?? '').toLowerCase();
+    if (!p.includes(filters.period.toLowerCase())) return false;
+  }
+  return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Batched enrichment: wikitext metadata + first-page thumbnails
+// ─────────────────────────────────────────────────────────────────────────────
+
+interface RevisionsResponse {
+  error?: { info?: string };
+  query?: {
+    normalized?: Array<{ from: string; to: string }>;
+    redirects?: Array<{ from: string; to: string }>;
+    pages?: Record<
+      string,
+      { title: string; missing?: string; revisions?: Array<{ '*'?: string }> }
+    >;
+  };
+}
+
+/** Fetches wikitext for ≤50 titles at once, following redirects. Returns in input order, deduped. */
+async function fetchWorkInfos(
+  titles: string[],
+): Promise<Array<{ title: string; info: WikiWorkInfo }>> {
+  if (titles.length === 0) return [];
+  const params: Record<string, string> = {
+    action: 'query',
+    titles: titles.join('|'),
+    prop: 'revisions',
+    rvprop: 'content',
+    redirects: '1',
+  };
+  let body = await imslpApi<RevisionsResponse>(params);
+  if (body.error) {
+    // IMSLP's API throws on some broken redirects; retry without following them.
+    delete params.redirects;
+    body = await imslpApi<RevisionsResponse>(params);
+  }
+  const q = body.query ?? {};
+  const resolve = new Map<string, string>();
+  for (const n of q.normalized ?? []) resolve.set(n.from, n.to);
+  const redirects = new Map<string, string>();
+  for (const r of q.redirects ?? []) redirects.set(r.from, r.to);
+  const byTitle = new Map<string, string>();
+  for (const page of Object.values(q.pages ?? {})) {
+    const text = page.revisions?.[0]?.['*'];
+    if (!page.missing && text) byTitle.set(page.title, text);
+  }
+
+  const out: Array<{ title: string; info: WikiWorkInfo }> = [];
+  const seen = new Set<string>();
+  for (const t of titles) {
+    let final = resolve.get(t) ?? t;
+    final = redirects.get(final) ?? final;
+    if (seen.has(final)) continue;
+    const text = byTitle.get(final);
+    if (!text) continue;
+    const info = parseWorkWikitext(text);
+    if (!info.isWorkPage) continue;
+    seen.add(final);
+    out.push({ title: final, info });
+  }
+  return out;
+}
+
+interface ImageInfoResponse {
+  query?: {
+    normalized?: Array<{ from: string; to: string }>;
+    pages?: Record<string, { title: string; imageinfo?: Array<{ thumburl?: string; url?: string }> }>;
+  };
+}
+
+/** File name → thumbnail URL (PDFs render page 1 at ~1200×1600 on IMSLP's CDN). */
+async function fetchThumbnails(fileNames: string[], width = 400): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const unique = Array.from(new Set(fileNames.filter(Boolean)));
+  await Promise.all(
+    chunk(unique, 50).map(async (group) => {
+      try {
+        const body = await imslpApi<ImageInfoResponse>(
+          {
+            action: 'query',
+            titles: group.map((f) => `File:${f}`).join('|'),
+            prop: 'imageinfo',
+            iiprop: 'url',
+            iiurlwidth: String(width),
+          },
+          7 * 24 * 3600,
+        );
+        const norm = new Map<string, string>();
+        for (const n of body.query?.normalized ?? []) norm.set(n.to, n.from);
+        for (const page of Object.values(body.query?.pages ?? {})) {
+          const ii = page.imageinfo?.[0];
+          const url = ii?.thumburl ?? ii?.url;
+          if (!url) continue;
+          const original = norm.get(page.title) ?? page.title;
+          const name = original.replace(/^File:/, '');
+          out.set(name, absolutizeImslpUrl(url));
+          out.set(page.title.replace(/^File:/, ''), absolutizeImslpUrl(url));
+        }
+      } catch {
+        // Thumbnails are best-effort
+      }
+    }),
+  );
+  return out;
+}
+
+function toSummary(title: string, info: WikiWorkInfo, thumbs: Map<string, string>): ImslpWorkSummary {
+  const [parsedWork, composer] = parseImslpTitle(title);
+  const thumbFor = (f: string | null) =>
+    f ? (thumbs.get(f) ?? thumbs.get(f.replace(/_/g, ' ')) ?? null) : null;
+  return {
+    pageTitle: title,
+    workTitle: parsedWork || info.workTitle || title,
+    composer,
+    pageUrl: workUrl(title),
+    alternativeTitle: info.alternativeTitle,
+    opus: info.opus,
+    key: info.key,
+    year: info.year,
+    period: info.period,
+    instrumentation: info.instrumentation,
+    movements: info.movements,
+    scoreCount: info.scoreCount,
+    arrangementCount: info.arrangementCount,
+    thumbUrl: thumbFor(info.mainPdf) ?? thumbFor(info.thumbFile),
+  };
+}
+
+async function enrich(
+  candidates: Array<{ title: string; info: WikiWorkInfo }>,
+): Promise<ImslpWorkSummary[]> {
+  const files: string[] = [];
+  for (const c of candidates) {
+    if (c.info.mainPdf) files.push(c.info.mainPdf);
+    else if (c.info.thumbFile) files.push(c.info.thumbFile);
+  }
+  const thumbs = await fetchThumbnails(files);
+  return candidates.map((c) => toSummary(c.title, c.info, thumbs));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Candidate providers
+// ─────────────────────────────────────────────────────────────────────────────
+
+export function buildSearchCandidates(raw: string): string[] {
   const candidates: string[] = [raw];
-  const compactOp = raw
-    .replace(/Op\. /gi, 'Op.')
-    .replace(/No\. /gi, 'No.');
+  const compactOp = raw.replace(/Op\. /gi, 'Op.').replace(/No\. /gi, 'No.');
   if (compactOp !== raw) candidates.push(compactOp);
 
   const words = raw
-    .split(/[^a-zA-Z0-9]+/)
+    .split(/[^\p{L}\p{N}]+/u)
     .filter((w) => w.length >= 3 && w.toLowerCase() !== 'op' && w.toLowerCase() !== 'no');
 
   if (words.length >= 2) {
@@ -77,179 +521,571 @@ function buildSearchCandidates(raw: string): string[] {
   return candidates;
 }
 
-async function queryImslpSearch(term: string): Promise<ImslpSearchItem[]> {
-  const url = `https://imslp.org/api.php?action=query&list=search&srsearch=${encodeURIComponent(
-    term,
-  )}&srnamespace=0&srlimit=18&format=json`;
-  const resp = await fetch(url, { headers: { 'User-Agent': USER_AGENT } });
-  if (!resp.ok) throw new Error(`IMSLP search HTTP ${resp.status}`);
-  const body = (await resp.json()) as {
-    query?: { search?: Array<{ title?: string; snippet?: string }> };
-  };
-  const arr = body.query?.search ?? [];
-  const out: ImslpSearchItem[] = [];
-  for (const entry of arr) {
-    if (!entry.title) continue;
-    const [workTitle, composer] = parseImslpTitle(entry.title);
-    out.push({
-      pageTitle: entry.title,
-      workTitle,
-      composer,
-      snippet: stripHtmlTags(entry.snippet ?? ''),
-      pageUrl: `https://imslp.org/wiki/${encodeURIComponent(entry.title.replace(/ /g, '_'))}`,
-    });
-  }
-  return out;
+interface SearchApiResponse {
+  query?: { search?: Array<{ title?: string }> };
+  'query-continue'?: { search?: { sroffset?: number } };
 }
 
-async function queryImslpOpensearch(term: string): Promise<ImslpSearchItem[]> {
+async function rawSearch(
+  term: string,
+  offset: number,
+  limit: number,
+  what: 'text' | 'title',
+  namespace = '0',
+): Promise<{ titles: string[]; next: number | null }> {
+  const body = await imslpApi<SearchApiResponse>(
+    {
+      action: 'query',
+      list: 'search',
+      srsearch: term,
+      srnamespace: namespace,
+      srlimit: String(limit),
+      sroffset: String(offset),
+      srwhat: what,
+      srprop: '',
+    },
+    3600,
+  );
+  const titles = (body.query?.search ?? []).map((s) => s.title ?? '').filter(Boolean);
+  const next = body['query-continue']?.search?.sroffset ?? null;
+  return { titles, next };
+}
+
+async function opensearch(term: string, namespace = '0', limit = 12): Promise<string[]> {
   try {
-    const url = `https://imslp.org/api.php?action=opensearch&search=${encodeURIComponent(
-      term,
-    )}&limit=12&format=json`;
-    const resp = await fetch(url, { headers: { 'User-Agent': USER_AGENT } });
-    if (!resp.ok) return [];
-    const body = (await resp.json()) as unknown[];
-    const titles = Array.isArray(body[1]) ? (body[1] as string[]) : [];
-    return titles.map((pageTitle) => {
-      const [workTitle, composer] = parseImslpTitle(pageTitle);
-      return {
-        pageTitle,
-        workTitle,
-        composer,
-        snippet: '',
-        pageUrl: `https://imslp.org/wiki/${encodeURIComponent(pageTitle.replace(/ /g, '_'))}`,
-      };
-    });
+    const body = await imslpApi<unknown[]>(
+      { action: 'opensearch', search: term, namespace, limit: String(limit) },
+      3600,
+    );
+    return Array.isArray(body[1]) ? (body[1] as string[]) : [];
   } catch {
     return [];
   }
 }
 
-export async function handleImslpSearch(query: string): Promise<Response> {
-  const q = query.trim();
-  if (!q) {
-    return Response.json({ results: [] });
+interface CategoryInfoResponse {
+  query?: {
+    redirects?: Array<{ from: string; to: string }>;
+    pages?: Record<string, { title: string; missing?: string; categoryinfo?: { pages?: number } }>;
+  };
+}
+
+const NON_PERSON_CATEGORY =
+  /^(Scores|For |Pages|Works|Recordings|Collections|Compositions|People|Composers|Editors|Arrangers|Publishers|Lists?|Copyright|Template|IMSLP|Wikipedia|Sibley|Gardner|Naxos|Libraries|Manuscripts|First editions|Instruments?|Genres?|Media|Files)/i;
+
+const foldText = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+/** Composer categories (with work counts) among the given page titles. */
+async function composerCategories(titles: string[]): Promise<ImslpComposerMatch[]> {
+  const cats = Array.from(new Set(titles)).filter((t) => t.startsWith('Category:'));
+  if (cats.length === 0) return [];
+  const body = await imslpApi<CategoryInfoResponse>({
+    action: 'query',
+    titles: cats.slice(0, 50).join('|'),
+    prop: 'categoryinfo',
+    // No `redirects`: IMSLP errors on some broken category redirects, and redirect
+    // categories report 0 pages anyway, so they drop out below.
+  });
+  const seen = new Set<string>();
+  const out: ImslpComposerMatch[] = [];
+  for (const page of Object.values(body.query?.pages ?? {})) {
+    if (!page.title) continue;
+    const category = page.title.replace(/^Category:/, '');
+    const count = page.categoryinfo?.pages ?? 0;
+    if (page.missing !== undefined || count <= 0) continue;
+    if (category.includes('/') || !category.includes(',')) continue;
+    if (NON_PERSON_CATEGORY.test(category)) continue;
+    if (seen.has(category)) continue;
+    seen.add(category);
+    out.push({ category, name: displayPersonName(category), workCount: count });
+  }
+  return out;
+}
+
+export async function findComposers(q: string): Promise<ImslpComposerMatch[]> {
+  const words = foldText(q).split(/[\s,.]+/).filter((w) => w.length >= 2);
+  if (words.length === 0) return [];
+  // Rank by how many query words appear in the name, then by catalog size. A composer
+  // whose name contains none of the words (a full-text hit on some page) is dropped.
+  const rank = (list: ImslpComposerMatch[]) => {
+    const hits = (c: ImslpComposerMatch) => {
+      const name = foldText(c.category);
+      return words.filter((w) => name.includes(w)).length;
+    };
+    return list
+      .map((c) => ({ c, h: hits(c) }))
+      .filter((x) => x.h > 0)
+      .sort((a, b) => b.h - a.h || b.c.workCount - a.c.workCount)
+      .map((x) => x.c);
+  };
+
+  const [prefix, fulltext] = await Promise.all([
+    opensearch(q, '14', 15),
+    rawSearch(q, 0, 20, 'text', '14')
+      .then((r) => r.titles)
+      .catch(() => [] as string[]),
+  ]);
+  let ranked = rank(await composerCategories([...prefix, ...fulltext]));
+
+  // "Chopin nocturne": no category starts with the whole phrase, so look up each word.
+  if (ranked.length === 0 && words.length > 1) {
+    const perWord = await Promise.all(
+      words
+        .filter((w) => w.length >= 3)
+        .slice(0, 4)
+        .map((w) => opensearch(w, '14', 10).catch(() => [] as string[])),
+    );
+    ranked = rank(await composerCategories(perWord.flat()));
+  }
+  return ranked.slice(0, 8);
+}
+
+interface CategoryMembersResponse {
+  query?: { pages?: Record<string, { title: string; length?: number }> };
+  'query-continue'?: { categorymembers?: { gcmcontinue?: string } };
+}
+
+/** All works in a composer's category with their wikitext length (a good popularity proxy). */
+async function composerWorks(category: string): Promise<Array<{ title: string; length: number }>> {
+  const out: Array<{ title: string; length: number }> = [];
+  let cont: string | undefined;
+  for (let i = 0; i < 3; i++) {
+    const params: Record<string, string> = {
+      action: 'query',
+      generator: 'categorymembers',
+      gcmtitle: `Category:${category}`,
+      gcmnamespace: '0',
+      gcmlimit: '500',
+      prop: 'info',
+    };
+    if (cont) params.gcmcontinue = cont;
+    const body = await imslpApi<CategoryMembersResponse>(params);
+    for (const p of Object.values(body.query?.pages ?? {})) {
+      out.push({ title: p.title, length: p.length ?? 0 });
+    }
+    cont = body['query-continue']?.categorymembers?.gcmcontinue;
+    if (!cont) break;
+  }
+  return out;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// /api/imslp/search
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type SearchBy = 'any' | 'title' | 'composer';
+
+export interface SearchParams {
+  q: string;
+  by: SearchBy;
+  filters: SearchFilters;
+  offset: number;
+  /** When true, `q` is used verbatim (continuation of an earlier page). */
+  exact: boolean;
+  /** Composer category to list (composer mode), e.g. "Chopin, Frédéric". */
+  composer: string | null;
+  /** Composer mode: only works whose title contains this text. */
+  within: string | null;
+  /** Composer mode ordering before stats arrive. */
+  order: 'popular' | 'az';
+}
+
+export interface SearchResponse {
+  results: ImslpWorkSummary[];
+  composers?: ImslpComposerMatch[];
+  composer?: ImslpComposerMatch | null;
+  /** Total works matching in composer mode (before filters). */
+  total?: number;
+  next: { q: string; offset: number } | null;
+}
+
+export function readSearchParams(sp: URLSearchParams): SearchParams {
+  const by = sp.get('by');
+  const order = sp.get('order');
+  return {
+    q: (sp.get('q') ?? '').trim(),
+    by: by === 'title' || by === 'composer' ? by : 'any',
+    filters: {
+      instrument: (sp.get('instrument') ?? '').trim() || null,
+      period: (sp.get('period') ?? '').trim() || null,
+    },
+    offset: Math.max(0, parseInt(sp.get('offset') ?? '0', 10) || 0),
+    exact: sp.get('exact') === '1',
+    composer: (sp.get('composer') ?? '').trim() || null,
+    within: (sp.get('within') ?? '').trim() || null,
+    order: order === 'az' ? 'az' : 'popular',
+  };
+}
+
+async function searchByText(p: SearchParams): Promise<SearchResponse> {
+  const what = p.by === 'title' ? 'title' : 'text';
+  const hasFilters = Boolean(p.filters.instrument || p.filters.period);
+  // In keyword mode, folding the filter words into the query surfaces far more matches.
+  const extra =
+    what === 'text'
+      ? [p.filters.instrument, p.filters.period].filter(Boolean).join(' ')
+      : '';
+
+  let term = p.q;
+  let found: { titles: string[]; next: number | null } = { titles: [], next: null };
+  const limit = hasFilters ? 50 : 30;
+
+  if (p.exact) {
+    found = await rawSearch(term, p.offset, limit, what);
+  } else {
+    let lastErr: unknown = null;
+    for (const candidate of buildSearchCandidates(p.q)) {
+      const withExtra = extra ? `${candidate} ${extra}` : candidate;
+      try {
+        let r = await rawSearch(withExtra, p.offset, limit, what);
+        if (r.titles.length === 0 && extra) {
+          r = await rawSearch(candidate, p.offset, limit, what);
+          if (r.titles.length > 0) term = candidate;
+        } else {
+          term = withExtra;
+        }
+        if (r.titles.length > 0) {
+          found = r;
+          break;
+        }
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (found.titles.length === 0 && lastErr) throw lastErr;
   }
 
-  let lastErr: string | null = null;
-  for (const candidate of buildSearchCandidates(q)) {
-    try {
-      const items = await queryImslpSearch(candidate);
-      if (items.length > 0) {
-        return Response.json({ results: items });
-      }
-    } catch (err) {
-      lastErr = err instanceof Error ? err.message : String(err);
+  let titles = found.titles;
+  if (p.offset === 0 && !p.exact) {
+    // Prefix matches catch exact titles the full-text index ranks poorly.
+    const prefix = await opensearch(p.q, '0', 10);
+    const set = new Set(titles);
+    if (p.by === 'title') {
+      titles = [...titles, ...prefix.filter((t) => !set.has(t))];
+    } else if (titles.length === 0) {
+      titles = prefix;
     }
   }
 
-  const open = await queryImslpOpensearch(q);
-  if (open.length > 0) {
-    return Response.json({ results: open });
+  const infos = await fetchWorkInfos(titles.slice(0, 50));
+  const filtered = infos.filter((c) => matchesFilters(c.info, p.filters));
+  const results = await enrich(filtered.slice(0, PAGE_SIZE + 6));
+  return {
+    results,
+    next: found.next !== null ? { q: term, offset: found.next } : null,
+  };
+}
+
+async function searchByComposer(p: SearchParams): Promise<SearchResponse> {
+  let composers: ImslpComposerMatch[] | undefined;
+  let selected: ImslpComposerMatch | null = null;
+
+  if (p.composer) {
+    selected = { category: p.composer, name: displayPersonName(p.composer), workCount: 0 };
+  } else {
+    composers = await findComposers(p.q);
+    selected = composers[0] ?? null;
+  }
+  if (!selected) return { results: [], composers: composers ?? [], composer: null, next: null };
+
+  let works = await composerWorks(selected.category);
+  if (selected.workCount === 0) selected = { ...selected, workCount: works.length };
+
+  if (p.within) {
+    const fold = (s: string) =>
+      s
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+    const words = fold(p.within).split(/\s+/).filter(Boolean);
+    works = works.filter((w) => words.every((word) => fold(w.title).includes(word)));
+  }
+  if (p.order === 'az') works.sort((a, b) => a.title.localeCompare(b.title));
+  else works.sort((a, b) => b.length - a.length);
+
+  const total = works.length;
+  const hasFilters = Boolean(p.filters.instrument || p.filters.period);
+  const collected: Array<{ title: string; info: WikiWorkInfo }> = [];
+  let cursor = p.offset;
+  // Walk forward in chunks of 50 until a page is filled (bounded for subrequest budget).
+  for (let round = 0; round < (hasFilters ? 4 : 1) && cursor < works.length; round++) {
+    const slice = works.slice(cursor, cursor + (hasFilters ? 50 : PAGE_SIZE));
+    cursor += slice.length;
+    const infos = await fetchWorkInfos(slice.map((w) => w.title));
+    for (const c of infos) {
+      if (matchesFilters(c.info, p.filters)) collected.push(c);
+    }
+    if (collected.length >= PAGE_SIZE) break;
   }
 
-  if (lastErr) {
-    return Response.json({ error: lastErr }, { status: 502 });
-  }
-  return Response.json({ results: [] });
+  const results = await enrich(collected);
+  return {
+    results,
+    composers,
+    composer: selected,
+    total,
+    next: cursor < works.length ? { q: p.q, offset: cursor } : null,
+  };
 }
+
+export async function handleImslpSearch(sp: URLSearchParams): Promise<Response> {
+  const p = readSearchParams(sp);
+  if (!p.q && !p.composer) return Response.json({ results: [], next: null });
+  try {
+    const body = p.by === 'composer' ? await searchByComposer(p) : await searchByText(p);
+    return Response.json(body, {
+      headers: { 'Cache-Control': 'public, max-age=600' },
+    });
+  } catch (err) {
+    return Response.json(
+      { error: err instanceof Error ? err.message : 'IMSLP search failed' },
+      { status: 502 },
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Work page HTML → editions
+// ─────────────────────────────────────────────────────────────────────────────
 
 function editionQualityScore(item: ImslpFileItem): number {
   const pop = Math.log10(item.downloads + 1);
+  const arrPenalty = item.isArrangement ? 1.5 : 0;
   if (item.rating !== null && item.ratingCount > 0) {
     const v = item.ratingCount;
     const smoothed = (v * item.rating + 5.0 * 3.8) / (v + 5.0);
-    return smoothed * 2.0 + pop;
+    return smoothed * 2.0 + pop - arrPenalty;
   }
-  return pop;
+  return pop - arrPenalty;
 }
 
-function extractImslpPdfsFromHtml(html: string): ImslpFileItem[] {
+function parseFileChunk(
+  chunkHtml: string,
+  imslpId: string,
+): Omit<
+  ImslpFileItem,
+  | 'editionIndex'
+  | 'thumbUrl'
+  | 'section'
+  | 'group'
+  | 'arrangement'
+  | 'isArrangement'
+  | 'editor'
+  | 'arranger'
+  | 'publisher'
+  | 'publishedYear'
+> | null {
+  const infoIdx = chunkHtml.indexOf('<div class="we_file_info');
+  const block = chunkHtml.slice(0, infoIdx >= 0 ? infoIdx : Math.min(chunkHtml.length, 3200));
+
+  const rawFile = extractBetween(block, 'href="/wiki/File:', '"');
+  if (!rawFile || !rawFile.toLowerCase().endsWith('.pdf')) return null;
+
+  let fileName = rawFile;
+  try {
+    fileName = decodeURIComponent(rawFile);
+  } catch {
+    // Keep raw filename
+  }
+
+  const rawLabel = extractBetween(
+    block,
+    '<span class="we_file_dlarrow">&#160;</span></span>',
+    '</span></a>',
+  );
+  const displayName = (rawLabel ? stripHtml(rawLabel) : '') || fileName.replace(/_/g, ' ');
+
+  let sizeLabel: string | null = null;
+  let pagesLabel: string | null = null;
+  const idAnchor = block.indexOf(`#${imslpId}</a>`);
+  let metaText = '';
+  if (idAnchor >= 0) {
+    const rest = block.slice(idAnchor + imslpId.length + 5);
+    const ends = ['<span class="mobilehide', "<span class='inline-rating", '<span class="uctagonly']
+      .map((m) => rest.indexOf(m))
+      .filter((i) => i >= 0);
+    metaText = stripHtml(rest.slice(0, ends.length ? Math.min(...ends) : 400));
+  }
+  for (const part of metaText.replace(/^-\s*/, '').split(',')) {
+    const p = part.replace(/^[-\s]+/, '').trim();
+    if (/\b[\d.]+\s*(MB|KB|GB)$/.test(p)) sizeLabel = p;
+    else if (/\bpp?\.$/.test(p)) pagesLabel = p;
+  }
+  const pageCount = pagesLabel ? parseInt(pagesLabel, 10) || null : null;
+
+  const dlRaw = extractBetween(block, 'Total number of downloads: ', '"');
+  const downloads = dlRaw ? parseInt(dlRaw.replace(/,/g, '').trim(), 10) || 0 : 0;
+
+  const numericId = String(parseInt(imslpId, 10));
+  const rcRaw =
+    extractBetween(block, `id='num-of-ratings-${numericId}'>`, '</span>') ??
+    extractBetween(block, `id='num-of-ratings-${imslpId}'>`, '</span>');
+  const ratingCount = rcRaw ? parseInt(rcRaw.trim(), 10) || 0 : 0;
+
+  let rating: number | null = null;
+  if (ratingCount > 0) {
+    const rSpan =
+      extractBetween(block, `id='current-rating-${numericId}'`, '</span>') ??
+      extractBetween(block, `id='current-rating-${imslpId}'`, '</span>');
+    if (rSpan) {
+      const gt = rSpan.indexOf('>');
+      const txt = gt >= 0 ? rSpan.slice(gt + 1) : rSpan;
+      const num = parseFloat(txt.split('/')[0].trim());
+      if (!Number.isNaN(num)) rating = Math.round((num / 2) * 10) / 10;
+    }
+  }
+
+  const pv = /<a href="([^"]+)"[^>]*>Preview<\/a>/.exec(block);
+
+  return {
+    imslpId,
+    fileName,
+    displayName,
+    sizeLabel,
+    pagesLabel,
+    pageCount,
+    downloads,
+    rating,
+    ratingCount,
+    directUrl: `https://imslp.org/wiki/Special:ImagefromIndex/${imslpId}`,
+    previewUrl: pv ? absolutizeImslpUrl(decodeEntities(pv[1])) : null,
+  };
+}
+
+function parseEditionInfo(blockHtml: string): {
+  editor: string | null;
+  arranger: string | null;
+  publisher: string | null;
+  publishedYear: string | null;
+  thumbUrl: string | null;
+} {
+  let editor: string | null = null;
+  let arranger: string | null = null;
+  let publisher: string | null = null;
+  const tableIdx = blockHtml.indexOf('we_edition_info');
+  if (tableIdx >= 0) {
+    const table = blockHtml.slice(tableIdx);
+    for (const m of table.matchAll(/<th[^>]*>([\s\S]*?)<\/th>\s*<td[^>]*>([\s\S]*?)<\/td>/g)) {
+      const label = stripHtml(m[1]).toLowerCase();
+      const cell = m[2].replace(/<!--[\s\S]*?-->/g, '');
+      const divIdx = cell.indexOf('<div');
+      const value = stripHtml(divIdx > 0 ? cell.slice(0, divIdx) : cell).replace(/\s*-\s*Contact$/i, '');
+      if (!value) continue;
+      if (label.startsWith('editor')) editor = value;
+      else if (label.startsWith('arranger')) arranger = value;
+      else if (label.startsWith('pub')) publisher = value;
+    }
+  }
+  const yearMatches = publisher ? publisher.match(/\b(1[4-9]\d\d|20\d\d)\b/g) : null;
+  const thumb = /<div class="we_thumb">[\s\S]*?<img[^>]*src="([^"]+)"/.exec(blockHtml);
+  return {
+    editor,
+    arranger,
+    publisher,
+    publishedYear: yearMatches ? yearMatches[0] : null,
+    thumbUrl: thumb ? absolutizeImslpUrl(decodeEntities(thumb[1])) : null,
+  };
+}
+
+/** Parses every PDF in a rendered work page, tagged with section headings and edition info. */
+export function extractImslpPdfsFromHtml(
+  html: string,
+  ratings: Map<string, [number, number]> = new Map(),
+): ImslpFileItem[] {
   const results: ImslpFileItem[] = [];
   const seen = new Set<string>();
-  const chunks = html.split('id="IMSLP').slice(1);
 
-  for (const chunk of chunks) {
-    const quoteIdx = chunk.indexOf('"');
-    if (quoteIdx <= 0) continue;
-    const imslpId = chunk.slice(0, quoteIdx).trim();
-    if (!/^\d+$/.test(imslpId)) continue;
-
-    const infoIdx = chunk.indexOf('<div class="we_file_info');
-    const block = chunk.slice(0, infoIdx >= 0 ? infoIdx : Math.min(chunk.length, 3200));
-
-    const rawFile = extractBetween(block, 'href="/wiki/File:', '"');
-    if (!rawFile || !rawFile.toLowerCase().endsWith('.pdf')) continue;
-
-    let fileName = rawFile;
-    try {
-      fileName = decodeURIComponent(rawFile);
-    } catch {
-      // Keep raw filename
+  // Walk headings and edition blocks in document order.
+  const tokenRe = /<h([345])[^>]*>([\s\S]*?)<\/h\1>|<div class="we">/g;
+  const tokens: Array<{ kind: 'h3' | 'h4' | 'h5' | 'we'; text: string; index: number; end: number }> =
+    [];
+  for (const m of html.matchAll(tokenRe)) {
+    const index = m.index ?? 0;
+    if (m[1]) {
+      tokens.push({
+        kind: `h${m[1]}` as 'h3' | 'h4' | 'h5',
+        text: stripHtml(m[2]).replace(/\[edit\]$/i, '').trim(),
+        index,
+        end: index + m[0].length,
+      });
+    } else {
+      tokens.push({ kind: 'we', text: '', index, end: index + m[0].length });
     }
-    const key = fileName.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
+  }
 
-    const rawLabel = extractBetween(
-      block,
-      '<span class="we_file_dlarrow">&#160;</span></span>',
-      '</span></a>',
-    );
-    const displayName =
-      (rawLabel ? stripHtmlTags(rawLabel).trim() : '') || fileName.replace(/_/g, ' ');
+  let section: string | null = null;
+  let group: string | null = null;
+  let arrangement: string | null = null;
+  let editionIndex = 0;
 
-    let sizeLabel: string | null = null;
-    let pagesLabel: string | null = null;
-    const afterId = extractBetween(block, `#${imslpId}</a> - `, '<span');
-    if (afterId) {
-      for (const part of stripHtmlTags(afterId).trim().split(',')) {
-        const p = part.trim();
-        if (p.endsWith('MB') || p.endsWith('KB') || p.endsWith('GB')) {
-          sizeLabel = p;
-        } else if (p.includes('pp.') || p.endsWith(' p.')) {
-          pagesLabel = p;
-        }
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.kind === 'h3') {
+      section = t.text;
+      group = null;
+      arrangement = null;
+      continue;
+    }
+    if (t.kind === 'h4') {
+      group = t.text;
+      arrangement = null;
+      continue;
+    }
+    if (t.kind === 'h5') {
+      arrangement = t.text;
+      continue;
+    }
+
+    const blockEnd = i + 1 < tokens.length ? tokens[i + 1].index : html.length;
+    const blockHtml = html.slice(t.end, blockEnd);
+    const fileChunks = blockHtml.split('id="IMSLP').slice(1);
+    if (fileChunks.length === 0) continue;
+
+    const edition = parseEditionInfo(blockHtml);
+    const isArrangement = /arrangement|transcription/i.test(section ?? '') || Boolean(arrangement);
+    let added = false;
+
+    for (const fc of fileChunks) {
+      const quoteIdx = fc.indexOf('"');
+      if (quoteIdx <= 0) continue;
+      const imslpId = fc.slice(0, quoteIdx).trim();
+      if (!/^\d+$/.test(imslpId)) continue;
+      const file = parseFileChunk(fc, imslpId);
+      if (!file) continue;
+      const r = ratings.get(String(parseInt(imslpId, 10)));
+      if (r && r[1] > 0) {
+        file.rating = r[0];
+        file.ratingCount = r[1];
       }
+      const key = file.fileName.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      added = true;
+      results.push({
+        ...file,
+        editionIndex,
+        thumbUrl: edition.thumbUrl,
+        section,
+        group,
+        arrangement,
+        isArrangement,
+        editor: edition.editor,
+        arranger: edition.arranger,
+        publisher: edition.publisher,
+        publishedYear: edition.publishedYear,
+      });
     }
-
-    const dlRaw = extractBetween(block, 'Total number of downloads: ', '"');
-    const downloads = dlRaw ? parseInt(dlRaw.replace(/,/g, '').trim(), 10) || 0 : 0;
-
-    const rcRaw = extractBetween(block, `id='num-of-ratings-${imslpId}'>`, '</span>');
-    const ratingCount = rcRaw ? parseInt(rcRaw.trim(), 10) || 0 : 0;
-
-    let rating: number | null = null;
-    if (ratingCount > 0) {
-      const rSpan = extractBetween(block, `id='current-rating-${imslpId}'`, '</span>');
-      if (rSpan) {
-        const gt = rSpan.indexOf('>');
-        const txt = gt >= 0 ? rSpan.slice(gt + 1) : rSpan;
-        const num = parseFloat(txt.split('/')[0].trim());
-        if (!Number.isNaN(num)) {
-          rating = Math.round((num / 2) * 10) / 10;
-        }
-      }
-    }
-
-    results.push({
-      imslpId,
-      fileName,
-      displayName,
-      sizeLabel,
-      pagesLabel,
-      downloads,
-      rating,
-      ratingCount,
-      directUrl: `https://imslp.org/wiki/Special:ImagefromIndex/${imslpId}`,
-    });
+    if (added) editionIndex++;
   }
 
   return results;
 }
 
-function extractImslpPdfsFromWikitext(wikitext: string): Array<[string, string]> {
+export function extractImslpPdfsFromWikitext(wikitext: string): Array<[string, string]> {
   const results: Array<[string, string]> = [];
   const seen = new Set<string>();
   const blocks = wikitext.split('{{#fte:imslpfile').slice(1);
@@ -282,6 +1118,144 @@ function extractImslpPdfsFromWikitext(wikitext: string): Array<[string, string]>
   return results;
 }
 
+export function computeWorkStats(pageTitle: string, files: ImslpFileItem[]): ImslpWorkStats {
+  let totalDownloads = 0;
+  let topDownloads = 0;
+  let ratingSum = 0;
+  let ratingCount = 0;
+  const editions = new Set<number>();
+  for (const f of files) {
+    totalDownloads += f.downloads;
+    topDownloads = Math.max(topDownloads, f.downloads);
+    if (f.rating !== null && f.ratingCount > 0) {
+      ratingSum += f.rating * f.ratingCount;
+      ratingCount += f.ratingCount;
+    }
+    editions.add(f.editionIndex);
+  }
+  return {
+    pageTitle,
+    totalDownloads,
+    topDownloads,
+    rating: ratingCount > 0 ? Math.round((ratingSum / ratingCount) * 10) / 10 : null,
+    ratingCount,
+    editionCount: editions.size,
+  };
+}
+
+interface ParseResponse {
+  parse?: { title?: string; text?: { '*'?: string }; wikitext?: { '*'?: string } };
+  error?: { info?: string };
+}
+
+/** IMSLP injects per-file ratings as `IMSLPRatings={"470":[5.5,"4"],…}` (score out of 10). */
+export function extractImslpRatings(pageHtml: string): Map<string, [number, number]> {
+  const out = new Map<string, [number, number]>();
+  const m = /IMSLPRatings=(\{[^}]*\})/.exec(pageHtml);
+  if (!m) return out;
+  try {
+    const raw = JSON.parse(m[1]) as Record<string, [number | string, number | string]>;
+    for (const [id, [score, count]] of Object.entries(raw)) {
+      const n = Number(count);
+      const sc = Number(score);
+      if (n > 0 && Number.isFinite(sc)) out.set(id, [Math.round((sc / 2) * 10) / 10, n]);
+    }
+  } catch {
+    // Ratings are best-effort
+  }
+  return out;
+}
+
+/**
+ * Rendered work page plus ratings. The public wiki page carries both the edition
+ * HTML and the ratings blob in one request; the API parse is the fallback.
+ */
+async function fetchWorkPage(
+  title: string,
+): Promise<{ title: string; html: string; ratings: Map<string, [number, number]> }> {
+  try {
+    const resp = await fetch(workUrl(title), {
+      headers: { 'User-Agent': USER_AGENT },
+      cf: { cacheTtl: 12 * 3600, cacheEverything: true },
+    });
+    if (resp.ok) {
+      const page = await resp.text();
+      if (page.includes('class="we"') || page.includes('IMSLPRatings=')) {
+        const canonical = /"wgPageName":"((?:[^"\\]|\\.)*)"/.exec(page);
+        let resolved = title;
+        if (canonical) {
+          try {
+            resolved = (JSON.parse(`"${canonical[1]}"`) as string).replace(/_/g, ' ');
+          } catch {
+            // keep requested title
+          }
+        }
+        return { title: resolved, html: page, ratings: extractImslpRatings(page) };
+      }
+    }
+  } catch {
+    // Fall back to the API below
+  }
+  const body = await parseWorkPage(title, false);
+  if (body.error) throw new Error(body.error.info ?? 'IMSLP work not found');
+  return { title: body.parse?.title ?? title, html: body.parse?.text?.['*'] ?? '', ratings: new Map() };
+}
+
+async function fetchWikitext(title: string): Promise<string> {
+  const params: Record<string, string> = {
+    action: 'query',
+    titles: title,
+    prop: 'revisions',
+    rvprop: 'content',
+    redirects: '1',
+  };
+  let body = await imslpApi<RevisionsResponse>(params);
+  if (body.error) {
+    delete params.redirects;
+    body = await imslpApi<RevisionsResponse>(params);
+  }
+  for (const page of Object.values(body.query?.pages ?? {})) {
+    const text = page.revisions?.[0]?.['*'];
+    if (text) return text;
+  }
+  return '';
+}
+
+async function parseWorkPage(title: string, withWikitext: boolean): Promise<ParseResponse> {
+  return imslpApi<ParseResponse>(
+    {
+      action: 'parse',
+      page: title,
+      prop: withWikitext ? 'text|wikitext' : 'text',
+      redirects: '1',
+    },
+    12 * 3600,
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// /api/imslp/stats
+// ─────────────────────────────────────────────────────────────────────────────
+
+export async function handleImslpStats(titleParam: string): Promise<Response> {
+  const title = titleParam.trim();
+  if (!title) return Response.json({ error: 'Missing work title' }, { status: 400 });
+  try {
+    const page = await fetchWorkPage(title);
+    const stats = computeWorkStats(title, extractImslpPdfsFromHtml(page.html, page.ratings));
+    return Response.json(stats, { headers: { 'Cache-Control': 'public, max-age=21600' } });
+  } catch (err) {
+    return Response.json(
+      { error: err instanceof Error ? err.message : 'IMSLP stats lookup failed' },
+      { status: 502 },
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// /api/imslp/work
+// ─────────────────────────────────────────────────────────────────────────────
+
 export async function handleImslpWorkFiles(titleParam: string): Promise<Response> {
   const title = titleParam.trim();
   if (!title) {
@@ -289,45 +1263,65 @@ export async function handleImslpWorkFiles(titleParam: string): Promise<Response
   }
 
   try {
-    const parseUrl = `https://imslp.org/api.php?action=parse&page=${encodeURIComponent(
-      title,
-    )}&prop=text|wikitext&format=json`;
-    const resp = await fetch(parseUrl, { headers: { 'User-Agent': USER_AGENT } });
-    if (!resp.ok) {
-      return Response.json({ error: `IMSLP work fetch failed (${resp.status})` }, { status: 502 });
+    let page: Awaited<ReturnType<typeof fetchWorkPage>>;
+    try {
+      page = await fetchWorkPage(title);
+    } catch (err) {
+      return Response.json(
+        { error: err instanceof Error ? err.message : 'IMSLP work not found' },
+        { status: 404 },
+      );
     }
-    const body = (await resp.json()) as {
-      parse?: { text?: { '*'?: string }; wikitext?: { '*'?: string } };
-    };
-    const html = body.parse?.text?.['*'] ?? '';
-    let out = extractImslpPdfsFromHtml(html);
+    const resolvedTitle = page.title;
+    const wikitext = await fetchWikitext(resolvedTitle).catch(() => '');
+    let files = extractImslpPdfsFromHtml(page.html, page.ratings);
 
-    if (out.length === 0) {
-      const wikitext = body.parse?.wikitext?.['*'] ?? '';
-      for (const [fileName, displayName] of extractImslpPdfsFromWikitext(wikitext)) {
-        out.push({
-          imslpId: null,
-          fileName,
-          displayName,
-          sizeLabel: null,
-          pagesLabel: null,
-          downloads: 0,
-          rating: null,
-          ratingCount: 0,
-          directUrl: `https://imslp.org/wiki/Special:IMSLPImageHandler/${encodeURIComponent(
-            fileName,
-          )}`,
-        });
-      }
+    if (files.length === 0) {
+      files = extractImslpPdfsFromWikitext(wikitext).map(([fileName, displayName], i) => ({
+        imslpId: null,
+        fileName,
+        displayName,
+        sizeLabel: null,
+        pagesLabel: null,
+        pageCount: null,
+        downloads: 0,
+        rating: null,
+        ratingCount: 0,
+        directUrl: `https://imslp.org/wiki/File:${encodeURIComponent(fileName)}`,
+        editionIndex: i,
+        thumbUrl: null,
+        previewUrl: null,
+        section: null,
+        group: null,
+        arrangement: null,
+        isArrangement: false,
+        editor: null,
+        arranger: null,
+        publisher: null,
+        publishedYear: null,
+      }));
+      const thumbs = await fetchThumbnails(files.map((f) => f.fileName));
+      for (const f of files) f.thumbUrl = thumbs.get(f.fileName) ?? null;
     }
 
-    out.sort(
-      (a, b) =>
-        editionQualityScore(b) - editionQualityScore(a) || b.downloads - a.downloads,
+    const stats = computeWorkStats(resolvedTitle, files);
+    files.sort(
+      (a, b) => editionQualityScore(b) - editionQualityScore(a) || b.downloads - a.downloads,
     );
-    out = out.slice(0, 35);
+    files = files.slice(0, 200);
 
-    return Response.json({ files: out });
+    const info = parseWorkWikitext(wikitext);
+    const mainThumb =
+      files.find((f) => !f.isArrangement && f.thumbUrl)?.thumbUrl ?? files[0]?.thumbUrl ?? null;
+    const work: ImslpWorkSummary = {
+      ...toSummary(resolvedTitle, info, new Map()),
+      thumbUrl: mainThumb,
+    };
+
+    return Response.json(
+      { work, stats, files },
+      { headers: { 'Cache-Control': 'public, max-age=3600' } },
+    );
   } catch (err) {
     return Response.json(
       { error: err instanceof Error ? err.message : 'IMSLP work lookup failed' },
@@ -335,6 +1329,10 @@ export async function handleImslpWorkFiles(titleParam: string): Promise<Response
     );
   }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// /api/imslp/download (best effort; IMSLP usually requires human verification)
+// ─────────────────────────────────────────────────────────────────────────────
 
 export async function handleImslpDownload(fileParam: string): Promise<Response> {
   const file = fileParam.trim();
@@ -344,19 +1342,12 @@ export async function handleImslpDownload(fileParam: string): Promise<Response> 
 
   const candidateUrls: string[] = [];
   try {
-    const infoUrl = `https://imslp.org/api.php?action=query&titles=File:${encodeURIComponent(
-      file,
-    )}&prop=imageinfo&iiprop=url&format=json`;
-    const infoResp = await fetch(infoUrl, { headers: { 'User-Agent': USER_AGENT } });
-    if (infoResp.ok) {
-      const json = (await infoResp.json()) as {
-        query?: { pages?: Record<string, { imageinfo?: Array<{ url?: string }> }> };
-      };
-      const pages = json.query?.pages ?? {};
-      for (const page of Object.values(pages)) {
-        const u = page.imageinfo?.[0]?.url;
-        if (u) candidateUrls.push(u);
-      }
+    const json = await imslpApi<{
+      query?: { pages?: Record<string, { imageinfo?: Array<{ url?: string }> }> };
+    }>({ action: 'query', titles: `File:${file}`, prop: 'imageinfo', iiprop: 'url' });
+    for (const page of Object.values(json.query?.pages ?? {})) {
+      const u = page.imageinfo?.[0]?.url;
+      if (u) candidateUrls.push(absolutizeImslpUrl(u));
     }
   } catch {
     // Fall through to handler URL
@@ -368,10 +1359,7 @@ export async function handleImslpDownload(fileParam: string): Promise<Response> 
   for (const url of candidateUrls) {
     try {
       const r = await fetch(url, {
-        headers: {
-          'User-Agent': USER_AGENT,
-          Cookie: 'imslpdisclaimeraccepted=yes',
-        },
+        headers: { 'User-Agent': USER_AGENT, Cookie: 'imslpdisclaimeraccepted=yes' },
         redirect: 'follow',
       });
       if (r.ok) {
@@ -397,7 +1385,7 @@ export async function handleImslpDownload(fileParam: string): Promise<Response> 
   return Response.json(
     {
       error:
-        'Could not directly fetch PDF from IMSLP (file may require manual browser download on imslp.org).',
+        'IMSLP requires a quick human check before downloading. Open the edition on IMSLP, then drop the PDF into Folio.',
     },
     { status: 502 },
   );
