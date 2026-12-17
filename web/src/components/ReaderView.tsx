@@ -88,6 +88,8 @@ interface ReaderViewProps {
   onBack: () => void;
   /** Label for the back button; defaults to "Back to Library". */
   backLabel?: string;
+  /** Small control shown beside the title in the toolbar (and beside the exit button in Focus Mode). */
+  headerAccessory?: React.ReactNode;
 }
 
 export const ReaderView: React.FC<ReaderViewProps> = ({
@@ -101,6 +103,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onPresenceChange,
   onBack,
   backLabel = 'Back to Library',
+  headerAccessory,
 }) => {
   // Acquire warm pooled engine synchronously (0ms on revisit or pre-warmed score!)
   const engine = useMemo(() => acquireScoreEngine(score.id), [score.id]);
@@ -1701,6 +1704,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </div>
           </div>
 
+          {headerAccessory && <div className="shrink-0">{headerAccessory}</div>}
+
           <div className="h-5 w-px shrink-0 bg-[var(--border-subtle)] sm:hidden" />
 
           <div className="relative flex min-w-0 flex-1 items-center">
@@ -1956,6 +1961,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <div className="h-13" />
           </div>
         </>
+      )}
+
+      {focusMode && headerAccessory && (
+        <div
+          className="fixed right-14 z-30"
+          style={{ top: 'calc(0.75rem + var(--safe-top, 0px))' }}
+        >
+          {headerAccessory}
+        </div>
       )}
 
       <main
@@ -2216,7 +2230,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             }}
             aria-label="Exit Focus Mode"
             title="Exit Focus Mode (F or tap center)"
-            style={{ top: 'calc(0.75rem + env(safe-area-inset-top, 0px))' }}
+            style={{ top: 'calc(0.75rem + var(--safe-top, 0px))' }}
             className="absolute right-3 z-30 flex h-8 w-8 items-center justify-center rounded-full bg-black/30 text-white/75 opacity-35 backdrop-blur-xs transition-opacity hover:opacity-100"
           >
             <Minimize2 className="h-4 w-4" />

@@ -175,13 +175,19 @@ dialog.folio-dialog::backdrop {
 }
 
 /* iOS / iPadOS standalone Web App safe-area clearance (status bar, Dynamic Island, Liquid Glass edge, Home indicator) */
-.safe-pt {
-  padding-top: env(safe-area-inset-top, 0px);
+/* --safe-top is the clearance below the status bar. As a home-screen app on iPad the reported
+   inset is too small for the translucent status bar, so it gets 26px extra. Anything pinned to
+   the top of the screen (headers, floating bars, the focus-mode exit button) should use it. */
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
 }
 @media (display-mode: standalone) and (pointer: coarse) {
-  .safe-pt {
-    padding-top: calc(env(safe-area-inset-top, 0px) + 26px);
+  :root {
+    --safe-top: calc(env(safe-area-inset-top, 0px) + 26px);
   }
+}
+.safe-pt {
+  padding-top: var(--safe-top);
 }
 .safe-bottom-dock {
   bottom: calc(1rem + env(safe-area-inset-bottom, 0px));

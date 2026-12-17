@@ -891,6 +891,17 @@ export const App: React.FC = () => {
           onPresenceChange={() => undefined}
           onBack={handleExitImslpPreview}
           backLabel="Back to IMSLP"
+          headerAccessory={
+            <PreviewBar
+              kind={imslpPreview.kind}
+              edition={imslpPreview.edition}
+              samplePages={imslpPreview.samplePages}
+              importing={previewImporting}
+              error={previewError}
+              onImport={handleImportImslpPreview}
+              onLoadFullPdf={handlePreviewFullPdf}
+            />
+          }
         />
       ) : activeScore ? (
         <ReaderView
@@ -979,19 +990,6 @@ export const App: React.FC = () => {
         onSave={handleUpdateScore}
         onClose={() => setEditingInfoScore(null)}
       />
-
-      {imslpPreview && (
-        <PreviewBar
-          key={`bar:${imslpPreview.score.id}`}
-          kind={imslpPreview.kind}
-          edition={imslpPreview.edition}
-          samplePages={imslpPreview.samplePages}
-          importing={previewImporting}
-          error={previewError}
-          onImport={handleImportImslpPreview}
-          onLoadFullPdf={handlePreviewFullPdf}
-        />
-      )}
 
       <ImslpModal
         open={imslpOpen}
