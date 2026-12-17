@@ -431,6 +431,35 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return items;
   }, [activeSequence, spread.cursor]);
 
+  // Group contiguous currently-visible pages into a single connected pill in the page strip
+  const pageStripGroups = useMemo(() => {
+    const groups: Array<
+      | { type: 'ellipsis'; key: string }
+      | { type: 'page'; seqIdx: number; pageNum: number }
+      | { type: 'active-pill'; pages: Array<{ seqIdx: number; pageNum: number }> }
+    > = [];
+    for (const item of pageStripItems) {
+      if (item.type === 'ellipsis') {
+        groups.push(item);
+        continue;
+      }
+      if (visibleSequenceIndices.has(item.seqIdx)) {
+        const last = groups[groups.length - 1];
+        if (last && last.type === 'active-pill') {
+          last.pages.push({ seqIdx: item.seqIdx, pageNum: item.pageNum });
+        } else {
+          groups.push({
+            type: 'active-pill',
+            pages: [{ seqIdx: item.seqIdx, pageNum: item.pageNum }],
+          });
+        }
+      } else {
+        groups.push(item);
+      }
+    }
+    return groups;
+  }, [pageStripItems, visibleSequenceIndices]);
+
   // Keep the active page(s) smoothly centered in the horizontal page-number strip
   useEffect(() => {
     const strip = pageStripRef.current;
@@ -1475,39 +1504,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </span>
             </button>
 
-            {/* Compact Zoom Controls */}
-            <div className="hidden items-center rounded-full bg-[var(--bg-elevated)] p-0.5 sm:flex">
-              <button
-                type="button"
-                disabled={zoom <= 1.01}
-                onClick={() => applyZoom(zoom - 0.35)}
-                title="Zoom Out (-)"
-                aria-label="Zoom Out"
-                className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--bg-surface)] disabled:opacity-30"
-              >
-                <ZoomOut className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={resetZoom}
-                title="Reset Zoom to 100% (0)"
-                aria-label="Reset Zoom"
-                className="min-w-10 px-1 text-center text-[11px] font-semibold tabular-nums hover:text-[var(--accent)]"
-              >
-                {Math.round(zoom * 100)}%
-              </button>
-              <button
-                type="button"
-                disabled={zoom >= 3.49}
-                onClick={() => applyZoom(zoom + 0.35)}
-                title="Zoom In (+)"
-                aria-label="Zoom In"
-                className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--bg-surface)] disabled:opacity-30"
-              >
-                <ZoomIn className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
             <button
               type="button"
               onClick={() => setMetronomeOpen((v) => !v)}
@@ -1548,17 +1544,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
             <button
               type="button"
-              {...touchHintProps('Themes & Appearance')}
-              onClick={onOpenThemes}
-              title="Themes & Appearance"
-              aria-label="Open Themes"
-              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
-            >
-              <Palette className="h-4 w-4 text-[var(--accent)]" />
-            </button>
-
-            <button
-              type="button"
               {...touchHintProps('Keep Screen Awake')}
               onClick={() =>
                 setWakeLockActive((v) => {
@@ -1572,11 +1557,55 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               aria-pressed={wakeLockActive}
               className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
                 wakeLockActive
-                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                  ? 'border border-[var(--accent)]/45 bg-[var(--accent)]/14 text-[var(--accent)] hover:bg-[var(--accent)]/22'
                   : 'hover:bg-[var(--bg-elevated)]'
               }`}
             >
               <Coffee className="h-4 w-4" />
+            </button>
+
+            {/* Compact Zoom Controls */}
+            <div className="hidden items-center rounded-full bg-[var(--bg-elevated)] p-0.5 sm:flex">
+              <button
+                type="button"
+                disabled={zoom <= 1.01}
+                onClick={() => applyZoom(zoom - 0.35)}
+                title="Zoom Out (-)"
+                aria-label="Zoom Out"
+                className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--bg-surface)] disabled:opacity-30"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={resetZoom}
+                title="Reset Zoom to 100% (0)"
+                aria-label="Reset Zoom"
+                className="min-w-10 px-1 text-center text-[11px] font-semibold tabular-nums hover:text-[var(--accent)]"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                disabled={zoom >= 3.49}
+                onClick={() => applyZoom(zoom + 0.35)}
+                title="Zoom In (+)"
+                aria-label="Zoom In"
+                className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--bg-surface)] disabled:opacity-30"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              {...touchHintProps('Themes & Appearance')}
+              onClick={onOpenThemes}
+              title="Themes & Appearance"
+              aria-label="Open Themes"
+              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+            >
+              <Palette className="h-4 w-4 text-[var(--accent)]" />
             </button>
 
             <button
@@ -1937,30 +1966,51 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               }}
               className="folio-no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto"
             >
-              {pageStripItems.map((item) => {
-                if (item.type === 'ellipsis') {
+              {pageStripGroups.map((group) => {
+                if (group.type === 'ellipsis') {
                   return (
                     <span
-                      key={item.key}
+                      key={group.key}
                       className="px-1 text-[10px] font-semibold text-[var(--text-muted)] opacity-60 select-none"
                     >
                       …
                     </span>
                   );
                 }
-                const { seqIdx, pageNum } = item;
-                const isCurrent = visibleSequenceIndices.has(seqIdx);
+                if (group.type === 'active-pill') {
+                  return (
+                    <div
+                      key={`pill-${group.pages[0].seqIdx}`}
+                      className="inline-flex h-6 shrink-0 items-center rounded-full bg-[var(--accent)] px-0.5 text-[var(--accent-fg)] shadow-xs"
+                    >
+                      {group.pages.map((p, idx) => (
+                        <React.Fragment key={`${p.seqIdx}-${p.pageNum}`}>
+                          {idx > 0 && (
+                            <span
+                              aria-hidden="true"
+                              className="h-3 w-px bg-[var(--accent-fg)]/25"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => jumpToSequenceIndex(p.seqIdx)}
+                            aria-current="page"
+                            className="flex h-6 min-w-6 items-center justify-center rounded-full px-1.5 text-[11px] font-bold tabular-nums transition-opacity hover:opacity-80"
+                          >
+                            {p.pageNum}
+                          </button>
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  );
+                }
+                const { seqIdx, pageNum } = group;
                 return (
                   <button
                     key={`${seqIdx}-${pageNum}`}
                     type="button"
                     onClick={() => jumpToSequenceIndex(seqIdx)}
-                    aria-current={isCurrent ? 'page' : undefined}
-                    className={`flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums transition-colors ${
-                      isCurrent
-                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs'
-                        : 'text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-                    }`}
+                    className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                   >
                     {pageNum}
                   </button>
