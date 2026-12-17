@@ -29,18 +29,38 @@ export const ShareSheetSetup: React.FC<{ serverOnline: boolean }> = ({ serverOnl
   const link = dropUrl(key);
   const reconnectHref = `shortcuts://run-shortcut?name=${encodeURIComponent('Send to Folio')}&input=text&text=${encodeURIComponent(link)}`;
 
-  const copyLinkSyncSafe = () => {
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(link).catch(() => undefined);
-    } else {
-      const field = document.getElementById('folio-drop-link') as HTMLInputElement | null;
-      if (field) {
-        field.select();
-        document.execCommand('copy');
+  const copyLinkReliable = async (): Promise<void> => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(link);
+      } else {
+        throw new Error('fallback');
       }
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = link;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, link.length);
+      try {
+        document.execCommand('copy');
+      } catch {
+        // Ignore if copy blocked
+      }
+      ta.remove();
     }
     setCopied(true);
     window.setTimeout(() => setCopied(false), 2200);
+  };
+
+  const handleInstallShortcut = async (e: React.MouseEvent<HTMLAnchorElement>) => {
+    e.preventDefault();
+    await copyLinkReliable();
+    // Navigate only AFTER clipboard write has settled so Shortcuts reads the fresh link reliably
+    window.location.href = ICLOUD_SHORTCUT_URL;
   };
 
   const handleTestConnection = async () => {
@@ -80,12 +100,10 @@ export const ShareSheetSetup: React.FC<{ serverOnline: boolean }> = ({ serverOnl
           </p>
         )}
 
-        {/* Single-button install: copies link synchronously & launches the signed iCloud Shortcut */}
+        {/* Single-button install: awaits clipboard copy BEFORE launching the signed iCloud Shortcut */}
         <a
           href={ICLOUD_SHORTCUT_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={copyLinkSyncSafe}
+          onClick={handleInstallShortcut}
           className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-xs font-semibold text-[var(--accent-fg)] shadow-xs transition-opacity hover:opacity-90 active:scale-[0.99]"
         >
           <ExternalLink className="h-3.5 w-3.5 shrink-0" />
@@ -146,7 +164,7 @@ export const ShareSheetSetup: React.FC<{ serverOnline: boolean }> = ({ serverOnl
 
             <button
               type="button"
-              onClick={copyLinkSyncSafe}
+              onClick={copyLinkReliable}
               title="Copy your private drop link"
               className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-medium hover:bg-[var(--bg-elevated)]"
             >
