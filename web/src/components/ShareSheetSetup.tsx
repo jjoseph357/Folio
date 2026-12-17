@@ -15,7 +15,7 @@ import { dropUrl, fetchDrops, getDropKey, resetDropKey } from '../services/dropB
  * Once set, every iPad/iPhone user gets a 2-tap install (Copy Link & Install -> Paste -> Add)
  * instead of manually assembling the actions in Shortcuts.
  */
-const ICLOUD_SHORTCUT_URL = '';
+const ICLOUD_SHORTCUT_URL = 'https://www.icloud.com/shortcuts/212be0e525374592858be79f8d05975b';
 
 /**
  * Guides iPad/iPhone users through adding "Send to Folio" to their iPadOS Share Sheet.
