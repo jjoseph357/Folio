@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import {
   computeClampedPixelSize,
   computeFitCssWidth,
+  computeReaderPdfPixelSize,
   type PdfRenderEngine,
   type RenderedPage,
 } from '../engine/pdfRenderer';
@@ -203,14 +204,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   // 1. Async fallback ONLY if the synchronous RAM cache didn't already satisfy this page/resolution
   useEffect(() => {
     let cancelled = false;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const { width: desiredPx } = computeClampedPixelSize(
-      effectiveRenderWidth,
-      aspectRatio,
-      dpr,
-      3800,
-      12_000_000,
-    );
+    const { width: desiredPx } = computeReaderPdfPixelSize(effectiveRenderWidth, aspectRatio);
     const cached = engine.getCachedPage(pageNumber, effectiveRenderWidth);
 
     setRenderError(null);
@@ -259,14 +253,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   useLayoutEffect(() => {
     const canvas = pdfCanvasRef.current;
     if (!canvas) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const { width: pxW, height: pxH } = computeClampedPixelSize(
-      fitWidth,
-      aspectRatio,
-      dpr,
-      3800,
-      12_000_000,
-    );
+    const { width: pxW, height: pxH } = computeReaderPdfPixelSize(fitWidth, aspectRatio);
     if (canvas.width !== pxW || canvas.height !== pxH) {
       canvas.width = pxW;
       canvas.height = pxH;

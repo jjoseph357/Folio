@@ -78,7 +78,7 @@ export async function inspectAndThumbnailPdf(
   const doc = await task.promise;
   try {
     const pageCount = doc.numPages;
-    const renderPxWidth = preCacheScoreId ? 1200 : thumbWidth;
+    const renderPxWidth = preCacheScoreId ? 1440 : thumbWidth;
 
     // 1. Render Page 1 once
     const page1 = await doc.getPage(1);
@@ -99,7 +99,7 @@ export async function inspectAndThumbnailPdf(
 
       if (preCacheScoreId) {
         // Persist crisp full-res Page 1 straight to disk cache so Click #1 is ~5ms
-        const page1Blob = await canvasToBlobAsync(canvas, 0.89);
+        const page1Blob = await canvasToBlobAsync(canvas, 0.95);
         if (page1Blob) {
           putCachedPageRecord({
             key: `${preCacheScoreId}:1`,
@@ -162,7 +162,7 @@ export async function inspectAndThumbnailPdf(
           ctx2.fillStyle = '#ffffff';
           ctx2.fillRect(0, 0, c2.width, c2.height);
           await page2.render({ canvas: c2, canvasContext: ctx2, viewport: vp2 }).promise;
-          const page2Blob = await canvasToBlobAsync(c2, 0.89);
+          const page2Blob = await canvasToBlobAsync(c2, 0.95);
           if (page2Blob) {
             putCachedPageRecord({
               key: `${preCacheScoreId}:2`,
@@ -247,6 +247,21 @@ export function computeClampedPixelSize(
 }
 
 /**
+ * Computes crisp physical pixel dimensions for a reader PDF page without sacrificing speed:
+ * - Supersamples 1x desktop monitors to 2x (matching the ink renderer)
+ * - Enforces a 1360px width floor so 2-up / 3-up views keep fine 0.5pt staff lines and lyrics sharp
+ * - Stays strictly within the 12 MP iOS/iPadOS canvas ceiling
+ */
+export function computeReaderPdfPixelSize(
+  cssWidth: number,
+  aspectRatio: number,
+): { width: number; height: number } {
+  const effectiveDpr = Math.min(Math.max(window.devicePixelRatio || 1, 2), 2.5);
+  const targetCss = Math.max(cssWidth, 1360 / effectiveDpr);
+  return computeClampedPixelSize(targetCss, aspectRatio, effectiveDpr, 3800, 12_000_000);
+}
+
+/**
  * High-speed, low-battery PDF rasterizer with:
  * - Zero-copy GPU ImageBitmap caching (24-page RAM LRU)
  * - Persistent IndexedDB disk page cache (instant 3-8ms cold opens & jumps!)
@@ -328,9 +343,8 @@ export class PdfRenderEngine {
   }
 
   private desiredPixelWidth(targetCssWidth: number, pageNumber?: number): number {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const aspect = pageNumber !== undefined ? this.getCachedAspect(pageNumber) : 612 / 792;
-    return computeClampedPixelSize(targetCssWidth, aspect, dpr, 3800, 12_000_000).width;
+    return computeReaderPdfPixelSize(targetCssWidth, aspect).width;
   }
 
   private isClosedBitmap(bmp: ImageBitmap | HTMLCanvasElement): boolean {
@@ -953,7 +967,7 @@ export class PdfRenderEngine {
           canvas.height = 0;
         },
         'image/webp',
-        0.89,
+        0.95,
       );
     };
 
@@ -975,14 +989,7 @@ export class PdfRenderEngine {
     const aspectRatio = baseVp.width / Math.max(1, baseVp.height);
     this.pageAspects.set(pageNumber, aspectRatio);
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const { width: desiredPx } = computeClampedPixelSize(
-      targetCssWidth,
-      aspectRatio,
-      dpr,
-      3800,
-      12_000_000,
-    );
+    const { width: desiredPx } = computeReaderPdfPixelSize(targetCssWidth, aspectRatio);
     const scale = desiredPx / Math.max(1, baseVp.width);
     const vp = page.getViewport({ scale });
 
