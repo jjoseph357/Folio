@@ -302,10 +302,12 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     if (!hasBehindStrokes && !hasOverStrokes) return;
     const behindCanvas = inkCanvasRef.current;
     const overCanvas = inkOverCanvasRef.current;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // Supersample lazily-mounted ink canvases to at least 2x for crisp anti-aliased curves on 1x PC monitors
+    // (already 2x on Retina iPad Pro, so zero extra work there; 0 bytes on unannotated pages!)
+    const inkDpr = Math.min(Math.max(window.devicePixelRatio || 1, 2), 2.5);
     const scaleFactor = Math.min(3.5, Math.max(1, settledZoom));
-    const pxW = Math.max(1, Math.min(3200, Math.round(fitWidth * scaleFactor * dpr)));
-    const pxH = Math.max(1, Math.min(4200, Math.round(fitHeight * scaleFactor * dpr)));
+    const pxW = Math.max(1, Math.min(2600, Math.round(fitWidth * scaleFactor * inkDpr)));
+    const pxH = Math.max(1, Math.min(3400, Math.round(fitHeight * scaleFactor * inkDpr)));
 
     if (behindCanvas && hasBehindStrokes) {
       if (behindCanvas.width !== pxW || behindCanvas.height !== pxH) {
@@ -345,10 +347,10 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     if (!interactiveInk) return;
     const canvas = liveCanvasRef.current;
     if (!canvas) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const inkDpr = Math.min(Math.max(window.devicePixelRatio || 1, 2), 2.5);
     const scaleFactor = Math.min(3.5, Math.max(1, settledZoom));
-    const pxW = Math.max(1, Math.min(3200, Math.round(fitWidth * scaleFactor * dpr)));
-    const pxH = Math.max(1, Math.min(4200, Math.round(fitHeight * scaleFactor * dpr)));
+    const pxW = Math.max(1, Math.min(2600, Math.round(fitWidth * scaleFactor * inkDpr)));
+    const pxH = Math.max(1, Math.min(3400, Math.round(fitHeight * scaleFactor * inkDpr)));
     if (canvas.width !== pxW || canvas.height !== pxH) {
       canvas.width = pxW;
       canvas.height = pxH;

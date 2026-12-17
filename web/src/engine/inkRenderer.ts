@@ -72,6 +72,80 @@ function traceSmoothSinglePath(
   ctx.lineTo(last.x * w, last.y * h);
 }
 
+/**
+ * Renders a pressure-sensitive Apple Pencil pen stroke as ONE single filled tapered ribbon.
+ * Eliminates per-segment cap-overlap aliasing AND gives uniform opacity even when translucent!
+ */
+function drawTaperedRibbon(
+  ctx: CanvasRenderingContext2D,
+  pts: InkPoint[],
+  w: number,
+  h: number,
+  baseW: number,
+) {
+  const n = pts.length;
+  const leftX = new Float64Array(n);
+  const leftY = new Float64Array(n);
+  const rightX = new Float64Array(n);
+  const rightY = new Float64Array(n);
+  const radii = new Float64Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const p = pts[i];
+    const r = Math.max(0.55, baseW * (0.38 + p.pressure * 1.24) * 0.5);
+    radii[i] = r;
+
+    const prev = pts[Math.max(0, i - 1)];
+    const next = pts[Math.min(n - 1, i + 1)];
+    let dx = (next.x - prev.x) * w;
+    let dy = (next.y - prev.y) * h;
+    const len = Math.hypot(dx, dy);
+    if (len > 1e-4) {
+      dx /= len;
+      dy /= len;
+    } else {
+      dx = 1;
+      dy = 0;
+    }
+    // Perpendicular unit normal
+    const nx = -dy;
+    const ny = dx;
+    const cx = p.x * w;
+    const cy = p.y * h;
+    leftX[i] = cx + nx * r;
+    leftY[i] = cy + ny * r;
+    rightX[i] = cx - nx * r;
+    rightY[i] = cy - ny * r;
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(leftX[0], leftY[0]);
+  for (let i = 1; i < n - 1; i++) {
+    const mx = (leftX[i] + leftX[i + 1]) * 0.5;
+    const my = (leftY[i] + leftY[i + 1]) * 0.5;
+    ctx.quadraticCurveTo(leftX[i], leftY[i], mx, my);
+  }
+  ctx.lineTo(leftX[n - 1], leftY[n - 1]);
+
+  // Rounded endcap at tip
+  const endAngle = Math.atan2(leftY[n - 1] - pts[n - 1].y * h, leftX[n - 1] - pts[n - 1].x * w);
+  ctx.arc(pts[n - 1].x * w, pts[n - 1].y * h, radii[n - 1], endAngle, endAngle + Math.PI, true);
+
+  for (let i = n - 2; i >= 1; i--) {
+    const mx = (rightX[i] + rightX[i - 1]) * 0.5;
+    const my = (rightY[i] + rightY[i - 1]) * 0.5;
+    ctx.quadraticCurveTo(rightX[i], rightY[i], mx, my);
+  }
+  ctx.lineTo(rightX[0], rightY[0]);
+
+  // Rounded startcap
+  const startAngle = Math.atan2(rightY[0] - pts[0].y * h, rightX[0] - pts[0].x * w);
+  ctx.arc(pts[0].x * w, pts[0].y * h, radii[0], startAngle, startAngle + Math.PI, true);
+
+  ctx.closePath();
+  ctx.fill();
+}
+
 export function drawStrokeOnCtx(
   ctx: CanvasRenderingContext2D,
   stroke: InkStroke,
@@ -132,7 +206,8 @@ export function drawStrokeOnCtx(
     return;
   }
 
-  // 3. Pen: crisp liquid ink with smooth pressure taper (single continuous path when translucent for zero joint overlap!)
+  // 3. Pen: crisp liquid ink — single-pass smooth Bézier (uniform pressure or thin/zoomed out)
+  //    or single-pass filled tapered ribbon (Apple Pencil pressure variation) -> zero stair-stepping!
   const pts = stroke.points.length >= 3 ? smoothStroke(stroke.points, 2) : stroke.points;
   const effOpacity = Math.max(0.05, Math.min(1, stroke.opacity));
   ctx.strokeStyle = stroke.color;
@@ -149,27 +224,27 @@ export function drawStrokeOnCtx(
     return;
   }
 
-  if (effOpacity < 0.99) {
-    let sumP = 0;
-    for (const p of pts) sumP += p.pressure;
-    const avgP = sumP / pts.length;
-    ctx.lineWidth = Math.max(0.9, baseW * (0.38 + avgP * 1.24));
-    traceSmoothSinglePath(ctx, pts, w, h);
-    ctx.stroke();
+  let minP = pts[0].pressure;
+  let maxP = pts[0].pressure;
+  let sumP = 0;
+  for (const p of pts) {
+    if (p.pressure < minP) minP = p.pressure;
+    if (p.pressure > maxP) maxP = p.pressure;
+    sumP += p.pressure;
+  }
+  const hasPressureVariation = maxP - minP >= 0.08 && baseW >= 2.2 && pts.length >= 3;
+
+  if (hasPressureVariation) {
+    drawTaperedRibbon(ctx, pts, w, h, baseW);
     ctx.restore();
     return;
   }
 
-  for (let i = 1; i < pts.length; i++) {
-    const a = pts[i - 1];
-    const b = pts[i];
-    const avgP = (a.pressure + b.pressure) * 0.5;
-    ctx.lineWidth = Math.max(0.9, baseW * (0.38 + avgP * 1.24));
-    ctx.beginPath();
-    ctx.moveTo(a.x * w, a.y * h);
-    ctx.lineTo(b.x * w, b.y * h);
-    ctx.stroke();
-  }
+  // Uniform pressure (mouse/finger) or thin zoomed-out stroke: 1 single smooth anti-aliased curve
+  const avgP = sumP / pts.length;
+  ctx.lineWidth = Math.max(1.0, baseW * (0.38 + avgP * 1.24));
+  traceSmoothSinglePath(ctx, pts, w, h);
+  ctx.stroke();
 
   ctx.restore();
 }
