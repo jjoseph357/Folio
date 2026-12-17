@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <rect width="512" height="512" rx="112" fill="#141518"/>
   <g stroke="#e7e2d5" stroke-width="10" stroke-linecap="round" opacity="0.28">
-    <line x1="88" y1="156" x2="424" y2="156"/>
-    <line x1="88" y1="204" x2="424" y2="204"/>
-    <line x1="88" y1="252" x2="424" y2="252"/>
-    <line x1="88" y1="300" x2="424" y2="300"/>
-    <line x1="88" y1="348" x2="424" y2="348"/>
+    <line x1="84" y1="168" x2="428" y2="168"/>
+    <line x1="84" y1="212" x2="428" y2="212"/>
+    <line x1="84" y1="256" x2="428" y2="256"/>
+    <line x1="84" y1="300" x2="428" y2="300"/>
+    <line x1="84" y1="344" x2="428" y2="344"/>
   </g>
-  <path d="M224 336V144l144-32v176" fill="none" stroke="#f59e0b" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
-  <ellipse cx="192" cy="340" rx="44" ry="30" transform="rotate(-18 192 340)" fill="#f59e0b"/>
-  <ellipse cx="336" cy="296" rx="44" ry="30" transform="rotate(-18 336 296)" fill="#f59e0b"/>
+  <path d="M214 356V164l144-32v176" fill="none" stroke="#f59e0b" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+  <ellipse cx="182" cy="360" rx="44" ry="30" transform="rotate(-18 182 360)" fill="#f59e0b"/>
+  <ellipse cx="326" cy="316" rx="44" ry="30" transform="rotate(-18 326 316)" fill="#f59e0b"/>
 </svg>
