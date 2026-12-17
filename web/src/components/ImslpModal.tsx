@@ -1,13 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FileUp, Library, X } from 'lucide-react';
-import type { ImslpFileItem, ImslpWorkSummary } from '../services/imslpClient';
+import { FileUp, Library, Loader2, X } from 'lucide-react';
+import {
+  fetchImslpWork,
+  type ImslpFileItem,
+  type ImslpWorkSummary,
+} from '../services/imslpClient';
 import { SearchView } from './imslp/SearchView';
 import { WorkView } from './imslp/WorkView';
 import { ImportPreview } from './imslp/ImportPreview';
+import { buildSamplePdf, pickPlayableEdition, type ImslpPlayRequest } from './imslp/preview';
 
 interface ImslpModalProps {
   open: boolean;
+  /** Hidden (state kept) while a preview plays in the reader. */
+  suspended?: boolean;
   onImportImslpPdf: (pdfBytes: Uint8Array, title: string, composer: string) => Promise<void>;
+  /** Open a score in Folio's reader without importing it. */
+  onPlay: (request: ImslpPlayRequest) => Promise<void>;
   onClose: () => void;
 }
 
@@ -29,7 +38,13 @@ function looksLikePdf(file: File): boolean {
  * Views stay mounted while hidden so search results and scroll positions survive
  * moving between search → work → import preview.
  */
-export const ImslpModal: React.FC<ImslpModalProps> = ({ open, onImportImslpPdf, onClose }) => {
+export const ImslpModal: React.FC<ImslpModalProps> = ({
+  open,
+  suspended = false,
+  onImportImslpPdf,
+  onPlay,
+  onClose,
+}) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [work, setWork] = useState<ImslpWorkSummary | null>(null);
@@ -37,17 +52,69 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({ open, onImportImslpPdf, 
   const [pending, setPending] = useState<PendingImport | null>(null);
   const [dragging, setDragging] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [preparing, setPreparing] = useState<string | null>(null);
   const dragDepth = useRef(0);
+  const visible = open && !suspended;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (open && !dialog.open) {
+    if (visible && !dialog.open) {
       dialog.showModal();
-    } else if (!open && dialog.open) {
+    } else if (!visible && dialog.open) {
       dialog.close();
     }
+  }, [visible]);
+
+  // A file waiting for review is dropped once the modal is really closed (e.g. after the
+  // reader imported it), but kept while it's only hidden behind a preview.
+  useEffect(() => {
+    if (!open) setPending(null);
   }, [open]);
+
+  const play = async (label: string, build: () => Promise<ImslpPlayRequest>) => {
+    if (preparing) return;
+    setPreparing(label);
+    setFileError(null);
+    try {
+      await onPlay(await build());
+    } catch (err) {
+      setFileError(err instanceof Error ? err.message : 'Could not open the preview');
+    } finally {
+      setPreparing(null);
+    }
+  };
+
+  const playEditionSample = (edition: ImslpFileItem, title: string, composer: string) =>
+    play('Preparing preview…', async () => {
+      const sample = await buildSamplePdf(edition);
+      return {
+        bytes: sample.bytes,
+        kind: 'sample',
+        title,
+        composer,
+        edition,
+        samplePages: sample.pages,
+      };
+    });
+
+  const playWork = (w: ImslpWorkSummary) =>
+    play('Preparing preview…', async () => {
+      const detail = await fetchImslpWork(w.pageTitle);
+      const edition = pickPlayableEdition(detail.files);
+      if (!edition) throw new Error(`IMSLP has no page images for "${w.workTitle}".`);
+      const sample = await buildSamplePdf(edition);
+      return {
+        bytes: sample.bytes,
+        kind: 'sample',
+        title: detail.work?.workTitle ?? w.workTitle,
+        composer: detail.work?.composer ?? w.composer,
+        edition,
+        samplePages: sample.pages,
+      };
+    });
 
   const requestImport = (edition: ImslpFileItem | null) => {
     setPickedEdition(edition);
@@ -80,7 +147,10 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({ open, onImportImslpPdf, 
       ref={dialogRef}
       {...({ closedby: 'any' } as Record<string, string>)}
       aria-labelledby="imslp-dialog-title"
-      onClose={onClose}
+      onClose={() => {
+        // Only a close the user asked for (Esc, backdrop, ✕) — not hiding for a preview.
+        if (visibleRef.current) onClose();
+      }}
       onDragEnter={(e) => {
         if (!e.dataTransfer.types.includes('Files')) return;
         dragDepth.current++;
@@ -131,12 +201,20 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({ open, onImportImslpPdf, 
               setPickedEdition(null);
               setWork(w);
             }}
+            onPlayWork={playWork}
           />
         </div>
 
         {work && (
           <div className={view === 'work' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-            <WorkView work={work} onBack={() => setWork(null)} onRequestImport={requestImport} />
+            <WorkView
+              work={work}
+              onBack={() => setWork(null)}
+              onRequestImport={requestImport}
+              onPlayEdition={(edition) =>
+                playEditionSample(edition, work.workTitle, work.composer)
+              }
+            />
           </div>
         )}
 
@@ -150,7 +228,23 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({ open, onImportImslpPdf, 
             onBack={() => setPending(null)}
             onChooseAnother={() => requestImport(pending.edition)}
             onImport={handleImport}
+            onPlay={(title, composer) =>
+              play('Opening in reader…', async () => ({
+                bytes: pending.bytes,
+                kind: 'full',
+                title,
+                composer,
+                edition: pending.edition,
+              }))
+            }
           />
+        )}
+
+        {preparing && (
+          <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-2 bg-[var(--bg-surface)]/80 backdrop-blur-sm">
+            <Loader2 className="h-6 w-6 animate-spin text-[var(--accent)]" />
+            <p className="text-xs font-semibold">{preparing}</p>
+          </div>
         )}
 
         <input

@@ -60,6 +60,14 @@ export function releasePinnedScore(scoreId: string): void {
   }
 }
 
+/**
+ * Hands PDF bytes for a score that isn't in the library (an IMSLP preview) straight to
+ * the pool, so ReaderView opens it without looking it up in IndexedDB.
+ */
+export function seedScoreBytes(scoreId: string, bytes: Uint8Array): void {
+  getOrCreateEntry(scoreId).pdfBytes = bytes;
+}
+
 export function getCachedPdfBytes(scoreId: string): Uint8Array | null {
   return pool.get(scoreId)?.pdfBytes ?? null;
 }

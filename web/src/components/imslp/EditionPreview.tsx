@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Download,
   ExternalLink,
+  Play,
   Star,
   Upload,
   X,
@@ -21,6 +22,7 @@ interface EditionPreviewProps {
   onNext?: () => void;
   onClose: () => void;
   onImport: () => void;
+  onPlay: () => void;
 }
 
 /** Full-height look at an edition's first page (and sample page), with details and actions. */
@@ -33,6 +35,7 @@ export const EditionPreview: React.FC<EditionPreviewProps> = ({
   onNext,
   onClose,
   onImport,
+  onPlay,
 }) => {
   const [showSample, setShowSample] = useState(false);
 
@@ -189,11 +192,21 @@ export const EditionPreview: React.FC<EditionPreviewProps> = ({
         </dl>
 
         <div className="mt-auto flex flex-col gap-2 pt-2">
+          {f.thumbUrl && (
+            <button
+              type="button"
+              onClick={onPlay}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-2.5 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              Play in Folio
+            </button>
+          )}
           <a
             href={f.directUrl}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-2.5 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-2.5 text-xs font-semibold hover:opacity-85"
           >
             <ExternalLink className="h-3.5 w-3.5" />
             Open full score on IMSLP
@@ -207,9 +220,11 @@ export const EditionPreview: React.FC<EditionPreviewProps> = ({
             Import downloaded PDF
           </button>
           <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-            IMSLP asks for a one-time human check before it serves the PDF. Save the file,
-            then choose <span className="font-semibold">Import downloaded PDF</span> (or drop
-            it here) — you'll see every page before it's added to your library.
+            <span className="font-semibold">Play in Folio</span> opens the pages IMSLP shows
+            publicly (page 1 and any sample page). For every page, open the full score on
+            IMSLP (it asks for a one-time human check), save the PDF, then choose{' '}
+            <span className="font-semibold">Import downloaded PDF</span> or drop it here — you
+            can play all of it in Folio before it's added to your library.
           </p>
         </div>
       </div>

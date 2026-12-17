@@ -165,3 +165,10 @@ export async function fetchImslpWork(pageTitle: string): Promise<ImslpWorkDetail
   if (data.stats) statsCache.set(data.work.pageTitle, Promise.resolve(data.stats));
   return { ...data, files: data.files ?? [] };
 }
+
+/** Bytes of an IMSLP page image (first-page thumbnail or sample page), via the API relay. */
+export async function fetchImslpPageImage(url: string): Promise<Uint8Array> {
+  const res = await fetch(apiUrl(`/api/imslp/image?url=${encodeURIComponent(url)}`));
+  if (!res.ok) throw new Error(`IMSLP image unavailable (${res.status})`);
+  return new Uint8Array(await res.arrayBuffer());
+}

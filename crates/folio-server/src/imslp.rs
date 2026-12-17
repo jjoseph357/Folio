@@ -80,6 +80,10 @@ pub async fn get_imslp_work_files(
     forward(&state, "work", q).await
 }
 
+pub async fn get_imslp_image(State(state): State<Arc<AppState>>, RawQuery(q): RawQuery) -> impl IntoResponse {
+    forward(&state, "image", q).await
+}
+
 pub async fn get_imslp_stats(State(state): State<Arc<AppState>>, RawQuery(q): RawQuery) -> impl IntoResponse {
     forward(&state, "stats", q).await
 }

@@ -7,6 +7,7 @@ import {
   Layers,
   Loader2,
   Star,
+  Play,
   Upload,
 } from 'lucide-react';
 import {
@@ -24,6 +25,8 @@ interface WorkViewProps {
   onBack: () => void;
   /** Ask the modal to open the file picker; the edition (if any) labels the import. */
   onRequestImport: (edition: ImslpFileItem | null) => void;
+  /** Try an edition's published pages in Folio's reader. */
+  onPlayEdition: (edition: ImslpFileItem) => void;
 }
 
 type SectionFilter = 'scores' | 'arrangements' | 'all';
@@ -35,7 +38,12 @@ const EDITION_SORTS: Array<[EditionSort, string]> = [
   ['pages', 'Shortest'],
 ];
 
-export const WorkView: React.FC<WorkViewProps> = ({ work, onBack, onRequestImport }) => {
+export const WorkView: React.FC<WorkViewProps> = ({
+  work,
+  onBack,
+  onRequestImport,
+  onPlayEdition,
+}) => {
   const [detail, setDetail] = useState<ImslpWorkDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -101,6 +109,16 @@ export const WorkView: React.FC<WorkViewProps> = ({ work, onBack, onRequestImpor
             <ChevronLeft className="h-3.5 w-3.5" /> Results
           </button>
           <div className="flex items-center gap-2">
+            {visible[0]?.thumbUrl && (
+              <button
+                type="button"
+                onClick={() => onPlayEdition(visible[0])}
+                title={`Play ${editionTitle(visible[0])} in Folio`}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" /> Play top pick
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onRequestImport(null)}
@@ -252,6 +270,7 @@ export const WorkView: React.FC<WorkViewProps> = ({ work, onBack, onRequestImpor
           }
           onClose={() => setPreviewIndex(null)}
           onImport={() => onRequestImport(visible[previewIndex])}
+          onPlay={() => onPlayEdition(visible[previewIndex])}
         />
       )}
     </div>

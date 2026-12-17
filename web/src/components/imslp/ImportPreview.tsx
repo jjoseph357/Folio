@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ChevronLeft, FileUp, Loader2, Plus, X } from 'lucide-react';
+import { AlertTriangle, ChevronLeft, FileUp, Loader2, Play, Plus, X } from 'lucide-react';
 import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
 import { openPdfPreview, renderPreviewPage } from '../../engine/pdfPreview';
 import type { ImslpFileItem } from '../../services/imslpClient';
@@ -14,6 +14,8 @@ interface ImportPreviewProps {
   onBack: () => void;
   onChooseAnother: () => void;
   onImport: (title: string, composer: string) => Promise<void>;
+  /** Open the whole PDF in Folio's reader without importing it yet. */
+  onPlay: (title: string, composer: string) => void;
 }
 
 /** Shows every page of the chosen PDF so the user can confirm it before importing. */
@@ -26,6 +28,7 @@ export const ImportPreview: React.FC<ImportPreviewProps> = ({
   onBack,
   onChooseAnother,
   onImport,
+  onPlay,
 }) => {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -101,6 +104,10 @@ export const ImportPreview: React.FC<ImportPreviewProps> = ({
 
         <div className="flex flex-col gap-0.5">
           <h2 className="text-sm font-semibold">Review the full score before importing</h2>
+          <p className="text-[11px] text-[var(--text-muted)]">
+            Skim every page here, or play it in Folio's reader first — it's only added to your
+            library when you import.
+          </p>
           <p className="truncate text-[11px] text-[var(--text-muted)]">
             {fileName}
             {doc ? ` · ${pageCount} page${pageCount === 1 ? '' : 's'}` : ''}
@@ -108,7 +115,7 @@ export const ImportPreview: React.FC<ImportPreviewProps> = ({
           </p>
         </div>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto_auto]">
           <label className="flex flex-col gap-1 text-[11px] font-medium text-[var(--text-muted)]">
             Title
             <input
@@ -125,6 +132,15 @@ export const ImportPreview: React.FC<ImportPreviewProps> = ({
               className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             />
           </label>
+          <button
+            type="button"
+            onClick={() => onPlay(title.trim() || defaultTitle || fileName, composer.trim())}
+            disabled={!doc || importing}
+            className="inline-flex items-center justify-center gap-1.5 self-end rounded-xl bg-[var(--bg-elevated)] px-4 py-2.5 text-xs font-semibold hover:opacity-85 disabled:opacity-40"
+          >
+            <Play className="h-3.5 w-3.5 fill-current" />
+            Play in Folio
+          </button>
           <button
             type="button"
             onClick={handleImport}

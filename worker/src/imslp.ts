@@ -1335,6 +1335,40 @@ export async function handleImslpWorkFiles(titleParam: string): Promise<Response
 // /api/imslp/download (best effort; IMSLP usually requires human verification)
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Page images (first-page thumbnails on cdn.imslp.org and "PV-" sample pages on
+ * imslp.org/images) are public, but IMSLP sends no CORS headers, so the app can't read
+ * their bytes to lay them out in its reader. Only those two image paths are relayed.
+ */
+export async function handleImslpImage(urlParam: string): Promise<Response> {
+  let target: URL;
+  try {
+    target = new URL(urlParam);
+  } catch {
+    return Response.json({ error: 'Invalid image URL' }, { status: 400 });
+  }
+  const allowedHost = target.hostname === 'cdn.imslp.org' || target.hostname === 'imslp.org';
+  if (
+    target.protocol !== 'https:' ||
+    !allowedHost ||
+    !target.pathname.startsWith('/images/') ||
+    !/\.(png|jpe?g|gif|webp)$/i.test(target.pathname)
+  ) {
+    return Response.json({ error: 'Only IMSLP page images can be fetched' }, { status: 400 });
+  }
+  const resp = await fetch(target.toString(), {
+    headers: { 'User-Agent': USER_AGENT },
+    cf: { cacheTtl: 7 * 86400, cacheEverything: true },
+  });
+  const type = resp.headers.get('content-type') ?? '';
+  if (!resp.ok || !type.startsWith('image/')) {
+    return Response.json({ error: 'IMSLP image unavailable' }, { status: 502 });
+  }
+  return new Response(resp.body, {
+    headers: { 'Content-Type': type, 'Cache-Control': 'public, max-age=604800' },
+  });
+}
+
 export async function handleImslpDownload(fileParam: string): Promise<Response> {
   const file = fileParam.trim();
   if (!file) {

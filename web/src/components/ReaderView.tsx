@@ -81,10 +81,13 @@ interface ReaderViewProps {
   availableTags: string[];
   onTagsChanged: () => void;
   onUpdateScore: (updated: ScoreRecord) => void;
-  onShareScore: () => void;
+  /** Omit to hide sharing (e.g. an IMSLP preview that isn't in the library yet). */
+  onShareScore?: () => void;
   onOpenThemes: () => void;
   onPresenceChange: (page: number | null) => void;
   onBack: () => void;
+  /** Label for the back button; defaults to "Back to Library". */
+  backLabel?: string;
 }
 
 export const ReaderView: React.FC<ReaderViewProps> = ({
@@ -97,6 +100,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onOpenThemes,
   onPresenceChange,
   onBack,
+  backLabel = 'Back to Library',
 }) => {
   // Acquire warm pooled engine synchronously (0ms on revisit or pre-warmed score!)
   const engine = useMemo(() => acquireScoreEngine(score.id), [score.id]);
@@ -1680,8 +1684,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <button
               type="button"
               onClick={onBack}
-              aria-label="Back to Library"
-              title="Back to Library"
+              aria-label={backLabel}
+              title={backLabel}
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--bg-canvas)]/70 hover:bg-[var(--bg-elevated)] sm:h-8 sm:w-8 sm:bg-transparent"
             >
               <ChevronLeft className="h-5 w-5" />
@@ -1863,16 +1867,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <Palette className="h-4 w-4 text-[var(--accent)]" />
             </button>
 
-            <button
-              type="button"
-              {...touchHintProps('Share / AirDrop Score')}
-              onClick={onShareScore}
-              title="Share Score"
-              aria-label="Share Score"
-              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
-            >
-              <Share2 className="h-4 w-4" />
-            </button>
+            {onShareScore && (
+              <button
+                type="button"
+                {...touchHintProps('Share / AirDrop Score')}
+                onClick={onShareScore}
+                title="Share Score"
+                aria-label="Share Score"
+                className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+              >
+                <Share2 className="h-4 w-4" />
+              </button>
+            )}
 
             <button
               type="button"

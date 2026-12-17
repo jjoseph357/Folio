@@ -472,6 +472,14 @@ export function loadScorePassageTemplates(scoreId: string): AudioTriggerTemplate
   }
 }
 
+export function deleteScorePassageTemplates(scoreId: string): void {
+  try {
+    localStorage.removeItem(`${SCORE_PASSAGES_PREFIX}${scoreId}`);
+  } catch {
+    // Storage unavailable — nothing to clean up
+  }
+}
+
 export function saveScorePassageTemplates(
   scoreId: string,
   templates: AudioTriggerTemplate[],

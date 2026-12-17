@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Layers, Loader2, Search, Star, UserRound, X } from 'lucide-react';
+import { Download, Layers, Loader2, Play, Search, Star, UserRound, X } from 'lucide-react';
 import {
   fetchImslpStats,
   searchImslp,
@@ -21,6 +21,8 @@ import { ScoreThumb } from './ScoreThumb';
 
 interface SearchViewProps {
   onOpenWork: (work: ImslpWorkSummary) => void;
+  /** Try the work in Folio's reader (its published page images) without importing. */
+  onPlayWork: (work: ImslpWorkSummary) => void;
 }
 
 const MODES: Array<[ImslpSearchBy, string]> = [
@@ -52,7 +54,7 @@ const RANK_TIMEOUT_MS = 6000;
 const selectClass =
   'h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs font-medium text-[var(--text-primary)] outline-none focus:border-[var(--accent)]';
 
-export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork }) => {
+export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }) => {
   const [query, setQuery] = useState('');
   const [by, setBy] = useState<ImslpSearchBy>('any');
   const [instrument, setInstrument] = useState('');
@@ -446,6 +448,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork }) => {
                         stats={stats.get(w.pageTitle)}
                         statsSettled={stats.has(w.pageTitle)}
                         onOpen={() => onOpenWork(w)}
+                        onPlay={() => onPlayWork(w)}
                       />
                     ))}
                   </div>
@@ -507,64 +510,79 @@ interface WorkCardProps {
   stats: ImslpWorkStats | null | undefined;
   statsSettled: boolean;
   onOpen: () => void;
+  onPlay: () => void;
 }
 
-const WorkCard: React.FC<WorkCardProps> = ({ work, stats, statsSettled, onOpen }) => {
+const WorkCard: React.FC<WorkCardProps> = ({ work, stats, statsSettled, onOpen, onPlay }) => {
   const meta = workMetaLine(work);
   const editions = stats?.editionCount ?? work.scoreCount + work.arrangementCount;
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className="group flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-left transition-[border-color,transform] hover:-translate-y-0.5 hover:border-[var(--accent)] focus-visible:border-[var(--accent)] focus-visible:outline-none"
-    >
-      <ScoreThumb
-        src={work.thumbUrl}
-        alt={`First page of ${work.workTitle}`}
-        className="aspect-[3/4] w-full border-b border-[var(--border-subtle)]"
-      />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5 p-2.5">
-        <p className="line-clamp-2 text-[13px] leading-snug font-semibold">{work.workTitle}</p>
-        {work.composer && (
-          <p className="truncate text-xs text-[var(--accent)]">{work.composer}</p>
-        )}
-        {meta && <p className="truncate text-[11px] text-[var(--text-muted)]">{meta}</p>}
-        {work.instrumentation && (
-          <p className="truncate text-[11px] text-[var(--text-muted)] capitalize">
-            {work.instrumentation}
-          </p>
-        )}
-        <div className="mt-auto flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pt-1.5 text-[11px] text-[var(--text-muted)]">
-          {stats ? (
-            <>
-              <span
-                className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]"
-                title={`${stats.totalDownloads.toLocaleString()} total downloads`}
-              >
-                <Download className="h-3 w-3 text-[var(--accent)]" />
-                {formatCount(stats.totalDownloads)}
-              </span>
-              {stats.rating !== null && (
-                <span
-                  className="inline-flex items-center gap-1"
-                  title={`${stats.rating.toFixed(1)} / 5 from ${stats.ratingCount} ratings`}
-                >
-                  <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
-                  {stats.rating.toFixed(1)}
-                </span>
-              )}
-            </>
-          ) : !statsSettled ? (
-            <span className="h-2.5 w-14 animate-pulse rounded bg-[var(--bg-elevated)]" />
-          ) : null}
-          {editions > 0 && (
-            <span className="inline-flex items-center gap-1" title="PDF editions on IMSLP">
-              <Layers className="h-3 w-3" />
-              {editions}
-            </span>
+    <div className="group relative flex transition-transform hover:-translate-y-0.5">
+      {work.thumbUrl && (
+        <button
+          type="button"
+          onClick={onPlay}
+          title="Play in Folio before importing"
+          aria-label={`Play ${work.workTitle} in Folio`}
+          className="absolute top-2 right-2 z-10 inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-fg)] shadow-md transition-opacity hover:opacity-90 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+        >
+          <Play className="h-3 w-3 fill-current" />
+          Play
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex w-full flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-left transition-[border-color] hover:border-[var(--accent)] focus-visible:border-[var(--accent)] focus-visible:outline-none"
+      >
+        <ScoreThumb
+          src={work.thumbUrl}
+          alt={`First page of ${work.workTitle}`}
+          className="aspect-[3/4] w-full border-b border-[var(--border-subtle)]"
+        />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5 p-2.5">
+          <p className="line-clamp-2 text-[13px] leading-snug font-semibold">{work.workTitle}</p>
+          {work.composer && (
+            <p className="truncate text-xs text-[var(--accent)]">{work.composer}</p>
           )}
+          {meta && <p className="truncate text-[11px] text-[var(--text-muted)]">{meta}</p>}
+          {work.instrumentation && (
+            <p className="truncate text-[11px] text-[var(--text-muted)] capitalize">
+              {work.instrumentation}
+            </p>
+          )}
+          <div className="mt-auto flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pt-1.5 text-[11px] text-[var(--text-muted)]">
+            {stats ? (
+              <>
+                <span
+                  className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]"
+                  title={`${stats.totalDownloads.toLocaleString()} total downloads`}
+                >
+                  <Download className="h-3 w-3 text-[var(--accent)]" />
+                  {formatCount(stats.totalDownloads)}
+                </span>
+                {stats.rating !== null && (
+                  <span
+                    className="inline-flex items-center gap-1"
+                    title={`${stats.rating.toFixed(1)} / 5 from ${stats.ratingCount} ratings`}
+                  >
+                    <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+                    {stats.rating.toFixed(1)}
+                  </span>
+                )}
+              </>
+            ) : !statsSettled ? (
+              <span className="h-2.5 w-14 animate-pulse rounded bg-[var(--bg-elevated)]" />
+            ) : null}
+            {editions > 0 && (
+              <span className="inline-flex items-center gap-1" title="PDF editions on IMSLP">
+                <Layers className="h-3 w-3" />
+                {editions}
+              </span>
+            )}
+          </div>
         </div>
-      </div>
-    </button>
+      </button>
+    </div>
   );
 };

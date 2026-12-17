@@ -22,7 +22,8 @@ import {
   isLibraryBackupFile,
 } from './services/libraryBackup';
 import { inspectAndThumbnailPdf } from './engine/pdfRenderer';
-import { evictScoreEngine, warmScore } from './engine/enginePool';
+import { evictScoreEngine, seedScoreBytes, warmScore } from './engine/enginePool';
+import { deleteScorePassageTemplates } from './services/handsFree';
 import {
   consumePendingReopenProvider,
   handleOAuthCallbackIfPresent,
@@ -55,6 +56,8 @@ import { ImportDialog, type BatchImportResult } from './components/ImportDialog'
 import { ExportDialog } from './components/ExportDialog';
 import { ScoreInfoModal } from './components/ScoreInfoModal';
 import { ImslpModal } from './components/ImslpModal';
+import { PreviewBar } from './components/imslp/PreviewBar';
+import type { ImslpPlayRequest } from './components/imslp/preview';
 import { CloudModal } from './components/CloudModal';
 import { SocialModal } from './components/SocialModal';
 import { ShareModal } from './components/ShareModal';
@@ -67,6 +70,73 @@ import {
   type ThemeId,
 } from './themes/themes';
 import { safeUuid } from './utils/uuid';
+
+interface ScoreRecordMeta {
+  title: string;
+  composer?: string;
+  arranger?: string;
+  artist?: string;
+  instrumentation?: string;
+  tags?: string[];
+  layout?: ScoreRecord['layout'];
+  annotations?: ScoreRecord['annotations'];
+  jumpMarkers?: ScoreRecord['jumpMarkers'];
+  sourceKind: ScoreRecord['sourceKind'];
+}
+
+/**
+ * Parses the PDF, pre-caches pages 1–2 to disk so the first open is ~5ms, and builds a
+ * score record. Nothing is saved: callers decide whether it goes into the library.
+ */
+async function buildScoreRecord(pdfBytes: Uint8Array, meta: ScoreRecordMeta): Promise<ScoreRecord> {
+  const scoreId = safeUuid();
+  const { pageCount, thumbnailDataUrl } = await inspectAndThumbnailPdf(pdfBytes, 440, scoreId);
+  const now = Date.now();
+  return {
+    id: scoreId,
+    title: meta.title || 'Untitled Score',
+    composer: meta.composer ?? '',
+    arranger: meta.arranger ?? '',
+    artist: meta.artist ?? '',
+    instrumentation: meta.instrumentation ?? '',
+    tags: meta.tags ?? [],
+    favorite: false,
+    playlistIds: [],
+    pageCount,
+    addedAt: now,
+    lastOpenedAt: now,
+    lastCursor: 0,
+    thumbnailDataUrl,
+    layout: meta.layout ?? {
+      pagesPerView: window.innerWidth >= 900 ? 2 : 1,
+      flipStep: 1,
+      orientation: 'horizontal',
+      flipOrder: null,
+    },
+    annotations: meta.annotations ?? { strokes: [], stickers: [] },
+    jumpMarkers: meta.jumpMarkers ?? [],
+    annotationsVisible: true,
+    practiceLog: [],
+    sourceKind: meta.sourceKind,
+  };
+}
+
+/** An IMSLP score open in the reader that isn't in the library (yet). */
+interface ImslpPreviewSession {
+  score: ScoreRecord;
+  bytes: Uint8Array;
+  kind: ImslpPlayRequest['kind'];
+  edition: ImslpPlayRequest['edition'];
+  samplePages?: number;
+}
+
+/** Drops everything the reader cached for a preview that wasn't imported. */
+function discardPreviewCaches(scoreId: string): void {
+  evictScoreEngine(scoreId);
+  deleteScorePassageTemplates(scoreId);
+  // No library rows exist for this id; this clears its rendered-page and thumbnail caches.
+  deleteScore(scoreId).catch(() => undefined);
+}
 
 export const App: React.FC = () => {
   const [ready, setReady] = useState(false);
@@ -87,6 +157,9 @@ export const App: React.FC = () => {
   // Modals
   const [importOpen, setImportOpen] = useState(false);
   const [imslpOpen, setImslpOpen] = useState(false);
+  const [imslpPreview, setImslpPreview] = useState<ImslpPreviewSession | null>(null);
+  const [previewImporting, setPreviewImporting] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [cloudOpen, setCloudOpen] = useState(false);
   const [cloudInitialProvider, setCloudInitialProvider] = useState<CloudProvider>('google-drive');
   const [socialOpen, setSocialOpen] = useState(false);
@@ -323,56 +396,9 @@ export const App: React.FC = () => {
   );
 
   const ingestPdfBytes = useCallback(
-    async (
-      pdfBytes: Uint8Array,
-      meta: {
-        title: string;
-        composer?: string;
-        arranger?: string;
-        artist?: string;
-        instrumentation?: string;
-        tags?: string[];
-        layout?: ScoreRecord['layout'];
-        annotations?: ScoreRecord['annotations'];
-        jumpMarkers?: ScoreRecord['jumpMarkers'];
-        sourceKind: ScoreRecord['sourceKind'];
-      },
-    ) => {
+    async (pdfBytes: Uint8Array, meta: ScoreRecordMeta) => {
       // Bulletproof PDF.js parsing + import-time pre-caching of Pages 1–2 to disk so Click #1 is ~5ms!
-      const scoreId = safeUuid();
-      const { pageCount, thumbnailDataUrl } = await inspectAndThumbnailPdf(
-        pdfBytes,
-        440,
-        scoreId,
-      );
-      const now = Date.now();
-      const record: ScoreRecord = {
-        id: scoreId,
-        title: meta.title || 'Untitled Score',
-        composer: meta.composer ?? '',
-        arranger: meta.arranger ?? '',
-        artist: meta.artist ?? '',
-        instrumentation: meta.instrumentation ?? '',
-        tags: meta.tags ?? [],
-        favorite: false,
-        playlistIds: [],
-        pageCount,
-        addedAt: now,
-        lastOpenedAt: now,
-        lastCursor: 0,
-        thumbnailDataUrl,
-        layout: meta.layout ?? {
-          pagesPerView: window.innerWidth >= 900 ? 2 : 1,
-          flipStep: 1,
-          orientation: 'horizontal',
-          flipOrder: null,
-        },
-        annotations: meta.annotations ?? { strokes: [], stickers: [] },
-        jumpMarkers: meta.jumpMarkers ?? [],
-        annotationsVisible: true,
-        practiceLog: [],
-        sourceKind: meta.sourceKind,
-      };
+      const record = await buildScoreRecord(pdfBytes, meta);
       await saveScoreWithPdf(record, pdfBytes);
     },
     [],
@@ -700,6 +726,80 @@ export const App: React.FC = () => {
     [ingestPdfBytes, refreshLibrary, showToast],
   );
 
+  // ── IMSLP preview: play a score in the reader before importing it ───────────
+  const handlePlayImslp = useCallback(async (req: ImslpPlayRequest) => {
+    const score = await buildScoreRecord(req.bytes, {
+      title: req.title,
+      composer: req.composer,
+      tags: ['IMSLP'],
+      sourceKind: 'imslp',
+    });
+    seedScoreBytes(score.id, req.bytes);
+    setPreviewError(null);
+    setImslpPreview((prev) => {
+      if (prev) discardPreviewCaches(prev.score.id);
+      return {
+        score,
+        bytes: req.bytes,
+        kind: req.kind,
+        edition: req.edition,
+        samplePages: req.samplePages,
+      };
+    });
+  }, []);
+
+  const handleExitImslpPreview = useCallback(() => {
+    setImslpPreview((prev) => {
+      if (prev) discardPreviewCaches(prev.score.id);
+      return null;
+    });
+    setPreviewError(null);
+  }, []);
+
+  const handlePreviewFullPdf = useCallback(
+    async (file: File) => {
+      if (!imslpPreview) return;
+      if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+        setPreviewError(`"${file.name}" isn't a PDF.`);
+        return;
+      }
+      try {
+        await handlePlayImslp({
+          bytes: new Uint8Array(await file.arrayBuffer()),
+          kind: 'full',
+          title: imslpPreview.score.title,
+          composer: imslpPreview.score.composer,
+          edition: imslpPreview.edition,
+        });
+      } catch {
+        setPreviewError('This file could not be opened as a PDF.');
+      }
+    },
+    [imslpPreview, handlePlayImslp],
+  );
+
+  const handleImportImslpPreview = useCallback(async () => {
+    if (!imslpPreview || imslpPreview.kind !== 'full') return;
+    setPreviewImporting(true);
+    setPreviewError(null);
+    try {
+      // Same id, so pages the reader already rendered stay cached, and whatever was done
+      // while previewing (annotations, layout, jump buttons, title edits) comes along.
+      const now = Date.now();
+      const record: ScoreRecord = { ...imslpPreview.score, addedAt: now, lastOpenedAt: now };
+      await saveScoreWithPdf(record, imslpPreview.bytes);
+      await refreshLibrary();
+      setActiveScoreId(record.id);
+      setImslpPreview(null);
+      setImslpOpen(false);
+      showToast(`Imported "${record.title}" from IMSLP`);
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : 'Import failed');
+    } finally {
+      setPreviewImporting(false);
+    }
+  }, [imslpPreview, refreshLibrary, showToast]);
+
   const handleImportCloudFile = useCallback(
     async (bytes: Uint8Array, name: string, isImage: boolean) => {
       const pdfBytes = isImage ? imagesToPdf([bytes]) : bytes;
@@ -773,8 +873,28 @@ export const App: React.FC = () => {
 
   return (
     <>
-      {activeScore ? (
+      {/* Keyed by score id: a new preview gets a fresh reader, while importing a preview
+          (same id) carries on in the same reader without reloading. */}
+      {imslpPreview ? (
         <ReaderView
+          key={`reader:${imslpPreview.score.id}`}
+          score={imslpPreview.score}
+          playlists={playlists}
+          availableTags={availableTags}
+          onTagsChanged={bumpTags}
+          onUpdateScore={(updated) =>
+            setImslpPreview((prev) =>
+              prev && prev.score.id === updated.id ? { ...prev, score: updated } : prev,
+            )
+          }
+          onOpenThemes={() => setThemePickerOpen(true)}
+          onPresenceChange={() => undefined}
+          onBack={handleExitImslpPreview}
+          backLabel="Back to IMSLP"
+        />
+      ) : activeScore ? (
+        <ReaderView
+          key={`reader:${activeScore.id}`}
           score={activeScore}
           playlists={playlists}
           availableTags={availableTags}
@@ -860,8 +980,23 @@ export const App: React.FC = () => {
         onClose={() => setEditingInfoScore(null)}
       />
 
+      {imslpPreview && (
+        <PreviewBar
+          key={`bar:${imslpPreview.score.id}`}
+          kind={imslpPreview.kind}
+          edition={imslpPreview.edition}
+          samplePages={imslpPreview.samplePages}
+          importing={previewImporting}
+          error={previewError}
+          onImport={handleImportImslpPreview}
+          onLoadFullPdf={handlePreviewFullPdf}
+        />
+      )}
+
       <ImslpModal
         open={imslpOpen}
+        suspended={imslpPreview !== null}
+        onPlay={handlePlayImslp}
         onImportImslpPdf={handleImportImslp}
         onClose={() => setImslpOpen(false)}
       />
