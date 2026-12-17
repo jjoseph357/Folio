@@ -412,7 +412,8 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
   const dotPreviewPx = (val: number, tool: SizedToolKey) => {
     const r = SIZE_RANGES[tool];
     const frac = Math.max(0, Math.min(1, (val - r.min) / Math.max(0.0001, r.max - r.min)));
-    return Math.round(5 + frac * 13);
+    // Always return an even integer (6..18px) so every dot centers with exact pixel symmetry inside 28x28 buttons
+    return 6 + Math.round(frac * 6) * 2;
   };
 
   // Visibility button state (2-state when no jump markers, 3-state cycle when jump markers exist)
@@ -720,23 +721,40 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
                         }
                         className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
                           active && !editingSaved
-                            ? 'bg-[var(--bg-elevated)] ring-1 ring-[var(--accent)]'
+                            ? ''
                             : 'hover:bg-[var(--bg-elevated)]'
                         }`}
                       >
-                        <span
-                          style={{
-                            width: `${px}px`,
-                            height: `${px}px`,
-                            backgroundColor:
-                              sizedTool === 'eraser' ? 'transparent' : color,
-                          }}
-                          className={`rounded-full ${
-                            sizedTool === 'eraser'
-                              ? 'border-2 border-[var(--text-primary)]'
-                              : ''
-                          }`}
-                        />
+                        <svg
+                          width="28"
+                          height="28"
+                          viewBox="0 0 28 28"
+                          className="block h-7 w-7 shrink-0"
+                          aria-hidden="true"
+                        >
+                          {active && !editingSaved && (
+                            <circle
+                              cx="14"
+                              cy="14"
+                              r="13"
+                              fill="var(--bg-elevated)"
+                              stroke="var(--accent)"
+                              strokeWidth="1.25"
+                            />
+                          )}
+                          {sizedTool === 'eraser' ? (
+                            <circle
+                              cx="14"
+                              cy="14"
+                              r={Math.max(2, px / 2 - 1)}
+                              fill="none"
+                              stroke="var(--text-primary)"
+                              strokeWidth="2"
+                            />
+                          ) : (
+                            <circle cx="14" cy="14" r={px / 2} fill={color} />
+                          )}
+                        </svg>
                       </button>
                       {editingSaved && toolFavSizes.length > 1 && (
                         <span className="pointer-events-none absolute -top-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-red-500 text-white shadow-xs">
