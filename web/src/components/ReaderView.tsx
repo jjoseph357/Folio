@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   ChevronLeft,
@@ -137,7 +137,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const zoomRef = useRef(1);
   zoomRef.current = zoom;
   const settledZoomRef = useRef(1);
-  settledZoomRef.current = settledZoom;
+  const pinchAnchorZoomRef = useRef(1);
+  const pinchSettleTimerRef = useRef<number | null>(null);
   const panRef = useRef({ x: 0, y: 0 });
   panRef.current = pan;
   const isPinchingRef = useRef(false);
@@ -165,17 +166,56 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     canTapFlip: boolean;
   } | null>(null);
 
-  // Settle zoom layout 120ms after pinching/zooming ends so Safari/Chrome composite at 1:1 native Retina pixels (zero scale() blur!)
+  // Keep settledZoomRef synchronized atomically with the DOM layout resize so mid-gesture sharpening never jumps by 1 frame
+  useLayoutEffect(() => {
+    settledZoomRef.current = settledZoom;
+  }, [settledZoom]);
+
+  // Settle zoom layout into 1:1 native Retina pixels:
+  // - After lifting fingers / button zoom: settle cleanly in 100ms (or immediately on reset to 1x)
+  // - While STILL holding 2 fingers down to pan around: ignore tiny <8% finger-distance wobble and sharpen after 160ms!
   useEffect(() => {
-    if (isPinching) return;
-    if (zoom <= 1.01) {
-      if (settledZoom !== 1) setSettledZoom(1);
-      return;
+    if (!isPinching) {
+      if (pinchSettleTimerRef.current !== null) {
+        window.clearTimeout(pinchSettleTimerRef.current);
+        pinchSettleTimerRef.current = null;
+      }
+      if (zoom <= 1.01) {
+        if (settledZoom !== 1) setSettledZoom(1);
+        return;
+      }
+      if (Math.abs(zoom - settledZoom) < 0.02) return;
+      const t = window.setTimeout(() => setSettledZoom(zoom), 100);
+      return () => window.clearTimeout(t);
     }
-    if (Math.abs(zoom - settledZoom) < 0.02) return;
-    const t = window.setTimeout(() => setSettledZoom(zoom), 120);
-    return () => window.clearTimeout(t);
+
+    // Active 2-finger gesture: only postpone sharpening when zoom itself is actively changing (>8%),
+    // NOT during tiny ±2-5% finger-distance jitter while 2-finger panning!
+    const diffFromSettled = Math.abs(zoom - settledZoom) / Math.max(1, settledZoom);
+    if (diffFromSettled < 0.08) return;
+
+    const diffFromAnchor =
+      Math.abs(zoom - pinchAnchorZoomRef.current) / Math.max(1, pinchAnchorZoomRef.current);
+    if (pinchSettleTimerRef.current === null || diffFromAnchor > 0.08) {
+      pinchAnchorZoomRef.current = zoom;
+      if (pinchSettleTimerRef.current !== null) {
+        window.clearTimeout(pinchSettleTimerRef.current);
+      }
+      pinchSettleTimerRef.current = window.setTimeout(() => {
+        pinchSettleTimerRef.current = null;
+        const latest = zoomRef.current;
+        setSettledZoom(latest <= 1.02 ? 1 : latest);
+      }, 160);
+    }
   }, [zoom, settledZoom, isPinching]);
+
+  useEffect(() => {
+    return () => {
+      if (pinchSettleTimerRef.current !== null) {
+        window.clearTimeout(pinchSettleTimerRef.current);
+      }
+    };
+  }, []);
 
   // Metronome & practice session state
   const [sessionId] = useState(() => safeUuid());
@@ -1274,7 +1314,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       // Update GPU transform immediately & coalesce React state to 1 update per display frame (zero jank!)
       if (spreadContainerRef.current) {
         const liveScale = nextZoom / Math.max(1, settledZoomRef.current);
-        spreadContainerRef.current.style.transform = `translate3d(${nextPan.x}px, ${nextPan.y}px, 0) scale(${liveScale})`;
+        spreadContainerRef.current.style.transform =
+          Math.abs(liveScale - 1) > 0.003
+            ? `translate3d(${nextPan.x}px, ${nextPan.y}px, 0) scale(${liveScale})`
+            : `translate3d(${nextPan.x}px, ${nextPan.y}px, 0)`;
       }
       zoomRef.current = nextZoom;
       panRef.current = nextPan;
@@ -1783,7 +1826,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         ) : (() => {
           const liveScale = zoom / Math.max(1, settledZoom);
-          const hasLiveScale = isPinching || Math.abs(liveScale - 1) > 0.002;
+          const hasLiveScale = Math.abs(liveScale - 1) > 0.003;
           const transformStyle = hasLiveScale
             ? `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${liveScale})`
             : pan.x !== 0 || pan.y !== 0
