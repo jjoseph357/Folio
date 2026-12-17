@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   deletePlaylist,
   deleteScore,
@@ -70,6 +70,7 @@ import {
   type ThemeId,
 } from './themes/themes';
 import { safeUuid } from './utils/uuid';
+import { clearDrop, fetchDropFile, fetchDrops, getDropKey, isPdf } from './services/dropBox';
 
 interface ScoreRecordMeta {
   title: string;
@@ -848,6 +849,61 @@ export const App: React.FC = () => {
     [handleAcceptSharedScore, identity.userId, refreshSocial, showToast],
   );
 
+  // Share-sheet drop box: files sent with the "Send to Folio" shortcut wait on the server
+  // until this device picks them up. Checked on open, on returning to the app, and while open.
+  const dropBusyRef = useRef(false);
+  const dropDoneRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!serverOnline || !ready) return;
+    const key = getDropKey();
+    let cancelled = false;
+
+    const check = async () => {
+      if (dropBusyRef.current || document.visibilityState !== 'visible') return;
+      dropBusyRef.current = true;
+      try {
+        const drops = await fetchDrops(key);
+        for (const drop of drops) {
+          if (cancelled) break;
+          // Skip anything already handled (imported, or unreadable) this session.
+          if (dropDoneRef.current.has(drop.id)) continue;
+          dropDoneRef.current.add(drop.id);
+          try {
+            const { meta, bytes } = await fetchDropFile(drop.id);
+            const pdf = isPdf(bytes);
+            await ingestPdfBytes(pdf ? bytes : imagesToPdf([bytes]), {
+              title: meta.title,
+              sourceKind: pdf ? 'pdf' : 'images',
+            });
+            await clearDrop(drop.id, key).catch(() => undefined);
+            await refreshLibrary();
+            showToast(`Added "${meta.title}" from the share sheet`);
+          } catch {
+            showToast(`Couldn't add "${drop.title}" from the share sheet`);
+          }
+        }
+      } catch {
+        // Offline or server hiccup: try again next time
+      } finally {
+        dropBusyRef.current = false;
+      }
+    };
+
+    check();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') check();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    const timer = window.setInterval(check, 10_000);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+      window.clearInterval(timer);
+    };
+  }, [serverOnline, ready, ingestPdfBytes, refreshLibrary, showToast]);
+
   if (bootError) {
     return (
       <div className="flex h-full items-center justify-center p-6 text-center">
@@ -979,6 +1035,7 @@ export const App: React.FC = () => {
         onTagsChanged={bumpTags}
         onImportBatch={handleImportBatch}
         onClose={() => setImportOpen(false)}
+        serverOnline={serverOnline}
       />
 
       <ScoreInfoModal

@@ -15,12 +15,14 @@ import {
   handleUpdatePresence,
   handleUpsertProfile,
   type Env,
+  handleDropUpload,
+  handleListDrops,
 } from './social';
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Folio-Name',
 };
 
 function withCors(res: Response): Response {
@@ -82,6 +84,13 @@ export default {
       }
       if (method === 'POST' && path === '/api/shares') {
         return withCors(await handleCreateShare(request, env.DB));
+      }
+
+      const dropMatch = path.match(/^\/api\/drop\/([^/]+)$/);
+      if (dropMatch) {
+        const key = decodeURIComponent(dropMatch[1]);
+        if (method === 'POST') return withCors(await handleDropUpload(key, request, env.DB));
+        if (method === 'GET') return withCors(await handleListDrops(key, env.DB));
       }
 
       const sharePdfMatch = path.match(/^\/api\/shares\/([^/]+)\/pdf$/);

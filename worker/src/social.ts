@@ -230,6 +230,42 @@ export async function handleUpdatePresence(req: Request, db: D1Database): Promis
   return new Response(null, { status: 204 });
 }
 
+/** Saves a share row and its PDF, chunked so multi-MB scores fit D1's per-row limit. */
+async function storeShare(
+  db: D1Database,
+  share: { id: string; fromUserId: string; fromDisplayName: string; toUserId: string | null; createdAt: number },
+  pdfBytes: Uint8Array,
+): Promise<void> {
+  const createdAt = share.createdAt;
+  await db
+    .prepare(
+      'INSERT INTO shares (id, from_user_id, from_display_name, to_user_id, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    )
+    .bind(
+      share.id,
+      share.fromUserId,
+      share.fromDisplayName,
+      share.toUserId,
+      JSON.stringify(share),
+      createdAt,
+    )
+    .run();
+
+  const chunkStmts: D1PreparedStatement[] = [];
+  for (let offset = 0, idx = 0; offset < pdfBytes.byteLength; offset += PDF_CHUNK_BYTES, idx++) {
+    const slice = pdfBytes.slice(offset, Math.min(pdfBytes.byteLength, offset + PDF_CHUNK_BYTES));
+    chunkStmts.push(
+      db
+        .prepare('INSERT INTO share_pdf_chunks (share_id, chunk_idx, data) VALUES (?, ?, ?)')
+        .bind(share.id, idx, slice),
+    );
+  }
+  // Batch in groups of 10 statements to stay well within D1 limits
+  for (let i = 0; i < chunkStmts.length; i += 10) {
+    await db.batch(chunkStmts.slice(i, i + 10));
+  }
+}
+
 export async function handleCreateShare(req: Request, db: D1Database): Promise<Response> {
   const form = await req.formData();
   const metaField = form.get('meta');
@@ -279,34 +315,7 @@ export async function handleCreateShare(req: Request, db: D1Database): Promise<R
     createdAt,
   };
 
-  await db
-    .prepare(
-      'INSERT INTO shares (id, from_user_id, from_display_name, to_user_id, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-    )
-    .bind(
-      share.id,
-      share.fromUserId,
-      share.fromDisplayName,
-      share.toUserId,
-      JSON.stringify(share),
-      createdAt,
-    )
-    .run();
-
-  // Store PDF in 512 KB chunks for reliable free D1 persistence
-  const chunkStmts: D1PreparedStatement[] = [];
-  for (let offset = 0, idx = 0; offset < pdfBytes.byteLength; offset += PDF_CHUNK_BYTES, idx++) {
-    const slice = pdfBytes.slice(offset, Math.min(pdfBytes.byteLength, offset + PDF_CHUNK_BYTES));
-    chunkStmts.push(
-      db
-        .prepare('INSERT INTO share_pdf_chunks (share_id, chunk_idx, data) VALUES (?, ?, ?)')
-        .bind(share.id, idx, slice),
-    );
-  }
-  // Batch in groups of 10 statements to stay well within D1 limits
-  for (let i = 0; i < chunkStmts.length; i += 10) {
-    await db.batch(chunkStmts.slice(i, i + 10));
-  }
+  await storeShare(db, share, pdfBytes);
 
   return Response.json({ share }, { status: 201 });
 }
@@ -366,4 +375,104 @@ export async function handleDismissShare(
     db.prepare('DELETE FROM shares WHERE id = ?').bind(shareId),
   ]);
   return Response.json({ ok: true });
+}
+
+// ── Share-sheet drop box ──────────────────────────────────────────────────
+// iPadOS doesn't let web apps appear in the share sheet, so an Apple Shortcut posts the file
+// here instead. Each device has a random drop key (the URL is the secret); Folio picks up
+// what's waiting whenever it's open and imports it.
+
+const DROP_KEY_RE = /^[A-Za-z0-9_-]{20,64}$/;
+const dropOwner = (key: string) => `drop:${key}`;
+
+function titleFromFilename(name: string): string {
+  const base = name.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
+  const cleaned = base.replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return cleaned || 'Shared Score';
+}
+
+function sniffKind(bytes: Uint8Array): 'pdf' | 'image' | null {
+  const b = bytes;
+  if (b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46) return 'pdf'; // %PDF
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image'; // PNG
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image'; // JPEG
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57) return 'image'; // WEBP
+  return null;
+}
+
+/** POST /api/drop/:key: a PDF or image as a form file field, or as the raw request body. */
+export async function handleDropUpload(key: string, req: Request, db: D1Database): Promise<Response> {
+  if (!DROP_KEY_RE.test(key)) {
+    return new Response('This Folio link is not valid. Copy it again from Folio.', { status: 400 });
+  }
+
+  let bytes: Uint8Array;
+  let name = req.headers.get('X-Folio-Name') ?? new URL(req.url).searchParams.get('name') ?? '';
+  const type = req.headers.get('Content-Type') ?? '';
+  if (type.startsWith('multipart/form-data')) {
+    const form = await req.formData();
+    let file: File | null = null;
+    for (const value of form.values()) {
+      if (typeof value !== 'string') {
+        file = value as File;
+        break;
+      }
+    }
+    if (!file) return new Response('No file was attached.', { status: 400 });
+    bytes = new Uint8Array(await file.arrayBuffer());
+    name = name || file.name;
+  } else {
+    bytes = new Uint8Array(await req.arrayBuffer());
+  }
+
+  if (bytes.byteLength === 0) return new Response('The file was empty.', { status: 400 });
+  if (bytes.byteLength > MAX_SHARE_PDF_BYTES) {
+    return new Response('That file is over 20 MB, too big to send to Folio this way.', { status: 413 });
+  }
+  if (!sniffKind(bytes)) {
+    return new Response('Folio can only take PDFs and images (PNG, JPEG, WebP).', { status: 415 });
+  }
+
+  const createdAt = Date.now();
+  const share = {
+    id: crypto.randomUUID(),
+    fromUserId: 'share-sheet',
+    fromDisplayName: 'Share sheet',
+    toUserId: dropOwner(key),
+    title: titleFromFilename(name),
+    composer: '',
+    arranger: '',
+    artist: '',
+    tags: [] as string[],
+    pageCount: 1,
+    layoutJson: {},
+    annotationsJson: { strokes: [], stickers: [] },
+    jumpMarkersJson: [],
+    createdAt,
+  };
+  await storeShare(db, share, bytes);
+
+  return new Response(`Sent "${share.title}" to Folio. Open Folio to see it in your library.`, {
+    status: 201,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+  });
+}
+
+/** GET /api/drop/:key: what's waiting to be imported (oldest first). */
+export async function handleListDrops(key: string, db: D1Database): Promise<Response> {
+  if (!DROP_KEY_RE.test(key)) return Response.json({ error: 'Invalid drop key' }, { status: 400 });
+  const rows = await db
+    .prepare('SELECT id, meta_json FROM shares WHERE to_user_id = ? ORDER BY created_at ASC LIMIT 20')
+    .bind(dropOwner(key))
+    .all<ShareRow>();
+  const drops = (rows.results ?? [])
+    .map((r) => {
+      try {
+        return JSON.parse(r.meta_json);
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+  return Response.json({ drops });
 }

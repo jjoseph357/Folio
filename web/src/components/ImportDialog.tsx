@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { rememberUserTags } from '../storage/tagLibrary';
+import { ShareSheetSetup } from './ShareSheetSetup';
 
 export interface BatchImportResult {
   importedCount: number;
@@ -32,6 +33,8 @@ interface ImportDialogProps {
     onProgress: (msg: string) => void,
   ) => Promise<BatchImportResult>;
   onClose: () => void;
+  /** Whether Folio's server is reachable (the share-sheet shortcut goes through it). */
+  serverOnline?: boolean;
 }
 
 export const ImportDialog: React.FC<ImportDialogProps> = ({
@@ -40,6 +43,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
   onTagsChanged,
   onImportBatch,
   onClose,
+  serverOnline = true,
 }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -355,6 +359,8 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
               </button>
             ))}
         </div>
+
+        <ShareSheetSetup serverOnline={serverOnline} />
 
         {error && (
           <div className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
