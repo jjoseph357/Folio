@@ -24,7 +24,8 @@ export const AnnotatedThumbnail: React.FC<AnnotatedThumbnailProps> = ({
   pageNumber = 1,
   className = '',
 }) => {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const behindCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const hasMarks =
     annotationsVisible &&
@@ -36,18 +37,35 @@ export const AnnotatedThumbnail: React.FC<AnnotatedThumbnailProps> = ({
     );
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !hasMarks || !annotations) return;
+    if (!hasMarks || !annotations) return;
     const w = 480;
     const h = 640;
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
+
+    const behindCanvas = behindCanvasRef.current;
+    if (behindCanvas) {
+      if (behindCanvas.width !== w || behindCanvas.height !== h) {
+        behindCanvas.width = w;
+        behindCanvas.height = h;
+      }
+      const bctx = behindCanvas.getContext('2d');
+      if (bctx) {
+        bctx.clearRect(0, 0, w, h);
+        drawPageAnnotationsOnCtx(bctx, annotations, pageNumber, w, h, 'behind');
+      }
     }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, w, h);
-    drawPageAnnotationsOnCtx(ctx, annotations, pageNumber, w, h);
+
+    const overCanvas = overCanvasRef.current;
+    if (overCanvas) {
+      if (overCanvas.width !== w || overCanvas.height !== h) {
+        overCanvas.width = w;
+        overCanvas.height = h;
+      }
+      const octx = overCanvas.getContext('2d');
+      if (octx) {
+        octx.clearRect(0, 0, w, h);
+        drawPageAnnotationsOnCtx(octx, annotations, pageNumber, w, h, 'over');
+      }
+    }
   }, [hasMarks, annotations, pageNumber]);
 
   return (
@@ -67,11 +85,17 @@ export const AnnotatedThumbnail: React.FC<AnnotatedThumbnailProps> = ({
         </div>
       )}
       {hasMarks && (
-        <canvas
-          ref={canvasRef}
-          className="pointer-events-none absolute inset-0 h-full w-full"
-          style={{ mixBlendMode: 'multiply' }}
-        />
+        <>
+          <canvas
+            ref={behindCanvasRef}
+            className="pointer-events-none absolute inset-0 h-full w-full"
+            style={{ mixBlendMode: 'multiply' }}
+          />
+          <canvas
+            ref={overCanvasRef}
+            className="pointer-events-none absolute inset-0 h-full w-full"
+          />
+        </>
       )}
     </div>
   );

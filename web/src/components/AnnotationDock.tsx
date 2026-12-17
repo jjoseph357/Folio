@@ -21,6 +21,7 @@ import {
 import {
   STICKER_PRESETS,
   type AnnotationMode,
+  type InkLayer,
   type StickerPreset,
 } from '../types/score';
 
@@ -33,6 +34,8 @@ interface AnnotationDockProps {
   onColorChange: (color: string) => void;
   width: number;
   onWidthChange: (width: number) => void;
+  inkLayer: InkLayer;
+  onInkLayerChange: (layer: InkLayer) => void;
   eraserMode: EraserMode;
   onEraserModeChange: (mode: EraserMode) => void;
   eraserRadius: number;
@@ -155,6 +158,8 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
   onColorChange,
   width,
   onWidthChange,
+  inkLayer,
+  onInkLayerChange,
   eraserMode,
   onEraserModeChange,
   eraserRadius,
@@ -430,6 +435,42 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
           onClick={(e) => e.stopPropagation()}
           className="pointer-events-auto flex max-w-[min(96vw,780px)] flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3.5 py-2 shadow-lg backdrop-blur-md"
         >
+          {/* Pen / Pencil Layer Switch: Behind Notes (default) vs Over Notes */}
+          {(mode === 'pen' || mode === 'pencil') && (
+            <>
+              <div
+                className="flex items-center gap-0.5 rounded-full bg-[var(--bg-elevated)] p-0.5"
+                title="Choose whether pen & pencil ink blends behind printed notes or writes opaquely over the score"
+              >
+                <button
+                  type="button"
+                  onClick={() => onInkLayerChange('behind')}
+                  aria-pressed={inkLayer === 'behind'}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    inkLayer === 'behind'
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Behind Notes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onInkLayerChange('over')}
+                  aria-pressed={inkLayer === 'over'}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    inkLayer === 'over'
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Over Notes
+                </button>
+              </div>
+              <div className="h-4 w-px bg-[var(--border-subtle)]" />
+            </>
+          )}
+
           {/* Eraser Mode Switch: Whole Stroke vs Partial Area */}
           {mode === 'eraser' && (
             <>

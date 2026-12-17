@@ -50,6 +50,7 @@ import {
   STICKER_PRESETS,
   type AnnotationMode,
   type BeatAccent,
+  type InkLayer,
   type InkStroke,
   type JumpMarker,
   type LayoutConfig,
@@ -168,6 +169,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [annotationMode, setAnnotationMode] = useState<AnnotationMode>('off');
   const [strokeColor, setStrokeColor] = useState('#dc2626');
   const [strokeWidth, setStrokeWidth] = useState(0.0042);
+  const [inkLayer, setInkLayer] = useState<InkLayer>(() => {
+    try {
+      return localStorage.getItem('folio-ink-layer-v1') === 'over' ? 'over' : 'behind';
+    } catch {
+      return 'behind';
+    }
+  });
   const [eraserMode, setEraserMode] = useState<EraserMode>('area');
   const [eraserRadius, setEraserRadius] = useState(0.022);
   const [pencilOnly, setPencilOnly] = useState<boolean>(() => {
@@ -177,6 +185,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       return false;
     }
   });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('folio-ink-layer-v1', inkLayer);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [inkLayer]);
 
   useEffect(() => {
     try {
@@ -1693,6 +1709,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 annotationMode={annotationMode}
                 strokeColor={strokeColor}
                 strokeWidth={strokeWidth}
+                inkLayer={inkLayer}
                 eraserMode={eraserMode}
                 eraserRadius={eraserRadius}
                 pencilOnly={pencilOnly}
@@ -2010,6 +2027,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           onColorChange={setStrokeColor}
           width={strokeWidth}
           onWidthChange={setStrokeWidth}
+          inkLayer={inkLayer}
+          onInkLayerChange={setInkLayer}
           eraserMode={eraserMode}
           onEraserModeChange={setEraserMode}
           eraserRadius={eraserRadius}

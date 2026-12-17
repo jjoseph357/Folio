@@ -62,6 +62,7 @@ export interface PrefetchPlan {
 }
 
 export type StrokeTool = 'pen' | 'pencil' | 'highlighter';
+export type InkLayer = 'behind' | 'over';
 
 export interface InkPoint {
   x: number;
@@ -76,6 +77,8 @@ export interface InkStroke {
   color: string;
   width: number;
   opacity: number;
+  /** 'behind' (default multiply blend behind black notes) or 'over' (opaque above score) */
+  layer?: InkLayer;
   points: InkPoint[];
 }
 

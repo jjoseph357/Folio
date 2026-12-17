@@ -264,18 +264,24 @@ export function drawPageAnnotationsOnCtx(
   pageNumber: number,
   w: number,
   h: number,
+  layerFilter: 'all' | 'behind' | 'over' = 'all',
 ) {
   const pageStrokes = annotations.strokes.filter((s) => s.page === pageNumber);
-  const pageStickers = annotations.stickers.filter((s) => s.page === pageNumber);
-  const pageLabels = (annotations.textLabels ?? []).filter((t) => t.page === pageNumber);
   for (const stroke of pageStrokes) {
+    const isOver = stroke.tool !== 'highlighter' && stroke.layer === 'over';
+    if (layerFilter === 'behind' && isOver) continue;
+    if (layerFilter === 'over' && !isOver) continue;
     drawStrokeOnCtx(ctx, stroke, w, h);
   }
-  if (pageStickers.length > 0) {
-    drawStickersOnCtx(ctx, pageStickers, w, h);
-  }
-  if (pageLabels.length > 0) {
-    drawTextLabelsOnCtx(ctx, pageLabels, w, h);
+  if (layerFilter !== 'behind') {
+    const pageStickers = annotations.stickers.filter((s) => s.page === pageNumber);
+    const pageLabels = (annotations.textLabels ?? []).filter((t) => t.page === pageNumber);
+    if (pageStickers.length > 0) {
+      drawStickersOnCtx(ctx, pageStickers, w, h);
+    }
+    if (pageLabels.length > 0) {
+      drawTextLabelsOnCtx(ctx, pageLabels, w, h);
+    }
   }
 }
 
