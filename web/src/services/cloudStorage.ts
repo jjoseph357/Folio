@@ -6,6 +6,7 @@ export interface CloudFile {
   mimeType: string;
   sizeBytes?: number;
   modifiedAt?: string;
+  thumbnailUrl?: string;
 }
 
 export interface CloudAccount {
@@ -373,7 +374,7 @@ export async function listCloudScores(
     }
     const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
       qParts.join(' and '),
-    )}&fields=files(id,name,mimeType,size,modifiedTime)&pageSize=50&orderBy=modifiedTime desc`;
+    )}&fields=files(id,name,mimeType,size,modifiedTime,thumbnailLink)&pageSize=50&orderBy=modifiedTime desc`;
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -389,6 +390,7 @@ export async function listCloudScores(
       mimeType: f.mimeType,
       sizeBytes: f.size ? Number(f.size) : undefined,
       modifiedAt: f.modifiedTime,
+      thumbnailUrl: f.thumbnailLink ? f.thumbnailLink.replace(/=s\d+$/, '=s400') : undefined,
     }));
   }
 
@@ -450,6 +452,53 @@ export async function listCloudScores(
       sizeBytes: typeof f.size === 'number' ? f.size : undefined,
       modifiedAt: typeof f.server_modified === 'string' ? f.server_modified : undefined,
     }));
+}
+
+export async function fetchDropboxThumbnails(
+  filePaths: string[],
+): Promise<Record<string, string>> {
+  const token = getStoredToken('dropbox');
+  if (!token || filePaths.length === 0) return {};
+
+  const out: Record<string, string> = {};
+  // Dropbox get_thumbnail_batch accepts up to 25 entries per call
+  const batches = [filePaths.slice(0, 25), filePaths.slice(25, 50)].filter((b) => b.length > 0);
+
+  for (const batch of batches) {
+    try {
+      const res = await fetch('https://content.dropboxapi.com/2/files/get_thumbnail_batch', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          entries: batch.map((path) => ({
+            path,
+            format: 'jpeg',
+            size: 'w256h256',
+            mode: 'fitone_bestfit',
+          })),
+        }),
+      });
+      if (!res.ok) continue;
+      const data = (await res.json()) as {
+        entries?: Array<{
+          '.tag'?: string;
+          metadata?: { path_lower?: string };
+          thumbnail?: string;
+        }>;
+      };
+      for (const entry of data.entries ?? []) {
+        if (entry['.tag'] === 'success' && entry.metadata?.path_lower && entry.thumbnail) {
+          out[entry.metadata.path_lower] = `data:image/jpeg;base64,${entry.thumbnail}`;
+        }
+      }
+    } catch {
+      // Ignore individual batch failures
+    }
+  }
+  return out;
 }
 
 export async function downloadCloudFile(

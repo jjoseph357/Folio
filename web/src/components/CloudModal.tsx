@@ -22,6 +22,7 @@ import {
   disconnectCloud,
   downloadCloudFile,
   fetchCloudAccount,
+  fetchDropboxThumbnails,
   getEffectiveClientId,
   getOAuthRedirectUri,
   getStoredAccount,
@@ -62,6 +63,12 @@ function safePdfFilename(score: ScoreRecord): string {
   return `${base || 'score'}.pdf`;
 }
 
+function formatFileSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
 export const CloudModal: React.FC<CloudModalProps> = ({
   open,
   initialProvider,
@@ -84,6 +91,8 @@ export const CloudModal: React.FC<CloudModalProps> = ({
 
   const [query, setQuery] = useState('');
   const [files, setFiles] = useState<CloudFile[]>([]);
+  const [dropboxThumbs, setDropboxThumbs] = useState<Record<string, string>>({});
+  const [failedThumbs, setFailedThumbs] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
 
@@ -152,9 +161,15 @@ export const CloudModal: React.FC<CloudModalProps> = ({
 
     setLoading(true);
     setError(null);
+    setFailedThumbs(new Set());
     try {
       const list = await listCloudScores(p, q);
       setFiles(list);
+      if (p === 'dropbox' && list.length > 0) {
+        fetchDropboxThumbnails(list.map((f) => f.id))
+          .then((map) => setDropboxThumbs((prev) => ({ ...prev, ...map })))
+          .catch(() => undefined);
+      }
     } catch (err) {
       if (!isCloudConnected(p)) {
         setConnected(false);
@@ -314,7 +329,7 @@ export const CloudModal: React.FC<CloudModalProps> = ({
       {...({ closedby: 'any' } as Record<string, string>)}
       aria-labelledby="cloud-dialog-title"
       onClose={onClose}
-      className="folio-dialog !max-h-[90vh] !max-w-[min(94vw,640px)]"
+      className="folio-dialog !max-h-[90vh] !max-w-[min(95vw,760px)]"
     >
       <div className="flex max-h-[90vh] flex-col gap-4 p-5 sm:p-6">
         {/* Header */}
@@ -646,55 +661,95 @@ export const CloudModal: React.FC<CloudModalProps> = ({
                   </button>
                 </div>
 
-                <div className="flex min-h-[210px] flex-1 flex-col gap-1.5 overflow-y-auto">
+                <div className="min-h-[240px] flex-1 overflow-y-auto pr-0.5">
                   {loading ? (
-                    <div className="flex flex-1 items-center justify-center py-10 text-xs text-[var(--text-muted)]">
+                    <div className="flex items-center justify-center py-12 text-xs text-[var(--text-muted)]">
                       <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading files…
                     </div>
                   ) : files.length === 0 ? (
-                    <p className="py-10 text-center text-xs text-[var(--text-muted)]">
+                    <p className="py-12 text-center text-xs text-[var(--text-muted)]">
                       No PDF or image files found in {providerLabel}.
                     </p>
                   ) : (
-                    files.map((f) => {
-                      const busy = importingId === f.id;
-                      const done = importedIds.has(f.id);
-                      const isImg = f.mimeType.startsWith('image/');
-                      return (
-                        <div
-                          key={f.id}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2"
-                        >
-                          <span className="flex min-w-0 items-center gap-2 text-xs">
-                            {isImg ? (
-                              <ImageIcon className="h-4 w-4 shrink-0 text-[var(--accent)]" />
-                            ) : (
-                              <FileText className="h-4 w-4 shrink-0 text-[var(--accent)]" />
-                            )}
-                            <span className="truncate font-medium">{f.name}</span>
-                          </span>
-                          <button
-                            type="button"
-                            disabled={Boolean(importingId)}
-                            onClick={() => handleImport(f)}
-                            className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all active:scale-95 disabled:opacity-40 ${
-                              done
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
-                            }`}
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                      {files.map((f) => {
+                        const busy = importingId === f.id;
+                        const done = importedIds.has(f.id);
+                        const isImg = f.mimeType.startsWith('image/');
+                        const thumbSrc =
+                          !failedThumbs.has(f.id)
+                            ? f.thumbnailUrl || dropboxThumbs[f.id]
+                            : undefined;
+                        const sizeText = formatFileSize(f.sizeBytes);
+                        return (
+                          <div
+                            key={f.id}
+                            className="flex flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] transition-colors hover:border-[var(--accent)]/50"
                           >
-                            {busy ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : done ? (
-                              <Check className="h-3.5 w-3.5" />
-                            ) : (
-                              <Download className="h-3.5 w-3.5" />
-                            )}
-                            {done ? 'Imported' : 'Import'}
-                          </button>
-                        </div>
-                      );
-                    })
+                            {/* File Page 1 / Image Thumbnail */}
+                            <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#f7f5ef] dark:bg-[#14161b]">
+                              {thumbSrc ? (
+                                <img
+                                  src={thumbSrc}
+                                  alt={f.name}
+                                  loading="lazy"
+                                  referrerPolicy="no-referrer"
+                                  onError={() =>
+                                    setFailedThumbs((prev) => new Set(prev).add(f.id))
+                                  }
+                                  className="h-full w-full object-cover object-top"
+                                />
+                              ) : (
+                                <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-[var(--text-muted)]">
+                                  {isImg ? (
+                                    <ImageIcon className="h-7 w-7 text-[var(--accent)] opacity-75" />
+                                  ) : (
+                                    <FileText className="h-7 w-7 text-[var(--accent)] opacity-75" />
+                                  )}
+                                  <span className="text-[10px] font-medium uppercase tracking-wide opacity-65">
+                                    {isImg ? 'Image' : 'PDF'}
+                                  </span>
+                                </div>
+                              )}
+                              {sizeText && (
+                                <span className="absolute right-1.5 bottom-1.5 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                                  {sizeText}
+                                </span>
+                              )}
+                            </div>
+
+                            {/* File Name & Import Button */}
+                            <div className="flex flex-1 flex-col justify-between gap-2 p-2.5">
+                              <p
+                                title={f.name}
+                                className="line-clamp-2 text-xs font-medium leading-snug text-[var(--text-primary)]"
+                              >
+                                {f.name}
+                              </p>
+                              <button
+                                type="button"
+                                disabled={Boolean(importingId)}
+                                onClick={() => handleImport(f)}
+                                className={`inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+                                  done
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
+                                }`}
+                              >
+                                {busy ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : done ? (
+                                  <Check className="h-3.5 w-3.5" />
+                                ) : (
+                                  <Download className="h-3.5 w-3.5" />
+                                )}
+                                {done ? 'Imported' : 'Import'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
               </>
@@ -737,19 +792,32 @@ export const CloudModal: React.FC<CloudModalProps> = ({
                       return (
                         <div
                           key={s.id}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2"
+                          className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2"
                         >
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-semibold">{s.title}</p>
-                            <p className="truncate text-[11px] text-[var(--text-muted)]">
-                              {[
-                                s.composer,
-                                `${s.pageCount}p`,
-                                markCount > 0 ? `${markCount} marks` : '',
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </p>
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <div className="flex h-11 w-8 shrink-0 items-center justify-center overflow-hidden rounded border border-[var(--border-subtle)] bg-[#fcfbf7]">
+                              {s.thumbnailDataUrl ? (
+                                <img
+                                  src={s.thumbnailDataUrl}
+                                  alt={s.title}
+                                  className="h-full w-full object-cover object-top"
+                                />
+                              ) : (
+                                <FileText className="h-4 w-4 text-[var(--accent)]" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-semibold">{s.title}</p>
+                              <p className="truncate text-[11px] text-[var(--text-muted)]">
+                                {[
+                                  s.composer,
+                                  `${s.pageCount}p`,
+                                  markCount > 0 ? `${markCount} marks` : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                            </div>
                           </div>
                           <button
                             type="button"
