@@ -629,7 +629,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     <div
       ref={containerRef}
       style={{ width: `${fitWidth}px`, height: `${fitHeight}px` }}
-      className={`relative shrink-0 overflow-hidden bg-[#fcfbf7] shadow-[0_12px_36px_rgba(0,0,0,0.22)] ${
+      className={`relative shrink-0 overflow-hidden bg-[#fcfbf7] ${
         spreadPosition === 'single'
           ? 'rounded-[6px] ring-1 ring-black/10 dark:ring-white/10'
           : spreadOrientation === 'vertical'

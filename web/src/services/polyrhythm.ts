@@ -16,6 +16,8 @@ export const POLYRHYTHM_PRESETS: PolyrhythmPreset[] = [
   { id: '7-4', top: 7, bottom: 4, label: '7 : 4' },
 ];
 
+import { ensurePlaybackAudioContext } from './metronome';
+
 export interface PolyrhythmConfig {
   /** Right hand / top voice divisions per cycle (2..11) */
   top: number;
@@ -160,12 +162,7 @@ export class PolyrhythmEngine {
 
   start(): void {
     if (this.running) return;
-    if (!this.ctx) {
-      this.ctx = new AudioContext();
-    }
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => undefined);
-    }
+    this.ctx = ensurePlaybackAudioContext(this.ctx);
     this.running = true;
     this.cycleCount = 0;
     this.nextStepIndex = 0;
@@ -173,6 +170,7 @@ export class PolyrhythmEngine {
     this.cycleStartTime = this.ctx.currentTime + 0.05;
     this.nextStepTime = this.cycleStartTime;
     this.schedulerId = window.setInterval(() => this.schedule(), 25);
+    this.schedule();
   }
 
   stop(): void {
@@ -193,6 +191,13 @@ export class PolyrhythmEngine {
 
   private schedule(): void {
     if (!this.running || !this.ctx) return;
+    if (this.ctx.state !== 'running') {
+      this.ctx.resume().catch(() => undefined);
+    }
+    if (this.nextStepTime < this.ctx.currentTime - 0.15) {
+      this.nextStepTime = this.ctx.currentTime + 0.03;
+      this.cycleStartTime = this.nextStepTime;
+    }
     const lookaheadSec = 0.11;
 
     while (this.nextStepTime < this.ctx.currentTime + lookaheadSec) {

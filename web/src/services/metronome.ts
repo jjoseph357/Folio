@@ -8,6 +8,44 @@ export interface MetronomeTickInfo {
 }
 
 /**
+ * Unlocks Web Audio on iOS/iPadOS Safari & standalone Home Screen Web Apps:
+ * 1. Switches Safari's AudioSession to 'playback' so clicks play even when Silent Mode is on.
+ * 2. Resumes both 'suspended' and iOS-specific 'interrupted' AudioContext states.
+ * 3. Plays a 1-sample silent buffer synchronously inside the tap gesture to wake hardware audio.
+ */
+export function ensurePlaybackAudioContext(existing: AudioContext | null): AudioContext {
+  try {
+    const nav = navigator as Navigator & { audioSession?: { type: string } };
+    if (nav.audioSession && nav.audioSession.type !== 'playback') {
+      nav.audioSession.type = 'playback';
+    }
+  } catch {
+    // AudioSession API not supported on this browser
+  }
+
+  const AudioCtxCtor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  const ctx = existing && existing.state !== 'closed' ? existing : new AudioCtxCtor();
+
+  if (ctx.state !== 'running') {
+    ctx.resume().catch(() => undefined);
+  }
+
+  try {
+    const silent = ctx.createBuffer(1, 1, 22050);
+    const src = ctx.createBufferSource();
+    src.buffer = silent;
+    src.connect(ctx.destination);
+    src.start(0);
+  } catch {
+    // Non-fatal
+  }
+
+  return ctx;
+}
+
+/**
  * Sample-accurate Web Audio API lookahead metronome (zero timer drift, 100% offline, 0% idle CPU).
  */
 export class MetronomeEngine {
@@ -34,16 +72,12 @@ export class MetronomeEngine {
 
   start(): void {
     if (this.running) return;
-    if (!this.ctx) {
-      this.ctx = new AudioContext();
-    }
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => undefined);
-    }
+    this.ctx = ensurePlaybackAudioContext(this.ctx);
     this.running = true;
     this.currentStep = 0;
     this.nextNoteTime = this.ctx.currentTime + 0.04;
     this.schedulerId = window.setInterval(() => this.schedule(), 25);
+    this.schedule();
   }
 
   stop(): void {
@@ -64,6 +98,13 @@ export class MetronomeEngine {
 
   private schedule(): void {
     if (!this.running || !this.ctx) return;
+    if (this.ctx.state !== 'running') {
+      this.ctx.resume().catch(() => undefined);
+    }
+    // Re-anchor cleanly if iOS paused the AudioContext clock while resuming or backgrounded
+    if (this.nextNoteTime < this.ctx.currentTime - 0.15) {
+      this.nextNoteTime = this.ctx.currentTime + 0.03;
+    }
     const lookaheadSec = 0.1;
     while (this.nextNoteTime < this.ctx.currentTime + lookaheadSec) {
       const sub = Math.max(1, this.config.subdivision);
