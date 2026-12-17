@@ -391,36 +391,114 @@ function titleFromFilename(name: string): string {
   return cleaned || 'Shared Score';
 }
 
-function sniffKind(bytes: Uint8Array): 'pdf' | 'image' | null {
+function findPdfHeaderOffset(bytes: Uint8Array): number {
+  const limit = Math.min(bytes.byteLength - 4, 1024);
+  for (let i = 0; i <= limit; i++) {
+    if (
+      bytes[i] === 0x25 &&
+      bytes[i + 1] === 0x50 &&
+      bytes[i + 2] === 0x44 &&
+      bytes[i + 3] === 0x46
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function sniffKind(bytes: Uint8Array): { kind: 'pdf' | 'image'; sliceOffset: number } | null {
   const b = bytes;
-  if (b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46) return 'pdf'; // %PDF
-  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image'; // PNG
-  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image'; // JPEG
-  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57) return 'image'; // WEBP
+  if (b.byteLength < 12) return null;
+  const pdfOff = findPdfHeaderOffset(b);
+  if (pdfOff >= 0) return { kind: 'pdf', sliceOffset: pdfOff };
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) {
+    return { kind: 'image', sliceOffset: 0 }; // PNG
+  }
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) {
+    return { kind: 'image', sliceOffset: 0 }; // JPEG
+  }
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57) {
+    return { kind: 'image', sliceOffset: 0 }; // WEBP
+  }
   return null;
 }
 
-/** POST /api/drop/:key: a PDF or image as a form file field, or as the raw request body. */
+function extractHttpUrl(bytes: Uint8Array): string | null {
+  if (bytes.byteLength === 0 || bytes.byteLength > 4096) return null;
+  const text = new TextDecoder().decode(bytes).trim();
+  const match = text.match(/https?:\/\/[^\s<>"'()]+/i);
+  if (!match) return null;
+  try {
+    const parsed = new URL(match[0]);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+/** POST /api/drop/:key: a PDF or image as a form file field, raw request body, or a shared URL. */
 export async function handleDropUpload(key: string, req: Request, db: D1Database): Promise<Response> {
   if (!DROP_KEY_RE.test(key)) {
     return new Response('This Folio link is not valid. Copy it again from Folio.', { status: 400 });
   }
 
-  let bytes: Uint8Array;
+  let bytes: Uint8Array = new Uint8Array(0);
   let name = req.headers.get('X-Folio-Name') ?? new URL(req.url).searchParams.get('name') ?? '';
-  const type = req.headers.get('Content-Type') ?? '';
-  if (type.startsWith('multipart/form-data')) {
+  let receivedMime = req.headers.get('Content-Type') ?? '';
+
+  if (receivedMime.toLowerCase().startsWith('multipart/form-data')) {
     const form = await req.formData();
-    let file: File | null = null;
+    let fallbackBytes: Uint8Array | null = null;
+    let fallbackName = '';
+    let fallbackMime = '';
+    let foundUrl: string | null = null;
+
     for (const value of form.values()) {
-      if (typeof value !== 'string') {
-        file = value as File;
+      if (typeof value === 'string') {
+        if (!foundUrl) {
+          foundUrl = extractHttpUrl(new TextEncoder().encode(value));
+        }
+        continue;
+      }
+      const file = value as File;
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (sniffKind(buf)) {
+        bytes = buf;
+        name = name || file.name;
+        receivedMime = file.type || receivedMime;
         break;
       }
+      if (!fallbackBytes || buf.byteLength > fallbackBytes.byteLength) {
+        fallbackBytes = buf;
+        fallbackName = file.name;
+        fallbackMime = file.type || '';
+      }
     }
-    if (!file) return new Response('No file was attached.', { status: 400 });
-    bytes = new Uint8Array(await file.arrayBuffer());
-    name = name || file.name;
+
+    if (bytes.byteLength === 0 && fallbackBytes) {
+      bytes = fallbackBytes;
+      name = name || fallbackName;
+      receivedMime = fallbackMime || receivedMime;
+    }
+    if (bytes.byteLength === 0 && foundUrl) {
+      bytes = new TextEncoder().encode(foundUrl);
+      receivedMime = 'text/uri-list';
+    }
+    if (bytes.byteLength === 0) {
+      return new Response('No file was attached.', { status: 400 });
+    }
   } else {
     bytes = new Uint8Array(await req.arrayBuffer());
   }
@@ -429,8 +507,60 @@ export async function handleDropUpload(key: string, req: Request, db: D1Database
   if (bytes.byteLength > MAX_SHARE_PDF_BYTES) {
     return new Response('That file is over 20 MB, too big to send to Folio this way.', { status: 413 });
   }
-  if (!sniffKind(bytes)) {
-    return new Response('Folio can only take PDFs and images (PNG, JPEG, WebP).', { status: 415 });
+
+  let detected = sniffKind(bytes);
+
+  // If iPadOS Share Sheet passed a URL (e.g. a PDF open in Safari), fetch the file automatically
+  if (!detected) {
+    const sharedUrl = extractHttpUrl(bytes);
+    if (sharedUrl) {
+      try {
+        const fetched = await fetch(sharedUrl, {
+          redirect: 'follow',
+          headers: { 'User-Agent': 'Folio-SheetMusic/1.0' },
+        });
+        if (fetched.ok) {
+          const fetchedBuf = new Uint8Array(await fetched.arrayBuffer());
+          if (fetchedBuf.byteLength > 0 && fetchedBuf.byteLength <= MAX_SHARE_PDF_BYTES) {
+            const fetchedKind = sniffKind(fetchedBuf);
+            if (fetchedKind) {
+              bytes = fetchedBuf;
+              detected = fetchedKind;
+              if (!name) {
+                const urlPath = new URL(fetched.url || sharedUrl).pathname;
+                const seg = decodeURIComponent(urlPath.split('/').pop() ?? '');
+                if (seg) name = seg;
+              }
+            }
+          }
+        }
+      } catch {
+        // Fall through to helpful error below
+      }
+    }
+  }
+
+  if (!detected) {
+    const preview = new TextDecoder()
+      .decode(bytes.slice(0, 64))
+      .replace(/[^\x20-\x7e]+/g, ' ')
+      .trim()
+      .slice(0, 48);
+    const detail = [
+      receivedMime ? receivedMime.split(';')[0] : 'unknown type',
+      `${bytes.byteLength} B`,
+      preview ? `"${preview}"` : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
+    return new Response(
+      `Folio received ${detail} instead of a PDF/image. In Shortcuts, set Request Body to File (Shortcut Input).`,
+      { status: 415, headers: { 'Content-Type': 'text/plain; charset=utf-8' } },
+    );
+  }
+
+  if (detected.sliceOffset > 0) {
+    bytes = bytes.slice(detected.sliceOffset);
   }
 
   const createdAt = Date.now();
