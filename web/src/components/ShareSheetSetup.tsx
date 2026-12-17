@@ -17,7 +17,7 @@ import { dropUrl, fetchDrops, getDropKey, resetDropKey } from '../services/dropB
  * device's private link and opens the Shortcut—users just tap "Add Shortcut" and tap the
  * "Send to Folio" tile once to connect automatically without switching back to Folio.
  */
-const ICLOUD_SHORTCUT_URL = 'https://www.icloud.com/shortcuts/fb39da6fc316478e8591d860fffa0adc';
+const ICLOUD_SHORTCUT_URL = 'https://www.icloud.com/shortcuts/dde96d58d5a841f99c81905543472030';
 
 export const ShareSheetSetup: React.FC<{ serverOnline: boolean }> = ({ serverOnline }) => {
   const [key, setKey] = useState(() => getDropKey());
