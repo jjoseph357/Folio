@@ -109,6 +109,36 @@ export function hasEnvClientId(provider: CloudProvider): boolean {
  * Returns the provider that just finished signing in, if any.
  */
 export function handleOAuthCallbackIfPresent(): CloudProvider | null {
+  const hashParams = window.location.hash
+    ? new URLSearchParams(window.location.hash.slice(1))
+    : null;
+  const searchParams = window.location.search
+    ? new URLSearchParams(window.location.search.slice(1))
+    : null;
+
+  // Handle OAuth error redirects cleanly (e.g. access_denied) so popup never leaves opener spinning
+  const oauthError = hashParams?.get('error') || searchParams?.get('error');
+  const errorState = hashParams?.get('state') || searchParams?.get('state');
+  if (oauthError && (errorState === 'google-drive' || errorState === 'dropbox')) {
+    const desc =
+      hashParams?.get('error_description') ||
+      searchParams?.get('error_description') ||
+      oauthError;
+    if (window.opener && window.opener !== window) {
+      try {
+        window.opener.postMessage(
+          { type: 'folio-oauth-error', provider: errorState, error: desc },
+          window.location.origin,
+        );
+        window.close();
+      } catch {
+        // Ignore cross-window errors
+      }
+    }
+    window.history.replaceState(null, '', window.location.pathname);
+    return null;
+  }
+
   const hash = window.location.hash;
   if (!hash || !hash.includes('access_token=')) return null;
   const params = new URLSearchParams(hash.slice(1));
@@ -156,6 +186,7 @@ export function consumePendingReopenProvider(): CloudProvider | null {
 export function connectCloudProvider(
   provider: CloudProvider,
   clientId: string,
+  options?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<string> {
   const trimmed = clientId.trim();
   if (!trimmed) {
@@ -190,8 +221,12 @@ export function connectCloudProvider(
       // Ignore
     }
     window.location.assign(authUrl);
-    return new Promise(() => {
-      // Page is redirecting
+    return new Promise((_, reject) => {
+      // Safety fallback if navigation is blocked by browser
+      window.setTimeout(
+        () => reject(new Error('Could not open sign-in page. Please try again.')),
+        10000,
+      );
     });
   }
 
@@ -205,30 +240,79 @@ export function connectCloudProvider(
         // Ignore
       }
       window.location.assign(authUrl);
+      window.setTimeout(
+        () => reject(new Error('Sign-in popup was blocked. Please allow popups or try again.')),
+        10000,
+      );
       return;
     }
+
+    let settled = false;
+    const timeoutMs = options?.timeoutMs ?? 90_000;
+
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('message', onMessage);
+      window.clearInterval(poll);
+      window.clearTimeout(timeoutTimer);
+      options?.signal?.removeEventListener('abort', onAbort);
+      fn();
+    };
 
     const onMessage = (ev: MessageEvent) => {
       if (ev.origin !== window.location.origin) return;
       if (ev.data?.type === 'folio-oauth' && ev.data?.provider === provider) {
-        cleanup();
-        storeToken(provider, ev.data.token, ev.data.expiresIn);
-        resolve(ev.data.token);
+        finish(() => {
+          storeToken(provider, ev.data.token, ev.data.expiresIn);
+          resolve(ev.data.token);
+        });
+      } else if (ev.data?.type === 'folio-oauth-error' && ev.data?.provider === provider) {
+        finish(() => {
+          reject(new Error(`Sign-in did not complete: ${ev.data.error || 'access denied'}`));
+        });
       }
+    };
+
+    const onAbort = () => {
+      finish(() => {
+        try {
+          if (!popup.closed) popup.close();
+        } catch {
+          // Ignore cross-origin close restrictions
+        }
+        reject(new Error('CANCELLED'));
+      });
     };
 
     const poll = window.setInterval(() => {
-      if (popup.closed) {
-        cleanup();
-        reject(new Error('Sign-in window was closed before completing authorization.'));
+      try {
+        if (popup.closed) {
+          finish(() => {
+            reject(new Error('Sign-in window was closed before completing authorization.'));
+          });
+        }
+      } catch {
+        // COOP can occasionally throw on popup access; timeout & Cancel button still protect the user
       }
     }, 400);
 
-    const cleanup = () => {
-      window.removeEventListener('message', onMessage);
-      window.clearInterval(poll);
-    };
+    const timeoutTimer = window.setTimeout(() => {
+      finish(() => {
+        try {
+          if (!popup.closed) popup.close();
+        } catch {
+          // Ignore
+        }
+        reject(new Error('Sign-in timed out. Please try again.'));
+      });
+    }, timeoutMs);
 
+    if (options?.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    options?.signal?.addEventListener('abort', onAbort, { once: true });
     window.addEventListener('message', onMessage);
   });
 }

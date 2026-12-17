@@ -74,6 +74,7 @@ export const CloudModal: React.FC<CloudModalProps> = ({
 }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const filePickerRef = useRef<HTMLInputElement | null>(null);
+  const authAbortRef = useRef<AbortController | null>(null);
 
   const [provider, setProvider] = useState<CloudProvider>(initialProvider ?? 'google-drive');
   const [mode, setMode] = useState<ModalMode>('import');
@@ -107,18 +108,32 @@ export const CloudModal: React.FC<CloudModalProps> = ({
     if (initialProvider) setProvider(initialProvider);
   }, [initialProvider]);
 
+  const cancelPendingSignIn = () => {
+    authAbortRef.current?.abort();
+    authAbortRef.current = null;
+    setSigningIn(false);
+  };
+
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open && !dialog.open) {
+      cancelPendingSignIn();
       setError(null);
       setShowSetup(false);
       setSyncProgress(null);
       dialog.showModal();
     } else if (!open && dialog.open) {
+      cancelPendingSignIn();
       dialog.close();
     }
   }, [open]);
+
+  useEffect(() => {
+    return () => {
+      authAbortRef.current?.abort();
+    };
+  }, []);
 
   const loadFiles = async (p: CloudProvider, q = '') => {
     if (!isCloudConnected(p)) {
@@ -153,6 +168,8 @@ export const CloudModal: React.FC<CloudModalProps> = ({
 
   useEffect(() => {
     if (open) {
+      cancelPendingSignIn();
+      setError(null);
       setImportedIds(new Set());
       setUploadedIds(new Set());
       loadFiles(provider, '');
@@ -165,19 +182,31 @@ export const CloudModal: React.FC<CloudModalProps> = ({
       setShowSetup(true);
       return;
     }
+    cancelPendingSignIn();
+    const controller = new AbortController();
+    authAbortRef.current = controller;
     setSigningIn(true);
     try {
-      await connectCloudProvider(provider, effectiveClientId);
+      await connectCloudProvider(provider, effectiveClientId, {
+        signal: controller.signal,
+        timeoutMs: 90_000,
+      });
+      if (authAbortRef.current !== controller) return;
       setShowSetup(false);
       await loadFiles(provider, query);
     } catch (err) {
-      if (err instanceof Error && err.message === 'MISSING_CLIENT_ID') {
+      if (err instanceof Error && err.message === 'CANCELLED') {
+        // User cancelled or switched tabs — keep UI clean and ready to retry
+      } else if (err instanceof Error && err.message === 'MISSING_CLIENT_ID') {
         setShowSetup(true);
       } else {
         setError(err instanceof Error ? err.message : 'Sign-in failed');
       }
     } finally {
-      setSigningIn(false);
+      if (authAbortRef.current === controller) {
+        authAbortRef.current = null;
+        setSigningIn(false);
+      }
     }
   };
 
@@ -382,15 +411,28 @@ export const CloudModal: React.FC<CloudModalProps> = ({
                 type="button"
                 disabled={signingIn}
                 onClick={handleSignIn}
-                className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-5 py-2.5 text-xs font-semibold text-[var(--accent-fg)] shadow-xs hover:opacity-90 active:scale-95 disabled:opacity-50"
+                className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-5 py-2.5 text-xs font-semibold text-[var(--accent-fg)] shadow-xs hover:opacity-90 active:scale-95 disabled:opacity-60"
               >
                 {signingIn ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
                   <LogIn className="h-4 w-4" />
                 )}
-                <span>Sign in with {providerLabel}</span>
+                <span>
+                  {signingIn ? `Waiting for ${providerLabel}…` : `Sign in with ${providerLabel}`}
+                </span>
               </button>
+
+              {signingIn && (
+                <button
+                  type="button"
+                  onClick={cancelPendingSignIn}
+                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Cancel</span>
+                </button>
+              )}
 
               <button
                 type="button"
