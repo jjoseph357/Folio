@@ -174,9 +174,14 @@ dialog.folio-dialog::backdrop {
   display: none;
 }
 
-/* iOS / iPadOS standalone Web App safe-area clearance (status bar, Dynamic Island, Home indicator) */
+/* iOS / iPadOS standalone Web App safe-area clearance (status bar, Dynamic Island, Liquid Glass edge, Home indicator) */
 .safe-pt {
   padding-top: env(safe-area-inset-top, 0px);
+}
+@media (display-mode: standalone) and (pointer: coarse) {
+  .safe-pt {
+    padding-top: calc(env(safe-area-inset-top, 0px) + 18px);
+  }
 }
 .safe-bottom-dock {
   bottom: calc(1rem + env(safe-area-inset-bottom, 0px));

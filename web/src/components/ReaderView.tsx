@@ -1421,8 +1421,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] select-none">
       {!focusMode && (
-        <header className="safe-pt relative z-40 shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-          <div className="flex h-13 items-center gap-1.5 px-2 sm:gap-2 sm:px-3">
+        <>
+          <header className="safe-pt fixed top-0 right-0 left-0 z-40 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+            <div className="flex h-13 items-center gap-1.5 px-2 sm:gap-2 sm:px-3">
           <div className="flex max-w-[44%] shrink-0 items-center gap-1 sm:max-w-[38%] sm:gap-1.5">
             <button
               type="button"
@@ -1692,7 +1693,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             )}
           </div>
           </div>
-        </header>
+          </header>
+          <div aria-hidden="true" className="safe-pt shrink-0">
+            <div className="h-13" />
+          </div>
+        </>
       )}
 
       <main
