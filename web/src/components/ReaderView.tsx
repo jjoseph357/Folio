@@ -92,6 +92,34 @@ interface ReaderViewProps {
   headerAccessory?: React.ReactNode;
 }
 
+type FullscreenDocument = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => void;
+};
+
+/** Real fullscreen where the browser allows it (on iPad it also hides the status bar). */
+function enterSystemFullscreen() {
+  const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
+  const doc = document as FullscreenDocument;
+  if (doc.fullscreenElement || doc.webkitFullscreenElement) return;
+  try {
+    if (el.requestFullscreen) el.requestFullscreen({ navigationUI: 'hide' }).catch(() => undefined);
+    else el.webkitRequestFullscreen?.();
+  } catch {
+    // Not allowed here (e.g. iPhone): Focus Mode still hides the toolbars.
+  }
+}
+
+function exitSystemFullscreen() {
+  const doc = document as FullscreenDocument;
+  try {
+    if (doc.fullscreenElement) doc.exitFullscreen().catch(() => undefined);
+    else if (doc.webkitFullscreenElement) doc.webkitExitFullscreen?.();
+  } catch {
+    // Ignore: nothing to leave.
+  }
+}
+
 export const ReaderView: React.FC<ReaderViewProps> = ({
   score,
   playlists,
@@ -1159,13 +1187,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   }, [score, onUpdateScore, flashHint]);
 
+  const focusModeRef = useRef(focusMode);
   const toggleFocusMode = useCallback(() => {
-    setFocusMode((f) => {
-      const next = !f;
-      if (next) setAnnotationMode('off');
-      return next;
-    });
+    const next = !focusModeRef.current;
+    if (next) {
+      setAnnotationMode('off');
+      // Must run inside the tap/keypress. On iPad this hides the status bar too.
+      enterSystemFullscreen();
+    }
+    setFocusMode(next);
   }, []);
+
+  // However Focus Mode ends (button, Esc, F), leave real fullscreen with it. Leaving
+  // fullscreen on its own (the system's exit control) keeps Focus Mode, so the toolbars
+  // never pop back mid-piece.
+  useEffect(() => {
+    focusModeRef.current = focusMode;
+    if (!focusMode) exitSystemFullscreen();
+  }, [focusMode]);
+  useEffect(() => () => exitSystemFullscreen(), []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1896,16 +1936,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <Download className="h-4 w-4" />
             </button>
 
-            <button
-              type="button"
-              {...touchHintProps('Focus Mode (Hide Toolbars)')}
-              onClick={toggleFocusMode}
-              title="Focus Mode (F)"
-              aria-label="Enter Focus Mode"
-              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
-            >
-              <Maximize2 className="h-4 w-4" />
-            </button>
               </div>
             </div>
 
@@ -2221,21 +2251,27 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         )}
 
-        {focusMode && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setFocusMode(false);
-            }}
-            aria-label="Exit Focus Mode"
-            title="Exit Focus Mode (F or tap center)"
-            style={{ top: 'calc(0.75rem + var(--safe-top, 0px))' }}
-            className="absolute right-3 z-30 flex h-8 w-8 items-center justify-center rounded-full bg-black/30 text-white/75 opacity-35 backdrop-blur-xs transition-opacity hover:opacity-100"
-          >
-            <Minimize2 className="h-4 w-4" />
-          </button>
-        )}
+        {/* Same button, same corner, both ways: it only drops below the status bar in Focus
+            Mode (no header there) and below the reset-zoom pill while zoomed. */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleFocusMode();
+          }}
+          aria-label={focusMode ? 'Exit Focus Mode' : 'Enter Focus Mode'}
+          title={focusMode ? 'Exit Focus Mode (F)' : 'Focus Mode: hide toolbars (F)'}
+          style={{
+            top: focusMode
+              ? 'calc(0.75rem + var(--safe-top, 0px))'
+              : zoom > 1.01
+                ? '6rem'
+                : '0.75rem',
+          }}
+          className="absolute right-3 z-30 flex h-8 w-8 items-center justify-center rounded-full bg-black/30 text-white/75 opacity-35 backdrop-blur-xs transition-opacity hover:opacity-100"
+        >
+          {focusMode ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+        </button>
 
         {!focusMode && annotationMode === 'jump' && (
           <div className="pointer-events-none absolute top-3 left-1/2 z-30 max-w-[92vw] -translate-x-1/2 rounded-full bg-[var(--accent)] px-3.5 py-1 text-center text-xs font-semibold text-[var(--accent-fg)] shadow-md">
