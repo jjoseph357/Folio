@@ -1006,7 +1006,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const recentScores = useMemo(() => {
     if (settings.recentLimit <= 0) return [];
-    return [...scores]
+    // Never opened here (e.g. scores a friend sent) isn't "played".
+    return scores
+      .filter((s) => s.lastOpenedAt > 0)
       .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)
       .slice(0, settings.recentLimit);
   }, [scores, settings.recentLimit]);

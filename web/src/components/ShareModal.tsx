@@ -20,6 +20,7 @@ import {
 } from '../services/socialClient';
 import { exportAnnotatedPdf } from '../wasm/engine';
 import type { ScoreRecord } from '../types/score';
+import { canShareFileType, shareLabel } from '../utils/shareSupport';
 
 interface ShareModalProps {
   open: boolean;
@@ -184,8 +185,9 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     }
   };
 
-  const supportsNativeFileShare =
-    typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+  // Checked per kind of file: Chrome on Windows shares PDFs but not .folio files.
+  const canShareFolio = canShareFileType('score.folio', 'application/json');
+  const canSharePdf = canShareFileType('score.pdf', 'application/pdf');
 
   return (
     <dialog
@@ -319,8 +321,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({
               className="flex items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40"
             >
               <FileDown className="h-4 w-4" />
-              {supportsNativeFileShare
-                ? 'AirDrop / Share .folio Bundle (Editable)'
+              {canShareFolio
+                ? `${shareLabel()} .folio Bundle (Editable)`
                 : 'Download .folio Bundle (Editable)'}
             </button>
 
@@ -331,8 +333,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({
               className="flex items-center justify-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-2.5 text-xs font-semibold hover:border-[var(--accent)] disabled:opacity-40"
             >
               <FileText className="h-4 w-4 text-[var(--accent)]" />
-              {supportsNativeFileShare
-                ? 'AirDrop / Share Annotated PDF (Universal)'
+              {canSharePdf
+                ? `${shareLabel()} Annotated PDF (Universal)`
                 : 'Download Annotated PDF (Universal)'}
             </button>
 

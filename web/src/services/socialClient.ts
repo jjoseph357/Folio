@@ -31,6 +31,11 @@ export interface FriendView {
   friendCode: string;
   online: boolean;
   currentlyPlaying: PlayingStatus | null;
+  /**
+   * One entry per copy of Folio they have open (tabs, devices), newest first: what it's
+   * playing, or null in the library. Missing from older servers.
+   */
+  sessions?: Array<PlayingStatus | null>;
 }
 
 export interface SharedScoreMeta {
@@ -48,6 +53,10 @@ export interface SharedScoreMeta {
   annotationsJson: PageAnnotations;
   jumpMarkersJson: JumpMarker[];
   createdAt: number;
+  /** 'library': several scores sent together as one package (see sendPackageToFriend). */
+  kind?: 'library';
+  scoreCount?: number;
+  totalBytes?: number;
 }
 
 const IDENTITY_KEY = 'folio-user-identity-v1';
@@ -166,10 +175,15 @@ export async function syncProfile(identity: LocalIdentity): Promise<UserProfile>
   return profile;
 }
 
+/** This copy of Folio (this tab, or the home-screen app), so friends can see how many are open. */
+export const TAB_ID = safeUuid();
+
 export async function fetchFriendsAndInbox(
   userId: string,
 ): Promise<{ friends: FriendView[]; inbox: SharedScoreMeta[] }> {
-  const res = await fetch(apiUrl(`/api/friends?userId=${encodeURIComponent(userId)}`));
+  const res = await fetch(
+    apiUrl(`/api/friends?userId=${encodeURIComponent(userId)}&tabId=${encodeURIComponent(TAB_ID)}`),
+  );
   if (!res.ok) throw new Error('Could not load friends');
   return res.json();
 }
@@ -188,15 +202,156 @@ export async function addFriendByCode(
   return data.friend as FriendView;
 }
 
+// What this tab last said it was showing, so a hidden tab's check-in can repeat it.
+let lastPlaying: PlayingStatus | null = null;
+
 export async function updateLivePresence(
   userId: string,
   currentlyPlaying: PlayingStatus | null,
 ): Promise<void> {
+  lastPlaying = currentlyPlaying;
   await fetch(apiUrl('/api/presence'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ userId, currentlyPlaying }),
+    body: JSON.stringify({ userId, tabId: TAB_ID, currentlyPlaying }),
   }).catch(() => undefined);
+}
+
+/** Keeps a hidden tab counted as open (visible tabs check in when they poll). */
+export function presenceHeartbeat(userId: string): Promise<void> {
+  return updateLivePresence(userId, lastPlaying);
+}
+
+/** Tells friends this tab closed. A beacon survives the page going away. */
+export function announceTabClosed(userId: string): void {
+  const body = JSON.stringify({ userId, tabId: TAB_ID, closed: true });
+  try {
+    // A plain string goes as text/plain: a simple request, so no CORS preflight on the way out.
+    // (A Blob body can be dropped while the page is being torn down.)
+    if (navigator.sendBeacon?.(apiUrl('/api/presence'), body)) {
+      return;
+    }
+  } catch {
+    // Fall through
+  }
+  fetch(apiUrl('/api/presence'), { method: 'POST', body, keepalive: true }).catch(() => undefined);
+}
+
+export interface TransferProgress {
+  doneBytes: number;
+  totalBytes: number;
+}
+
+async function withRetries<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+    try {
+      return await task();
+    } catch (err) {
+      if ((err as DOMException)?.name === 'AbortError') throw err;
+      lastErr = err;
+      await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Network error');
+}
+
+async function errorText(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = (await res.json()) as { error?: string };
+    return data.error || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Sends several scores (a `.foliolib` package) to a friend through the Folio server, in 2 MB
+ * parts, three at a time. They see it once every part has arrived.
+ */
+export async function sendPackageToFriend(
+  from: LocalIdentity,
+  toUserId: string,
+  pkg: Blob,
+  info: { scoreCount: number; pageCount: number; title: string },
+  onProgress?: (p: TransferProgress) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(apiUrl('/api/packages'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fromUserId: from.userId,
+      fromDisplayName: from.displayName.trim() || from.friendCode || 'Folio Musician',
+      toUserId,
+      totalBytes: pkg.size,
+      ...info,
+    }),
+    signal,
+  });
+  if (!res.ok) throw new Error(await errorText(res, 'Could not start sending'));
+  const { id, partBytes } = (await res.json()) as { id: string; partBytes: number };
+  const uid = encodeURIComponent(from.userId);
+  const parts = Math.ceil(pkg.size / partBytes);
+  const sent = new Array<number>(parts).fill(0);
+  const report = () => onProgress?.({ doneBytes: sent.reduce((a, b) => a + b, 0), totalBytes: pkg.size });
+
+  try {
+    let next = 0;
+    const worker = async () => {
+      while (next < parts) {
+        const part = next++;
+        // A slice has no type, so this POST sends no Content-Type and needs no CORS preflight.
+        const slice = pkg.slice(part * partBytes, Math.min(pkg.size, (part + 1) * partBytes));
+        await withRetries(async () => {
+          const put = await fetch(apiUrl(`/api/packages/${id}/parts/${part}?userId=${uid}`), {
+            method: 'POST',
+            body: slice,
+            signal,
+          });
+          if (!put.ok) throw new Error(await errorText(put, 'Upload failed'));
+        }, signal);
+        sent[part] = slice.size;
+        report();
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+
+    const done = await withRetries(
+      () => fetch(apiUrl(`/api/packages/${id}/complete?userId=${uid}`), { method: 'POST', signal }),
+      signal,
+    );
+    if (!done.ok) throw new Error(await errorText(done, 'Upload did not finish'));
+  } catch (err) {
+    // Don't leave half an upload taking up the friend's server space.
+    fetch(apiUrl(`/api/shares/${id}?userId=${uid}`), { method: 'DELETE' }).catch(() => undefined);
+    throw err;
+  }
+}
+
+/** Downloads a package a friend sent, part by part, as a `.foliolib` file. */
+export async function downloadPackage(
+  share: SharedScoreMeta,
+  onProgress?: (p: TransferProgress) => void,
+): Promise<File> {
+  const total = share.totalBytes ?? 0;
+  const partBytes = 2 * 1024 * 1024;
+  const parts = Math.max(1, Math.ceil(total / partBytes));
+  const blobs: Blob[] = [];
+  let done = 0;
+  for (let part = 0; part < parts; part++) {
+    const blob = await withRetries(async () => {
+      const res = await fetch(apiUrl(`/api/packages/${encodeURIComponent(share.id)}/parts/${part}`));
+      if (!res.ok) throw new Error(await errorText(res, 'Download failed'));
+      return res.blob();
+    });
+    blobs.push(blob);
+    done += blob.size;
+    onProgress?.({ doneBytes: done, totalBytes: total });
+  }
+  if (total && done !== total) throw new Error('The scores did not download completely. Try again.');
+  return new File(blobs, `${share.title || 'Scores'}.foliolib`, { type: 'application/octet-stream' });
 }
 
 export async function shareScoreToServer(

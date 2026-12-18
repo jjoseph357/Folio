@@ -28,6 +28,48 @@ const ONLINE_WINDOW_MS = 65_000;
 const PDF_CHUNK_BYTES = 512 * 1024; // 512 KB chunks for safe free D1 storage
 const MAX_SHARE_PDF_BYTES = 20 * 1024 * 1024; // 20 MB cap per shared score
 
+// An open copy of Folio checks in every 12 s while on screen and about once a minute when
+// hidden (browsers slow background timers to that), so allow a little over two minutes.
+const TAB_WINDOW_MS = 150_000;
+const TAB_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
+
+// A library sent to a friend: one package uploaded in 2 MB parts (4 chunks each).
+const PACKAGE_PART_BYTES = 4 * PDF_CHUNK_BYTES;
+const MAX_PACKAGE_BYTES = 300 * 1024 * 1024;
+// D1's free plan holds 500 MB per database; keep shared files well under that.
+const SHARE_STORE_BUDGET_BYTES = 420 * 1024 * 1024;
+const PACKAGE_UPLOAD_TTL_MS = 60 * 60 * 1000; // unfinished uploads are dropped after an hour
+const PACKAGE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // unclaimed packages are dropped after 2 weeks
+
+let presenceTableReady: Promise<unknown> | null = null;
+function ensurePresenceTable(db: D1Database): Promise<unknown> {
+  presenceTableReady ??= db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS presence_tabs (
+        user_id TEXT NOT NULL,
+        tab_id TEXT NOT NULL,
+        playing_json TEXT,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, tab_id)
+      )`,
+    )
+    .run()
+    .catch((err) => {
+      presenceTableReady = null;
+      throw err;
+    });
+  return presenceTableReady;
+}
+
+function parsePlaying(json: string | null): PlayingStatus | null {
+  if (!json) return null;
+  try {
+    return JSON.parse(json) as PlayingStatus;
+  } catch {
+    return null;
+  }
+}
+
 function generateFriendCode(seed: string): string {
   // Deterministic FNV-1a 64-bit hash matching crates/folio-server/src/social.rs
   let hash = 0xcbf29ce484222325n;
@@ -47,16 +89,19 @@ function generateFriendCode(seed: string): string {
   return code;
 }
 
-function toFriendView(row: ProfileRow, now: number) {
-  const online = now - row.last_seen_at <= ONLINE_WINDOW_MS;
-  let currentlyPlaying: PlayingStatus | null = null;
-  if (online && row.playing_json) {
-    try {
-      currentlyPlaying = JSON.parse(row.playing_json) as PlayingStatus;
-    } catch {
-      currentlyPlaying = null;
-    }
-  }
+/**
+ * `sessions` has one entry per open copy of Folio, newest first: what it's playing, or null
+ * when it's in the library. Copies from before tabs were counted only show up in `online` and
+ * `currentlyPlaying`.
+ */
+function toFriendView(row: ProfileRow, now: number, sessions: Array<PlayingStatus | null> = []) {
+  const online = sessions.length > 0 || now - row.last_seen_at <= ONLINE_WINDOW_MS;
+  const currentlyPlaying =
+    sessions.length > 0
+      ? (sessions.find(Boolean) ?? null)
+      : online
+        ? parsePlaying(row.playing_json)
+        : null;
   return {
     userId: row.user_id,
     displayName: row.display_name,
@@ -64,6 +109,7 @@ function toFriendView(row: ProfileRow, now: number) {
     friendCode: row.friend_code,
     online,
     currentlyPlaying,
+    sessions,
   };
 }
 
@@ -125,16 +171,31 @@ export async function handleUpsertProfile(req: Request, db: D1Database): Promise
   });
 }
 
-export async function handleListFriends(userId: string, db: D1Database): Promise<Response> {
+export async function handleListFriends(
+  userId: string,
+  tabId: string,
+  db: D1Database,
+): Promise<Response> {
   const uid = userId.trim();
   if (!uid) return Response.json({ friends: [], inbox: [] });
 
   const now = Date.now();
+  await ensurePresenceTable(db);
   // Heartbeat: keep caller marked online whenever they poll friends/inbox
-  await db
-    .prepare('UPDATE profiles SET last_seen_at = ? WHERE user_id = ?')
-    .bind(now, uid)
-    .run();
+  const beats: D1PreparedStatement[] = [
+    db.prepare('UPDATE profiles SET last_seen_at = ? WHERE user_id = ?').bind(now, uid),
+  ];
+  if (TAB_ID_RE.test(tabId)) {
+    beats.push(
+      db
+        .prepare(
+          `INSERT INTO presence_tabs (user_id, tab_id, playing_json, updated_at) VALUES (?, ?, NULL, ?)
+           ON CONFLICT (user_id, tab_id) DO UPDATE SET updated_at = excluded.updated_at`,
+        )
+        .bind(uid, tabId, now),
+    );
+  }
+  await db.batch(beats);
 
   const friendRows = await db
     .prepare(
@@ -147,12 +208,38 @@ export async function handleListFriends(userId: string, db: D1Database): Promise
     .bind(uid)
     .all<ProfileRow>();
 
+  const tabRows = await db
+    .prepare(
+      `SELECT t.user_id, t.playing_json
+       FROM presence_tabs t
+       JOIN friendships f ON f.friend_id = t.user_id
+       WHERE f.user_id = ? AND t.updated_at > ?
+       ORDER BY t.updated_at DESC`,
+    )
+    .bind(uid, now - TAB_WINDOW_MS)
+    .all<{ user_id: string; playing_json: string | null }>();
+  const sessionsByUser = new Map<string, Array<PlayingStatus | null>>();
+  for (const t of tabRows.results ?? []) {
+    const list = sessionsByUser.get(t.user_id) ?? [];
+    list.push(parsePlaying(t.playing_json));
+    sessionsByUser.set(t.user_id, list);
+  }
+
+  // The inbox is checked every few seconds, so it leaves out the heavy parts (ink, layout,
+  // jump buttons); they come with the score when it's added. Unfinished uploads stay hidden.
   const shareRows = await db
-    .prepare('SELECT id, meta_json FROM shares WHERE to_user_id = ? ORDER BY created_at DESC LIMIT 50')
+    .prepare(
+      `SELECT id, json_remove(meta_json, '$.annotationsJson', '$.layoutJson', '$.jumpMarkersJson') AS meta_json
+       FROM shares
+       WHERE to_user_id = ? AND json_extract(meta_json, '$.pending') IS NULL
+       ORDER BY created_at DESC LIMIT 50`,
+    )
     .bind(uid)
     .all<ShareRow>();
 
-  const friends = (friendRows.results ?? []).map((r) => toFriendView(r, now));
+  const friends = (friendRows.results ?? []).map((r) =>
+    toFriendView(r, now, sessionsByUser.get(r.user_id)),
+  );
   const inbox = (shareRows.results ?? [])
     .map((r) => {
       try {
@@ -211,21 +298,68 @@ export async function handleAddFriend(req: Request, db: D1Database): Promise<Res
   return Response.json({ friend: toFriendView(target, now) });
 }
 
-export async function handleUpdatePresence(req: Request, db: D1Database): Promise<Response> {
+/**
+ * POST /api/presence: what one open copy of Folio is showing. `closed` (sent as the page goes
+ * away, possibly as a text/plain beacon) removes that copy.
+ */
+export async function handleUpdatePresence(
+  req: Request,
+  db: D1Database,
+  ctx?: ExecutionContext,
+): Promise<Response> {
   const body = (await req.json()) as {
     userId?: string;
+    tabId?: string;
     currentlyPlaying?: PlayingStatus | null;
+    closed?: boolean;
   };
   const userId = (body.userId ?? '').trim();
   if (!userId) return new Response(null, { status: 204 });
 
   const now = Date.now();
+  const tabId = typeof body.tabId === 'string' && TAB_ID_RE.test(body.tabId) ? body.tabId : null;
   const playingJson = body.currentlyPlaying ? JSON.stringify(body.currentlyPlaying) : null;
 
-  await db
-    .prepare('UPDATE profiles SET last_seen_at = ?, playing_json = ? WHERE user_id = ?')
-    .bind(now, playingJson, userId)
-    .run();
+  const stmts: D1PreparedStatement[] = [];
+  if (body.closed) {
+    if (tabId) {
+      stmts.push(
+        db.prepare('DELETE FROM presence_tabs WHERE user_id = ? AND tab_id = ?').bind(userId, tabId),
+      );
+    }
+  } else {
+    // Kept for copies of Folio from before tabs were counted.
+    stmts.push(
+      db
+        .prepare('UPDATE profiles SET last_seen_at = ?, playing_json = ? WHERE user_id = ?')
+        .bind(now, playingJson, userId),
+    );
+    if (tabId) {
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO presence_tabs (user_id, tab_id, playing_json, updated_at) VALUES (?, ?, ?, ?)
+             ON CONFLICT (user_id, tab_id) DO UPDATE SET playing_json = excluded.playing_json, updated_at = excluded.updated_at`,
+          )
+          .bind(userId, tabId, playingJson, now),
+      );
+    }
+  }
+  // Now and then, forget copies that went away without saying so.
+  if (tabId && Math.random() < 0.05) {
+    stmts.push(
+      db.prepare('DELETE FROM presence_tabs WHERE updated_at < ?').bind(now - 60 * 60 * 1000),
+    );
+  }
+  if (stmts.length > 0) {
+    // A closing page hangs up without waiting for the answer, which would cancel the work,
+    // so finish it in the background and answer straight away.
+    const work = (tabId ? ensurePresenceTable(db) : Promise.resolve())
+      .then(() => db.batch(stmts))
+      .catch(() => undefined);
+    if (ctx) ctx.waitUntil(work);
+    else await work;
+  }
 
   return new Response(null, { status: 204 });
 }
@@ -330,6 +464,16 @@ export async function handleGetShareMeta(shareId: string, db: D1Database): Promi
 }
 
 export async function handleGetSharePdf(shareId: string, db: D1Database): Promise<Response> {
+  const kind = await db
+    .prepare("SELECT json_extract(meta_json, '$.kind') AS kind FROM shares WHERE id = ?")
+    .bind(shareId)
+    .first<{ kind: string | null }>();
+  if (kind?.kind === 'library') {
+    return Response.json(
+      { error: 'This is a set of scores. Update Folio (reload the page) to add it.' },
+      { status: 409 },
+    );
+  }
   const rows = await db
     .prepare('SELECT data FROM share_pdf_chunks WHERE share_id = ? ORDER BY chunk_idx ASC')
     .bind(shareId)
@@ -375,6 +519,265 @@ export async function handleDismissShare(
     db.prepare('DELETE FROM shares WHERE id = ?').bind(shareId),
   ]);
   return Response.json({ ok: true });
+}
+
+// ── Scores sent to a friend as one package ─────────────────────────────────
+// A whole library is far bigger than one request can carry, so the sender uploads a
+// .foliolib file in 2 MB parts, then marks it complete; only then does it reach the friend's
+// inbox. The friend downloads it part by part and imports it like a backup.
+
+interface PackageMeta {
+  id: string;
+  kind: 'library';
+  pending?: boolean;
+  fromUserId: string;
+  fromDisplayName: string;
+  toUserId: string;
+  title: string;
+  scoreCount: number;
+  totalBytes: number;
+  pageCount: number;
+  composer: string;
+  arranger: string;
+  artist: string;
+  tags: string[];
+  createdAt: number;
+}
+
+async function deleteShares(db: D1Database, ids: string[]): Promise<void> {
+  for (const id of ids) {
+    await db.batch([
+      db.prepare('DELETE FROM share_pdf_chunks WHERE share_id = ?').bind(id),
+      db.prepare('DELETE FROM shares WHERE id = ?').bind(id),
+    ]);
+  }
+}
+
+/** Drops packages that never finished uploading or were never picked up. */
+async function sweepPackages(db: D1Database, now: number): Promise<void> {
+  const stale = await db
+    .prepare(
+      `SELECT id FROM shares
+       WHERE json_extract(meta_json, '$.kind') = 'library'
+         AND ((json_extract(meta_json, '$.pending') IS NOT NULL AND created_at < ?) OR created_at < ?)`,
+    )
+    .bind(now - PACKAGE_UPLOAD_TTL_MS, now - PACKAGE_TTL_MS)
+    .all<{ id: string }>();
+  await deleteShares(
+    db,
+    (stale.results ?? []).map((r) => r.id),
+  );
+  // Pieces whose share no longer exists (a part that landed just after a cancel).
+  await db
+    .prepare('DELETE FROM share_pdf_chunks WHERE share_id NOT IN (SELECT id FROM shares)')
+    .run();
+}
+
+async function loadPackage(db: D1Database, id: string): Promise<PackageMeta | null> {
+  const row = await db
+    .prepare('SELECT meta_json FROM shares WHERE id = ?')
+    .bind(id)
+    .first<{ meta_json: string }>();
+  if (!row) return null;
+  try {
+    const meta = JSON.parse(row.meta_json) as PackageMeta;
+    return meta.kind === 'library' ? meta : null;
+  } catch {
+    return null;
+  }
+}
+
+/** POST /api/packages: starts sending a set of scores to a friend. */
+export async function handleCreatePackage(req: Request, db: D1Database): Promise<Response> {
+  const body = (await req.json()) as Partial<PackageMeta>;
+  const fromUserId = String(body.fromUserId ?? '').trim();
+  const toUserId = String(body.toUserId ?? '').trim();
+  const totalBytes = Math.floor(Number(body.totalBytes));
+  const scoreCount = Math.max(1, Math.floor(Number(body.scoreCount)) || 1);
+  if (!fromUserId || !toUserId) {
+    return Response.json({ error: 'Missing sender or friend' }, { status: 400 });
+  }
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
+    return Response.json({ error: 'Nothing to send' }, { status: 400 });
+  }
+  if (totalBytes > MAX_PACKAGE_BYTES) {
+    return Response.json(
+      {
+        error: `That's ${Math.round(totalBytes / 1048576)} MB, more than the ${MAX_PACKAGE_BYTES / 1048576} MB Folio can send at once. Send fewer scores at a time, or save it as a file.`,
+      },
+      { status: 413 },
+    );
+  }
+  const friendship = await db
+    .prepare('SELECT 1 AS ok FROM friendships WHERE user_id = ? AND friend_id = ?')
+    .bind(fromUserId, toUserId)
+    .first();
+  if (!friendship) {
+    return Response.json({ error: 'You can only send scores to your friends' }, { status: 403 });
+  }
+
+  const now = Date.now();
+  await sweepPackages(db, now);
+  const stored = await db
+    .prepare('SELECT COUNT(*) AS n FROM share_pdf_chunks')
+    .first<{ n: number }>();
+  if ((stored?.n ?? 0) * PDF_CHUNK_BYTES + totalBytes > SHARE_STORE_BUDGET_BYTES) {
+    return Response.json(
+      {
+        error:
+          "Folio's sharing space is full at the moment. Try again later, send fewer scores, or save them as a file.",
+      },
+      { status: 507 },
+    );
+  }
+
+  const meta: PackageMeta = {
+    id: crypto.randomUUID(),
+    kind: 'library',
+    pending: true,
+    fromUserId,
+    fromDisplayName: String(body.fromDisplayName ?? '').trim() || 'Folio Musician',
+    toUserId,
+    title: String(body.title ?? '').trim() || `${scoreCount} scores`,
+    scoreCount,
+    totalBytes,
+    pageCount: Math.max(0, Math.floor(Number(body.pageCount)) || 0),
+    composer: '',
+    arranger: '',
+    artist: '',
+    tags: [],
+    createdAt: now,
+  };
+  await db
+    .prepare(
+      'INSERT INTO shares (id, from_user_id, from_display_name, to_user_id, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    )
+    .bind(meta.id, fromUserId, meta.fromDisplayName, toUserId, JSON.stringify(meta), now)
+    .run();
+
+  return Response.json({ id: meta.id, partBytes: PACKAGE_PART_BYTES }, { status: 201 });
+}
+
+function partCount(totalBytes: number): number {
+  return Math.ceil(totalBytes / PACKAGE_PART_BYTES);
+}
+
+/** PUT /api/packages/:id/parts/:n?userId=: one 2 MB part. Sending a part again replaces it. */
+export async function handleUploadPackagePart(
+  id: string,
+  part: number,
+  userId: string,
+  req: Request,
+  db: D1Database,
+): Promise<Response> {
+  const meta = await loadPackage(db, id);
+  if (!meta || meta.fromUserId !== userId || !meta.pending) {
+    return Response.json({ error: 'Upload not found' }, { status: 404 });
+  }
+  const parts = partCount(meta.totalBytes);
+  if (!Number.isInteger(part) || part < 0 || part >= parts) {
+    return Response.json({ error: 'Part out of range' }, { status: 400 });
+  }
+  const expected =
+    part < parts - 1 ? PACKAGE_PART_BYTES : meta.totalBytes - PACKAGE_PART_BYTES * (parts - 1);
+  const bytes = new Uint8Array(await req.arrayBuffer());
+  if (bytes.byteLength !== expected) {
+    return Response.json(
+      { error: `Part ${part} should be ${expected} bytes, got ${bytes.byteLength}` },
+      { status: 400 },
+    );
+  }
+
+  const first = part * (PACKAGE_PART_BYTES / PDF_CHUNK_BYTES);
+  const stmts: D1PreparedStatement[] = [
+    db
+      .prepare('DELETE FROM share_pdf_chunks WHERE share_id = ? AND chunk_idx >= ? AND chunk_idx < ?')
+      .bind(id, first, first + PACKAGE_PART_BYTES / PDF_CHUNK_BYTES),
+  ];
+  for (let off = 0, idx = first; off < bytes.byteLength; off += PDF_CHUNK_BYTES, idx++) {
+    stmts.push(
+      db
+        .prepare('INSERT INTO share_pdf_chunks (share_id, chunk_idx, data) VALUES (?, ?, ?)')
+        .bind(id, idx, bytes.slice(off, Math.min(bytes.byteLength, off + PDF_CHUNK_BYTES))),
+    );
+  }
+  await db.batch(stmts);
+  // If the send was cancelled while this part was on its way, the package is already gone:
+  // don't leave this part behind.
+  if (!(await loadPackage(db, id))) {
+    await db.prepare('DELETE FROM share_pdf_chunks WHERE share_id = ?').bind(id).run();
+    return Response.json({ error: 'Upload not found' }, { status: 404 });
+  }
+  return new Response(null, { status: 204 });
+}
+
+/** POST /api/packages/:id/complete?userId=: checks every part arrived, then delivers it. */
+export async function handleCompletePackage(
+  id: string,
+  userId: string,
+  db: D1Database,
+): Promise<Response> {
+  const meta = await loadPackage(db, id);
+  if (!meta || meta.fromUserId !== userId) {
+    return Response.json({ error: 'Upload not found' }, { status: 404 });
+  }
+  if (!meta.pending) return Response.json({ share: meta });
+
+  const got = await db
+    .prepare('SELECT COUNT(*) AS n, SUM(length(data)) AS bytes FROM share_pdf_chunks WHERE share_id = ?')
+    .bind(id)
+    .first<{ n: number; bytes: number | null }>();
+  if ((got?.bytes ?? 0) !== meta.totalBytes) {
+    return Response.json(
+      { error: `Only ${got?.bytes ?? 0} of ${meta.totalBytes} bytes arrived` },
+      { status: 409 },
+    );
+  }
+
+  const now = Date.now();
+  const done: PackageMeta = { ...meta, createdAt: now };
+  delete done.pending;
+  await db
+    .prepare('UPDATE shares SET meta_json = ?, created_at = ? WHERE id = ?')
+    .bind(JSON.stringify(done), now, id)
+    .run();
+  return Response.json({ share: done });
+}
+
+/** GET /api/packages/:id/parts/:n: one 2 MB part of a finished package. */
+export async function handleGetPackagePart(
+  id: string,
+  part: number,
+  db: D1Database,
+): Promise<Response> {
+  const meta = await loadPackage(db, id);
+  if (!meta || meta.pending) {
+    return Response.json({ error: 'These scores are no longer waiting' }, { status: 404 });
+  }
+  if (!Number.isInteger(part) || part < 0 || part >= partCount(meta.totalBytes)) {
+    return Response.json({ error: 'Part out of range' }, { status: 400 });
+  }
+  const per = PACKAGE_PART_BYTES / PDF_CHUNK_BYTES;
+  const rows = await db
+    .prepare(
+      'SELECT data FROM share_pdf_chunks WHERE share_id = ? AND chunk_idx >= ? AND chunk_idx < ? ORDER BY chunk_idx ASC',
+    )
+    .bind(id, part * per, part * per + per)
+    .all<{ data: number[] | ArrayBuffer }>();
+  const parts = (rows.results ?? []).map((c) =>
+    c.data instanceof ArrayBuffer ? new Uint8Array(c.data) : new Uint8Array(c.data),
+  );
+  const total = parts.reduce((n, p) => n + p.byteLength, 0);
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const p of parts) {
+    out.set(p, pos);
+    pos += p.byteLength;
+  }
+  return new Response(out, {
+    status: 200,
+    headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' },
+  });
 }
 
 // ── Share-sheet drop box ──────────────────────────────────────────────────

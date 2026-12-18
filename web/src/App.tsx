@@ -31,11 +31,13 @@ import {
   type CloudProvider,
 } from './services/cloudStorage';
 import {
+  announceTabClosed,
   checkServerHealth,
   decodeFolioBundle,
   dismissSharedScore,
-  encodeFolioBundle,
+  downloadPackage,
   fetchFriendsAndInbox,
+  presenceHeartbeat,
   fetchSharedScore,
   getLocalIdentity,
   loadFriendNotes,
@@ -66,6 +68,10 @@ import { ShareModal } from './components/ShareModal';
 import { ConfirmDeleteDialog } from './components/ConfirmDeleteDialog';
 import { ThemePickerModal } from './components/ThemePickerModal';
 import { LibraryBackupModal } from './components/LibraryBackupModal';
+import { BulkShareDialog } from './components/BulkShareDialog';
+import { buildZip } from './utils/zip';
+import { safeFileName, triggerDownload } from './utils/shareSupport';
+import { formatBackupBytes } from './services/libraryBackup';
 import {
   applyThemeToDocument,
   isValidThemeId,
@@ -207,6 +213,10 @@ export const App: React.FC = () => {
   const [inbox, setInbox] = useState<SharedScoreMeta[]>([]);
   const [incomingBanners, setIncomingBanners] = useState<SharedScoreMeta[]>([]);
   const [addingBannerId, setAddingBannerId] = useState<string | null>(null);
+  const [bannerProgress, setBannerProgress] = useState<string | null>(null);
+  // Several scores being shared; kept after closing so a send to a friend can finish.
+  const [bulkShare, setBulkShare] = useState<{ scores: ScoreRecord[]; wholeLibrary: boolean } | null>(null);
+  const [bulkShareOpen, setBulkShareOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const [theme, setTheme] = useState<ThemeId>(() => {
@@ -289,15 +299,30 @@ export const App: React.FC = () => {
     let ws: WebSocket | null = null;
     let pollTimer: number | null = null;
     let cancelled = false;
+    let closeTab: (() => void) | null = null;
+    let reopenTab: ((e: PageTransitionEvent) => void) | null = null;
     const seenShareIds = new Set<string>();
     let initializedInbox = false;
+    let lastFriendsJson = '';
+    let lastInboxJson = '';
+    let lastBeatAt = 0;
 
     const pollSocial = async (uid: string) => {
       try {
         const res = await fetchFriendsAndInbox(uid);
+        lastBeatAt = Date.now();
         if (cancelled) return;
-        setFriends(res.friends);
-        setInbox(res.inbox);
+        // Most checks find nothing new: leave the app alone then, so nothing redraws.
+        const friendsJson = JSON.stringify(res.friends);
+        const inboxJson = JSON.stringify(res.inbox);
+        if (friendsJson !== lastFriendsJson) {
+          lastFriendsJson = friendsJson;
+          setFriends(res.friends);
+        }
+        if (inboxJson !== lastInboxJson) {
+          lastInboxJson = inboxJson;
+          setInbox(res.inbox);
+        }
         if (!initializedInbox) {
           for (const item of res.inbox) seenShareIds.add(item.id);
           initializedInbox = true;
@@ -340,14 +365,25 @@ export const App: React.FC = () => {
               }
             }
           });
-          // When connected to Cloudflare Worker edge API (no WebSocket), poll every 12s while visible
+          // When connected to Cloudflare Worker edge API (no WebSocket), poll every 12s while
+          // visible. Hidden, it only says it's still open, about once a minute.
           if (!ws) {
             pollTimer = window.setInterval(() => {
               if (!document.hidden) {
                 pollSocial(synced.userId).catch(() => undefined);
+              } else if (Date.now() - lastBeatAt > 50_000) {
+                lastBeatAt = Date.now();
+                presenceHeartbeat(synced.userId).catch(() => undefined);
               }
             }, 12000);
           }
+          closeTab = () => announceTabClosed(synced.userId);
+          window.addEventListener('pagehide', closeTab);
+          // Back from the browser's page cache: say so straight away.
+          reopenTab = (e: PageTransitionEvent) => {
+            if (e.persisted) pollSocial(synced.userId).catch(() => undefined);
+          };
+          window.addEventListener('pageshow', reopenTab);
         }
       } catch {
         // Ignore if server restarts
@@ -357,6 +393,8 @@ export const App: React.FC = () => {
       cancelled = true;
       ws?.close();
       if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (closeTab) window.removeEventListener('pagehide', closeTab);
+      if (reopenTab) window.removeEventListener('pageshow', reopenTab);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -715,24 +753,22 @@ export const App: React.FC = () => {
 
   const handleBulkDownload = useCallback(
     async (targets: ScoreRecord[]) => {
-      let count = 0;
+      const files: Array<{ name: string; bytes: Uint8Array }> = [];
       for (const s of targets) {
         const bytes = await getScorePdf(s.id);
-        if (!bytes) continue;
-        const copy = new Uint8Array(bytes.byteLength);
-        copy.set(bytes);
-        const blob = new Blob([copy.buffer], { type: 'application/pdf' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${s.title.replace(/[^a-zA-Z0-9 _-]/g, '').trim().replace(/\s+/g, '_') || 'score'}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-        count++;
+        if (bytes) files.push({ name: `${safeFileName(s.title)}.pdf`, bytes });
       }
-      if (count > 0) showToast(`Downloaded ${count} PDF${count === 1 ? '' : 's'}`);
+      if (files.length === 0) return;
+      if (files.length === 1) {
+        triggerDownload(new Blob([files[0].bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }), files[0].name);
+        showToast('Downloaded 1 PDF');
+        return;
+      }
+      // Several PDFs come as one .zip: one download, not one per score.
+      const zip = await buildZip(files);
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      triggerDownload(zip, `Folio-${files.length}-PDFs-${dateStamp}.zip`);
+      showToast(`Downloaded ${files.length} PDFs as one .zip (${formatBackupBytes(zip.size)})`);
     },
     [showToast],
   );
@@ -744,42 +780,11 @@ export const App: React.FC = () => {
         if (bytes) setSharingTarget({ score: targets[0], bytes });
         return;
       }
-      const files: File[] = [];
-      for (const s of targets) {
-        const bytes = await getScorePdf(s.id);
-        if (!bytes) continue;
-        const blob = encodeFolioBundle(s, bytes);
-        const filename = `${s.title.replace(/[^a-zA-Z0-9 _-]/g, '').trim().replace(/\s+/g, '_') || 'score'}.folio`;
-        files.push(new File([blob], filename, { type: 'application/json' }));
-      }
-      if (files.length === 0) return;
-
-      // One-tap multi-score AirDrop / Share Sheet on iPadOS & macOS Safari
-      try {
-        if (navigator.canShare && navigator.canShare({ files })) {
-          await navigator.share({
-            title: `${files.length} Folio Scores`,
-            files,
-          });
-          return;
-        }
-      } catch (err) {
-        if ((err as DOMException)?.name === 'AbortError') return;
-      }
-
-      for (const file of files) {
-        const url = URL.createObjectURL(file);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = file.name;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-      }
-      showToast(`Exported ${files.length} shareable .folio files`);
+      if (targets.length === 0) return;
+      setBulkShare({ scores: targets, wholeLibrary: false });
+      setBulkShareOpen(true);
     },
-    [showToast],
+    [],
   );
 
   const handleBulkFavorite = useCallback(
@@ -1052,9 +1057,55 @@ export const App: React.FC = () => {
     [importScore, refreshLibrary, showToast],
   );
 
+  /** Scores a friend sent together: download the package, then add it like a backup. */
+  const acceptPackage = useCallback(
+    async (share: SharedScoreMeta, onProgress?: (msg: string) => void): Promise<string> => {
+      const file = await downloadPackage(share, (p) =>
+        onProgress?.(
+          `Downloading ${formatBackupBytes(p.doneBytes)} of ${formatBackupBytes(p.totalBytes)}`,
+        ),
+      );
+      const res = await importFullLibrary(file, onProgress);
+      await refreshLibrary();
+      bumpTags();
+      await dismissSharedScore(share.id, identity.userId).catch(() => undefined);
+      setIncomingBanners((prev) => prev.filter((b) => b.id !== share.id));
+      refreshSocial(identity.userId).catch(() => undefined);
+      const summary = describeLibraryImport(res);
+      showToast(`From ${share.fromDisplayName || 'a friend'}: ${summary}`);
+      return summary;
+    },
+    [bumpTags, identity.userId, refreshLibrary, refreshSocial, showToast],
+  );
+  // A package already being added (from the banner or the Friends inbox) isn't fetched twice.
+  const packagesAdding = useRef(new Map<string, Promise<string>>());
+  const handleAcceptPackage = useCallback(
+    (share: SharedScoreMeta, onProgress?: (msg: string) => void): Promise<string> => {
+      const running = packagesAdding.current.get(share.id);
+      if (running) return running;
+      const job = acceptPackage(share, onProgress).finally(() =>
+        packagesAdding.current.delete(share.id),
+      );
+      packagesAdding.current.set(share.id, job);
+      return job;
+    },
+    [acceptPackage],
+  );
+
   const handleQuickAcceptBanner = useCallback(
     async (share: SharedScoreMeta) => {
       setAddingBannerId(share.id);
+      if (share.kind === 'library') {
+        try {
+          await handleAcceptPackage(share, setBannerProgress);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Could not add the scores');
+        } finally {
+          setAddingBannerId(null);
+          setBannerProgress(null);
+        }
+        return;
+      }
       try {
         const { meta, pdfBytes } = await fetchSharedScore(share.id);
         const status = await handleAcceptSharedScore(meta, pdfBytes);
@@ -1069,7 +1120,7 @@ export const App: React.FC = () => {
         setAddingBannerId(null);
       }
     },
-    [handleAcceptSharedScore, identity.userId, refreshSocial, showToast],
+    [handleAcceptPackage, handleAcceptSharedScore, identity.userId, refreshSocial, showToast],
   );
 
   // Share-sheet drop box: files sent with the "Send to Folio" shortcut wait on the server
@@ -1304,8 +1355,27 @@ export const App: React.FC = () => {
         onIdentityUpdated={setIdentity}
         onRefreshSocial={() => refreshSocial()}
         onAcceptSharedScore={handleAcceptSharedScore}
+        onAcceptPackage={handleAcceptPackage}
         onClose={() => setSocialOpen(false)}
       />
+
+      {bulkShare && (
+        <BulkShareDialog
+          open={bulkShareOpen}
+          scores={bulkShare.scores}
+          wholeLibrary={bulkShare.wholeLibrary}
+          serverOnline={serverOnline}
+          identity={identity}
+          friends={friends}
+          onOpenFriends={() => {
+            setBulkShareOpen(false);
+            setSocialOpen(true);
+            if (serverOnline) refreshSocial().catch(() => undefined);
+          }}
+          onToast={showToast}
+          onClose={() => setBulkShareOpen(false)}
+        />
+      )}
 
       <ShareModal
         open={sharingTarget !== null}
@@ -1344,6 +1414,11 @@ export const App: React.FC = () => {
         open={backupOpen}
         scoreCount={scores.length}
         playlistCount={playlists.length}
+        onSendToFriend={() => {
+          setBackupOpen(false);
+          setBulkShare({ scores, wholeLibrary: true });
+          setBulkShareOpen(true);
+        }}
         onLibraryRestored={async (summary) => {
           setSettings(loadSettings());
           bumpTags();
@@ -1370,10 +1445,16 @@ export const App: React.FC = () => {
               >
                 <div className="min-w-0">
                   <p className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                    {senderLabel} sent you &ldquo;{share.title}&rdquo;
+                    {share.kind === 'library'
+                      ? `${senderLabel} sent you ${share.scoreCount ?? 'some'} score${share.scoreCount === 1 ? '' : 's'}`
+                      : <>{senderLabel} sent you &ldquo;{share.title}&rdquo;</>}
                   </p>
-                  <p className="text-[11px] text-[var(--text-muted)]">
-                    {share.pageCount} page{share.pageCount === 1 ? '' : 's'} · includes annotations &amp; layout
+                  <p className="truncate text-[11px] text-[var(--text-muted)]" aria-live="polite">
+                    {busy && bannerProgress
+                      ? bannerProgress
+                      : share.kind === 'library'
+                        ? `${formatBackupBytes(share.totalBytes ?? 0)} · with markings, tags & layout`
+                        : `${share.pageCount} page${share.pageCount === 1 ? '' : 's'} · includes annotations & layout`}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -1383,7 +1464,7 @@ export const App: React.FC = () => {
                     onClick={() => handleQuickAcceptBanner(share)}
                     className="rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-fg)] shadow-xs hover:opacity-90 active:scale-95 disabled:opacity-50"
                   >
-                    {busy ? 'Adding…' : 'Add'}
+                    {busy ? 'Adding…' : share.kind === 'library' ? 'Add all' : 'Add'}
                   </button>
                   <button
                     type="button"

@@ -18,12 +18,18 @@ import {
   type Env,
   handleDropUpload,
   handleListDrops,
+  handleCreatePackage,
+  handleUploadPackagePart,
+  handleCompletePackage,
+  handleGetPackagePart,
 } from './social';
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Folio-Name',
+  // Let browsers reuse a preflight answer instead of asking before every upload part.
+  'Access-Control-Max-Age': '7200',
 };
 
 function withCors(res: Response): Response {
@@ -39,7 +45,7 @@ function withCors(res: Response): Response {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
@@ -78,16 +84,48 @@ export default {
         return withCors(await handleUpsertProfile(request, env.DB));
       }
       if (method === 'GET' && path === '/api/friends') {
-        return withCors(await handleListFriends(url.searchParams.get('userId') ?? '', env.DB));
+        return withCors(
+          await handleListFriends(
+            url.searchParams.get('userId') ?? '',
+            url.searchParams.get('tabId') ?? '',
+            env.DB,
+          ),
+        );
       }
       if (method === 'POST' && path === '/api/friends/add') {
         return withCors(await handleAddFriend(request, env.DB));
       }
       if (method === 'POST' && path === '/api/presence') {
-        return withCors(await handleUpdatePresence(request, env.DB));
+        return withCors(await handleUpdatePresence(request, env.DB, ctx));
       }
       if (method === 'POST' && path === '/api/shares') {
         return withCors(await handleCreateShare(request, env.DB));
+      }
+
+      if (method === 'POST' && path === '/api/packages') {
+        return withCors(await handleCreatePackage(request, env.DB));
+      }
+      const packagePartMatch = path.match(/^\/api\/packages\/([^/]+)\/parts\/(\d+)$/);
+      if (packagePartMatch) {
+        const id = decodeURIComponent(packagePartMatch[1]);
+        const part = Number(packagePartMatch[2]);
+        // POST with no Content-Type is a "simple" request: no CORS preflight before every part.
+        if (method === 'PUT' || method === 'POST') {
+          return withCors(
+            await handleUploadPackagePart(id, part, url.searchParams.get('userId') ?? '', request, env.DB),
+          );
+        }
+        if (method === 'GET') return withCors(await handleGetPackagePart(id, part, env.DB));
+      }
+      const packageDoneMatch = path.match(/^\/api\/packages\/([^/]+)\/complete$/);
+      if (method === 'POST' && packageDoneMatch) {
+        return withCors(
+          await handleCompletePackage(
+            decodeURIComponent(packageDoneMatch[1]),
+            url.searchParams.get('userId') ?? '',
+            env.DB,
+          ),
+        );
       }
 
       const dropMatch = path.match(/^\/api\/drop\/([^/]+)$/);

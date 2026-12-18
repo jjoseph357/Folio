@@ -24,8 +24,10 @@ import {
   syncProfile,
   type FriendView,
   type LocalIdentity,
+  type PlayingStatus,
   type SharedScoreMeta,
 } from '../services/socialClient';
+import { formatBackupBytes } from '../services/libraryBackup';
 
 interface SocialModalProps {
   open: boolean;
@@ -36,7 +38,23 @@ interface SocialModalProps {
   onIdentityUpdated: (next: LocalIdentity) => void;
   onRefreshSocial: () => Promise<void>;
   onAcceptSharedScore: (meta: SharedScoreMeta, pdfBytes: Uint8Array) => Promise<ImportStatus>;
+  /** Adds a set of scores sent together; resolves with a summary of what was added. */
+  onAcceptPackage: (share: SharedScoreMeta, onProgress: (msg: string) => void) => Promise<string>;
   onClose: () => void;
+}
+
+/** What a friend's open copies of Folio are showing, for the line under their name. */
+function presenceLines(f: FriendView): { playing: PlayingStatus[]; summary: string } {
+  const sessions = f.sessions ?? (f.currentlyPlaying ? [f.currentlyPlaying] : []);
+  const playing = sessions.filter((p): p is PlayingStatus => p !== null);
+  if (sessions.length <= 1) {
+    return { playing, summary: playing.length ? '' : f.online ? 'In Library' : 'Offline' };
+  }
+  const inLibrary = sessions.length - playing.length;
+  return {
+    playing,
+    summary: `Open in ${sessions.length} tabs or devices${inLibrary > 0 ? ` · ${inLibrary} in the library` : ''}`,
+  };
 }
 
 export const SocialModal: React.FC<SocialModalProps> = ({
@@ -48,6 +66,7 @@ export const SocialModal: React.FC<SocialModalProps> = ({
   onIdentityUpdated,
   onRefreshSocial,
   onAcceptSharedScore,
+  onAcceptPackage,
   onClose,
 }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -149,11 +168,27 @@ export const SocialModal: React.FC<SocialModalProps> = ({
     }
   };
 
+  const [packageProgress, setPackageProgress] = useState<string | null>(null);
+
   const handleImportShare = async (shareId: string) => {
     const cleanId = shareId.trim();
     if (!cleanId) return;
     setBusyId(cleanId);
     setError(null);
+    const pkg = inbox.find((item) => item.id === cleanId && item.kind === 'library');
+    if (pkg) {
+      try {
+        const summary = await onAcceptPackage(pkg, setPackageProgress);
+        setAddedIds((prev) => new Set(prev).add(cleanId));
+        setStatusMsg(summary);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not add the scores');
+      } finally {
+        setBusyId(null);
+        setPackageProgress(null);
+      }
+      return;
+    }
     try {
       const { meta, pdfBytes } = await fetchSharedScore(cleanId);
       // Cancelled as a duplicate, or the copy already in the library was opened instead.
@@ -373,17 +408,27 @@ export const SocialModal: React.FC<SocialModalProps> = ({
                             <span className="truncate">{note}</span>
                           </button>
                         )}
-                        {f.currentlyPlaying ? (
-                          <p className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)]/15 px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent)]">
-                            <Music2 className="h-3 w-3" />
-                            Playing: {f.currentlyPlaying.scoreTitle} (p.{f.currentlyPlaying.page}/
-                            {f.currentlyPlaying.totalPages})
-                          </p>
-                        ) : (
-                          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                            {f.online ? 'In Library' : 'Offline'}
-                          </p>
-                        )}
+                        {(() => {
+                          const { playing, summary } = presenceLines(f);
+                          return (
+                            <>
+                              {playing.map((p, i) => (
+                                <p
+                                  key={i}
+                                  className="mt-1 mr-1 inline-flex max-w-full items-center gap-1.5 rounded-full bg-[var(--accent)]/15 px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent)]"
+                                >
+                                  <Music2 className="h-3 w-3 shrink-0" />
+                                  <span className="truncate">
+                                    Playing: {p.scoreTitle} (p.{p.page}/{p.totalPages})
+                                  </span>
+                                </p>
+                              ))}
+                              {summary && (
+                                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">{summary}</p>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
                       <div className="flex shrink-0 flex-col items-end gap-1">
                         <span className="font-mono text-[10px] text-[var(--text-muted)]">
@@ -478,11 +523,23 @@ export const SocialModal: React.FC<SocialModalProps> = ({
                 className="flex items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5"
               >
                 <div className="min-w-0">
-                  <p className="truncate text-xs font-semibold">{item.title}</p>
-                  <p className="truncate text-[11px] text-[var(--text-muted)]">
-                    From {item.fromDisplayName || 'Friend'}
-                    {friendNotes[item.fromUserId] ? ` (${friendNotes[item.fromUserId]})` : ''} ·{' '}
-                    {item.pageCount}p
+                  <p className="truncate text-xs font-semibold">
+                    {item.kind === 'library'
+                      ? `${item.scoreCount ?? ''} score${item.scoreCount === 1 ? '' : 's'}${item.title && !/^\d+ scores$/.test(item.title) ? ` · ${item.title}` : ''}`
+                      : item.title}
+                  </p>
+                  <p className="truncate text-[11px] text-[var(--text-muted)]" aria-live="polite">
+                    {busyId === item.id && packageProgress ? (
+                      packageProgress
+                    ) : (
+                      <>
+                        From {item.fromDisplayName || 'Friend'}
+                        {friendNotes[item.fromUserId] ? ` (${friendNotes[item.fromUserId]})` : ''} ·{' '}
+                        {item.kind === 'library'
+                          ? formatBackupBytes(item.totalBytes ?? 0)
+                          : `${item.pageCount}p`}
+                      </>
+                    )}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -504,7 +561,13 @@ export const SocialModal: React.FC<SocialModalProps> = ({
                       <Download className="h-3.5 w-3.5" />
                     )}
                     <span>
-                      {busyId === item.id ? 'Adding…' : isAdded ? 'Added' : 'Add'}
+                      {busyId === item.id
+                        ? 'Adding…'
+                        : isAdded
+                          ? 'Added'
+                          : item.kind === 'library'
+                            ? 'Add all'
+                            : 'Add'}
                     </span>
                   </button>
                   <button

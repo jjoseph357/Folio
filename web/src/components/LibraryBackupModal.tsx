@@ -4,10 +4,12 @@ import {
   CheckCircle2,
   Download,
   Loader2,
+  Send,
   Share2,
   Upload,
   X,
 } from 'lucide-react';
+import { canShareFileType, shareLabel } from '../utils/shareSupport';
 import {
   exportFullLibrary,
   formatBackupBytes,
@@ -21,6 +23,8 @@ interface LibraryBackupModalProps {
   scoreCount: number;
   playlistCount: number;
   onLibraryRestored: (summary: string) => Promise<void>;
+  /** Opens "Send your library" (to a friend, or as a file without your private data). */
+  onSendToFriend: () => void;
   onClose: () => void;
 }
 
@@ -29,6 +33,7 @@ export const LibraryBackupModal: React.FC<LibraryBackupModalProps> = ({
   scoreCount,
   playlistCount,
   onLibraryRestored,
+  onSendToFriend,
   onClose,
 }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -130,10 +135,9 @@ export const LibraryBackupModal: React.FC<LibraryBackupModalProps> = ({
     }
   };
 
-  const canShareFiles =
-    typeof navigator !== 'undefined' &&
-    typeof navigator.share === 'function' &&
-    typeof navigator.canShare === 'function';
+  // Only where the share sheet really takes a .foliolib (Safari does; Chrome on Windows
+  // doesn't, and there the button would just download again).
+  const canShareFiles = canShareFileType('library.foliolib', 'application/octet-stream');
 
   return (
     <dialog
@@ -205,10 +209,15 @@ export const LibraryBackupModal: React.FC<LibraryBackupModalProps> = ({
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs font-semibold hover:bg-[var(--bg-elevated)] disabled:opacity-40"
               >
                 <Share2 className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <span>AirDrop / Share</span>
+                <span>{shareLabel()}</span>
               </button>
             )}
           </div>
+
+          <p className="mt-2 text-[11px] text-[var(--text-muted)]">
+            This is for your own devices: it includes your playlists, favourites and practice
+            history.
+          </p>
 
           {lastExport && busyMode === null && (
             <button
@@ -219,6 +228,24 @@ export const LibraryBackupModal: React.FC<LibraryBackupModalProps> = ({
               Download {lastExport.filename} again ({formatBackupBytes(lastExport.totalBytes)})
             </button>
           )}
+        </div>
+
+        {/* Give it to someone else */}
+        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+          <h3 className="text-xs font-semibold">Give your library to a friend</h3>
+          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+            Every score with your markings, tags and layout, sent straight to their Folio or as a
+            file. Your playlists and practice history stay private.
+          </p>
+          <button
+            type="button"
+            disabled={scoreCount === 0 || busyMode !== null}
+            onClick={onSendToFriend}
+            className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs font-semibold hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+          >
+            <Send className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span>Send to a friend…</span>
+          </button>
         </div>
 
         {/* Import Section */}

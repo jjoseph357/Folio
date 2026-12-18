@@ -21,6 +21,8 @@ const HEADER_PREFIX_LEN = 12; // 8 bytes magic + 4 bytes uint32 LE header byte l
 
 interface LibraryBackupManifest {
   version: 1;
+  /** 'scores': picked scores for someone else, without playlists, settings or history. */
+  kind?: 'backup' | 'scores';
   exportedAt: number;
   playlists: PlaylistRecord[];
   customTags: string[];
@@ -115,9 +117,86 @@ export async function exportFullLibrary(
   const customTags = getUserTagLibrary(scores);
   const settings = loadSettings();
 
+  const { manifestScores, pdfParts } = await packScores(scores, (s) => s, onProgress);
+
+  const manifest: LibraryBackupManifest = {
+    version: 1,
+    kind: 'backup',
+    exportedAt: Date.now(),
+    playlists,
+    customTags,
+    settings,
+    scores: manifestScores,
+  };
+
+  onProgress?.('Finalizing backup file…');
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  const blob = buildArchive(manifest, pdfParts);
+  return {
+    blob,
+    filename: `Folio-Library-Backup-${dateStamp}.foliolib`,
+    scoreCount: manifestScores.length,
+    playlistCount: playlists.length,
+    totalBytes: blob.size,
+  };
+}
+
+/**
+ * Some scores packed to give to someone else, as one `.foliolib` file: the music with its
+ * markings, jump buttons, layout, tags and details. Favourites, playlists, practice history
+ * and settings stay here.
+ */
+export async function exportScoresPackage(
+  scores: ScoreRecord[],
+  onProgress?: (msg: string) => void,
+): Promise<LibraryExportResult & { pageCount: number }> {
+  const { manifestScores, pdfParts } = await packScores(
+    scores,
+    (s) => ({
+      ...s,
+      favorite: false,
+      playlistIds: [],
+      lastOpenedAt: 0,
+      lastCursor: 0,
+      practiceLog: [],
+    }),
+    onProgress,
+  );
+  const manifest: LibraryBackupManifest = {
+    version: 1,
+    kind: 'scores',
+    exportedAt: Date.now(),
+    playlists: [],
+    customTags: [],
+    scores: manifestScores,
+  };
+  const blob = buildArchive(manifest, pdfParts);
+  const count = manifestScores.length;
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  return {
+    blob,
+    filename:
+      count === 1
+        ? `${safeFileName(manifestScores[0].record.title)}.foliolib`
+        : `Folio-${count}-scores-${dateStamp}.foliolib`,
+    scoreCount: count,
+    playlistCount: 0,
+    totalBytes: blob.size,
+    pageCount: manifestScores.reduce((n, e) => n + (e.record.pageCount || 0), 0),
+  };
+}
+
+function safeFileName(title: string): string {
+  return title.replace(/[^a-zA-Z0-9 _-]/g, '').trim().replace(/\s+/g, '_') || 'score';
+}
+
+async function packScores(
+  scores: ScoreRecord[],
+  shape: (s: ScoreRecord) => ScoreRecord,
+  onProgress?: (msg: string) => void,
+): Promise<{ manifestScores: LibraryBackupManifest['scores']; pdfParts: BlobPart[] }> {
   const manifestScores: LibraryBackupManifest['scores'] = [];
   const pdfParts: BlobPart[] = [];
-
   for (let i = 0; i < scores.length; i++) {
     const score = scores[i];
     onProgress?.(`Packing ${i + 1} of ${scores.length}: ${score.title}`);
@@ -133,39 +212,23 @@ export async function exportFullLibrary(
     // The picture is stored apart from the record here, but backups keep it in the record.
     const picture = (await getThumbnails([score.id])).get(score.id);
     manifestScores.push({
-      record: { ...normalizeScore(score), ...(picture ? { thumbnailDataUrl: picture } : {}) },
+      record: {
+        ...shape(normalizeScore(score)),
+        ...(picture ? { thumbnailDataUrl: picture } : {}),
+      },
       pdfByteLength: pdfBytes.byteLength,
     });
   }
+  return { manifestScores, pdfParts };
+}
 
-  const manifest: LibraryBackupManifest = {
-    version: 1,
-    exportedAt: Date.now(),
-    playlists,
-    customTags,
-    settings,
-    scores: manifestScores,
-  };
-
-  onProgress?.('Finalizing backup file…');
+function buildArchive(manifest: LibraryBackupManifest, pdfParts: BlobPart[]): Blob {
   const headerBytes = new TextEncoder().encode(JSON.stringify(manifest));
   const lenBuf = new ArrayBuffer(4);
   new DataView(lenBuf).setUint32(0, headerBytes.byteLength, true);
-
-  const blob = new Blob([MAGIC_BYTES, lenBuf, headerBytes, ...pdfParts], {
+  return new Blob([MAGIC_BYTES, lenBuf, headerBytes, ...pdfParts], {
     type: 'application/octet-stream',
   });
-
-  const dateStamp = new Date().toISOString().slice(0, 10);
-  const filename = `Folio-Library-Backup-${dateStamp}.foliolib`;
-
-  return {
-    blob,
-    filename,
-    scoreCount: manifestScores.length,
-    playlistCount: playlists.length,
-    totalBytes: blob.size,
-  };
 }
 
 /**
@@ -294,9 +357,11 @@ export async function importFullLibrary(
       isCopy = true;
     }
 
-    onProgress?.(`Restoring ${i + 1} of ${manifest.scores.length}: ${record.title}`);
+    onProgress?.(`Adding ${i + 1} of ${manifest.scores.length}: ${record.title}`);
     const saved: ScoreRecord = {
       ...record,
+      // Scores someone gave you are new to this library, not restored.
+      ...(manifest.kind === 'scores' ? { addedAt: Date.now(), sourceKind: 'shared' as const } : {}),
       id: libraryIds.has(record.id) ? safeUuid() : record.id,
       title: uniqueTitle(record.title, library.map((s) => s.title)),
       pdfHash,

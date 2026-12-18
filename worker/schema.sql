@@ -29,6 +29,16 @@ CREATE TABLE IF NOT EXISTS shares (
 
 CREATE INDEX IF NOT EXISTS idx_shares_to_user ON shares(to_user_id, created_at DESC);
 
+-- One row per open copy of Folio (a browser tab or the home-screen app), so friends can see
+-- when someone has several open. The worker also creates this table itself if it's missing.
+CREATE TABLE IF NOT EXISTS presence_tabs (
+  user_id TEXT NOT NULL,
+  tab_id TEXT NOT NULL,
+  playing_json TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, tab_id)
+);
+
 -- PDFs stored in 512 KB chunks so multi-MB scores fit cleanly inside D1's per-row size limit
 CREATE TABLE IF NOT EXISTS share_pdf_chunks (
   share_id TEXT NOT NULL,
