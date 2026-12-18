@@ -52,6 +52,8 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
   // "More details": typed as text, the metronome mark included, and cleaned on save.
   const [details, setDetails] = useState<Record<string, string>>({});
   const [moreOpen, setMoreOpen] = useState(false);
+  // Shown in the footer when you try to close with changes that aren't saved yet.
+  const [confirmClose, setConfirmClose] = useState(false);
   const filledCount = countDetails(cleanDetails(details));
 
   useEffect(() => {
@@ -73,6 +75,7 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
         metronomeMark: d.metronomeMark ? String(d.metronomeMark) : '',
       });
       setMoreOpen(countDetails(score.details) > 0);
+      setConfirmClose(false);
       dialog.showModal();
     } else if ((!open || !score) && dialog.open) {
       dialog.close();
@@ -100,21 +103,16 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
     );
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!score) return;
+  /** The score as it would be saved now (a tag still being typed counts too). */
+  const buildUpdated = (base: ScoreRecord): ScoreRecord => {
     const pending = tagInput.trim();
     const finalTags =
       pending && !tags.some((t) => t.toLowerCase() === pending.toLowerCase())
         ? [...tags, pending]
         : tags;
-    if (finalTags.length > 0) {
-      rememberUserTags(finalTags);
-      onTagsChanged?.();
-    }
-    onSave({
-      ...score,
-      title: title.trim() || score.title,
+    return {
+      ...base,
+      title: title.trim() || base.title,
       composer: composer.trim(),
       arranger: arranger.trim(),
       artist: artist.trim(),
@@ -123,8 +121,43 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
       tags: finalTags,
       favorite,
       playlistIds,
-    });
+    };
+  };
+
+  const editedFields = (r: ScoreRecord) =>
+    JSON.stringify([
+      r.title.trim(),
+      r.composer.trim(),
+      r.arranger.trim(),
+      r.artist.trim(),
+      r.instrumentation.trim(),
+      cleanDetails(r.details) ?? null,
+      r.tags,
+      r.favorite,
+      [...r.playlistIds].sort(),
+    ]);
+  const dirty = !!score && editedFields(buildUpdated(score)) !== editedFields(score);
+
+  const save = () => {
+    if (!score) return;
+    const updated = buildUpdated(score);
+    if (updated.tags.length > 0) {
+      rememberUserTags(updated.tags);
+      onTagsChanged?.();
+    }
+    onSave(updated);
     onClose();
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    save();
+  };
+
+  /** Close (X, Esc, a tap outside): asks first when there are unsaved changes. */
+  const requestClose = () => {
+    if (dirty) setConfirmClose(true);
+    else onClose();
   };
 
   return (
@@ -132,14 +165,19 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
       ref={dialogRef}
       {...({ closedby: 'any' } as Record<string, string>)}
       aria-labelledby="score-info-title"
+      onCancel={(e) => {
+        // Esc or a tap outside: keep the dialog open and ask, rather than lose edits
+        if (dirty) {
+          e.preventDefault();
+          setConfirmClose(true);
+        }
+      }}
       onClose={onClose}
       className="folio-dialog !max-w-[min(94vw,580px)]"
     >
       {score && (
-        <form
-          onSubmit={handleSubmit}
-          className="flex max-h-[88vh] flex-col gap-4 overflow-y-auto p-6"
-        >
+        <form onSubmit={handleSubmit} className="flex max-h-[88vh] min-h-0 flex-col">
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-6 pb-4">
           <div className="flex items-center justify-between">
             <h1 id="score-info-title" className="text-base font-semibold">
               Score Details & Tags
@@ -160,7 +198,7 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={requestClose}
                 aria-label="Close"
                 className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
               >
@@ -431,22 +469,47 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-xl bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[11px] text-[var(--text-muted)]">
             <span>Added: {formatDate(score.addedAt)}</span>
             <span>Last opened: {formatDate(score.lastOpenedAt)}</span>
-            <span>{score.pageCount} pages</span>
+            <span>{score.pageCount === 1 ? '1 page' : `${score.pageCount} pages`}</span>
+          </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-xl px-4 py-2 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]"
-            >
-              Cancel
-            </button>
+          {/* Always in view, however long the form gets */}
+          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-6 py-3">
+            {confirmClose && dirty ? (
+              <>
+                <span role="alert" className="mr-auto text-xs font-medium">
+                  Save your changes?
+                </span>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-xl px-4 py-2 text-xs font-medium text-red-500 hover:bg-red-500/10"
+                >
+                  Discard
+                </button>
+              </>
+            ) : (
+              <>
+                {dirty && (
+                  <span className="mr-auto inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-500">
+                    <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden />
+                    Unsaved changes
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-xl px-4 py-2 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]"
+                >
+                  Cancel
+                </button>
+              </>
+            )}
             <button
               type="submit"
               className="rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90"
             >
-              Save Details
+              {confirmClose && dirty ? 'Save' : 'Save Details'}
             </button>
           </div>
         </form>

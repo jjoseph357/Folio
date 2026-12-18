@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  ArrowDownWideNarrow,
   ArrowUpDown,
+  ArrowUpWideNarrow,
   Check,
   CheckSquare,
   Clock,
@@ -43,6 +45,17 @@ import {
 
 type SortKey = 'lastOpened' | 'dateAdded' | 'title' | 'composer' | 'year' | 'pages';
 const SORT_KEYS: SortKey[] = ['lastOpened', 'dateAdded', 'title', 'composer', 'year', 'pages'];
+
+/** What each sort's two directions are called: [the usual one, reversed]. */
+const SORT_DIRECTIONS: Record<SortKey, [string, string]> = {
+  lastOpened: ['Recent first', 'Least recent first'],
+  dateAdded: ['Newest first', 'Oldest first'],
+  title: ['A–Z', 'Z–A'],
+  composer: ['A–Z', 'Z–A'],
+  year: ['Oldest first', 'Newest first'],
+  pages: ['Shortest first', 'Longest first'],
+};
+const SORT_REVERSED_KEY = 'folio-library-sort-reversed-v1';
 
 /** Section heading for a score when sorted by composer. */
 function composerLabel(score: ScoreRecord): string {
@@ -372,6 +385,34 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return 'lastOpened';
   });
 
+  // Which sorts you've flipped (Year newest first, Title Z–A…); each sort remembers its own.
+  const [reversedSorts, setReversedSorts] = useState<Set<SortKey>>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(SORT_REVERSED_KEY) ?? '[]');
+      if (Array.isArray(saved)) {
+        return new Set(saved.filter((k): k is SortKey => SORT_KEYS.includes(k as SortKey)));
+      }
+    } catch {
+      // Ignore storage errors and bad JSON
+    }
+    return new Set();
+  });
+  const reversed = reversedSorts.has(sortBy);
+
+  const toggleSortDirection = () => {
+    setReversedSorts((prev) => {
+      const next = new Set(prev);
+      if (next.has(sortBy)) next.delete(sortBy);
+      else next.add(sortBy);
+      try {
+        localStorage.setItem(SORT_REVERSED_KEY, JSON.stringify([...next]));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
+
   const handleSortChange = (next: SortKey) => {
     setSortBy(next);
     try {
@@ -602,36 +643,45 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
     // Worked out once per score, not on every comparison
     const years =
-      sortBy === 'year' ? new Map(list.map((s) => [s.id, yearOf(s) ?? Number.MAX_SAFE_INTEGER])) : null;
+      sortBy === 'year' ? new Map(list.map((s) => [s.id, yearOf(s)])) : null;
+
+    // dir flips the order; scores missing what's sorted on (no composer, no year) stay
+    // last either way, and ties fall back to the title.
+    const dir = reversed ? -1 : 1;
+    const byTitle = (a: ScoreRecord, b: ScoreRecord) => a.title.localeCompare(b.title);
+    const unknownLast = (aMissing: boolean, bMissing: boolean) =>
+      aMissing === bMissing ? 0 : aMissing ? 1 : -1;
 
     return [...list].sort((a, b) => {
       switch (sortBy) {
         case 'dateAdded':
-          return b.addedAt - a.addedAt;
+          return dir * (b.addedAt - a.addedAt) || byTitle(a, b);
         case 'title':
-          return a.title.localeCompare(b.title);
+          return dir * byTitle(a, b);
         case 'composer': {
-          // Unknown sorts last; the same name in any letter case is one group
-          const ca = a.composer.trim().toLowerCase() || '\uffff';
-          const cb = b.composer.trim().toLowerCase() || '\uffff';
-          const cmp = ca.localeCompare(cb);
-          return cmp !== 0 ? cmp : a.title.localeCompare(b.title);
+          // The same name in any letter case is one group
+          const ca = a.composer.trim().toLowerCase();
+          const cb = b.composer.trim().toLowerCase();
+          return (
+            unknownLast(!ca, !cb) || dir * ca.localeCompare(cb) || dir * byTitle(a, b)
+          );
         }
         case 'year': {
-          // Oldest first; scores without a year last
-          return years!.get(a.id)! - years!.get(b.id)! || a.title.localeCompare(b.title);
+          const ya = years!.get(a.id)!;
+          const yb = years!.get(b.id)!;
+          return unknownLast(ya === null, yb === null) || dir * (ya! - yb!) || byTitle(a, b);
         }
-        case 'pages': {
-          // Shortest first; unknown page counts last
-          const pa = a.pageCount > 0 ? a.pageCount : Number.MAX_SAFE_INTEGER;
-          const pb = b.pageCount > 0 ? b.pageCount : Number.MAX_SAFE_INTEGER;
-          return pa - pb || a.title.localeCompare(b.title);
-        }
+        case 'pages':
+          return (
+            unknownLast(a.pageCount <= 0, b.pageCount <= 0) ||
+            dir * (a.pageCount - b.pageCount) ||
+            byTitle(a, b)
+          );
         default:
-          return b.lastOpenedAt - a.lastOpenedAt;
+          return dir * (b.lastOpenedAt - a.lastOpenedAt) || byTitle(a, b);
       }
     });
-  }, [scores, collection, activeTag, query, sortBy, searchText]);
+  }, [scores, collection, activeTag, query, sortBy, reversed, searchText]);
 
   // Sorted by composer, the grid is split into a section per composer.
   const sortGroups = useMemo(() => {
@@ -1515,12 +1565,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               >
                 <option value="lastOpened">Sort: Last Opened</option>
                 <option value="dateAdded">Sort: Date Added</option>
-                <option value="title">Sort: Title (A–Z)</option>
+                <option value="title">Sort: Title</option>
                 <option value="composer">Sort: Composer</option>
-                <option value="year">Sort: Year (oldest first)</option>
-                <option value="pages">Sort: Length (shortest first)</option>
+                <option value="year">Sort: Year</option>
+                <option value="pages">Sort: Length</option>
               </select>
               </span>
+
+              {/* Which way round: says the current order, a click flips it */}
+              <button
+                type="button"
+                onClick={toggleSortDirection}
+                title={`${SORT_DIRECTIONS[sortBy][reversed ? 1 : 0]}. Click for ${SORT_DIRECTIONS[sortBy][
+                  reversed ? 0 : 1
+                ].toLowerCase()}.`}
+                aria-label={`Sort order: ${SORT_DIRECTIONS[sortBy][reversed ? 1 : 0]}. Change to ${
+                  SORT_DIRECTIONS[sortBy][reversed ? 0 : 1]
+                }`}
+                className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs font-medium whitespace-nowrap hover:bg-[var(--bg-elevated)] sm:px-3"
+              >
+                {reversed ? (
+                  <ArrowUpWideNarrow className="h-3.5 w-3.5" />
+                ) : (
+                  <ArrowDownWideNarrow className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden sm:inline">{SORT_DIRECTIONS[sortBy][reversed ? 1 : 0]}</span>
+              </button>
             </div>
           </div>
 
