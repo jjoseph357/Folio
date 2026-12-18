@@ -104,6 +104,34 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   const [viewH, setViewH] = useState(() => window.innerHeight);
   const [pointerY, setPointerY] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
+  /**
+   * A press or drag on the map. Safari on iPad hands a moving finger's position over as if
+   * the page were still where it was a frame or few ago, after the page scrolls itself
+   * (WebKit bug 181954): off by however far it just scrolled. Read as is, each wrong
+   * position sends the library to the far end, and the next one further still: it flickers
+   * between the top and the bottom. So the page positions it may still be using are kept,
+   * and the finger is put where it continues its own path.
+   */
+  const dragRef = useRef<{
+    pointerId: number;
+    /** The map's top on screen; it's pinned, so measured once per drag. */
+    railTop: number;
+    /** Where the finger last was, on screen. */
+    fingerY: number;
+    /** Page scroll positions of the last frames, newest last. */
+    scrolls: number[];
+    /** Map position to show and scroll to on the next frame. */
+    pendingY: number | null;
+    frame: number;
+  } | null>(null);
+  // What a frame of dragging needs from the latest render.
+  const geometryRef = useRef({ gridTop: 0, scale: 1, topInset, visibleH: 1, railHeight: 1 });
+  useEffect(
+    () => () => {
+      if (dragRef.current?.frame) cancelAnimationFrame(dragRef.current.frame);
+    },
+    [],
+  );
 
   const measure = useCallback(() => {
     const grid = gridRef.current;
@@ -286,9 +314,11 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   const winTop = (scrollY + topInset - gridTop) * scale;
   const winH = visibleH * scale;
   const byId = new Map(items.map((it) => [it.id, it]));
+  geometryRef.current = { gridTop, scale, topInset, visibleH, railHeight };
 
   const jumpTo = (railY: number) => {
-    const docY = gridTop + railY / scale - topInset - visibleH / 2;
+    const g = geometryRef.current;
+    const docY = g.gridTop + railY / g.scale - g.topInset - g.visibleH / 2;
     window.scrollTo({ top: Math.max(0, docY), behavior: 'auto' });
   };
 
@@ -296,6 +326,53 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     if (!rect) return 0;
     return Math.min(railHeight, Math.max(0, e.clientY - rect.top));
+  };
+
+  /** The finger's place on the map during a drag (see dragRef). */
+  const dragRailY = (e: React.PointerEvent) => {
+    const d = dragRef.current!;
+    // The spot on the page the finger touched, by the browser's reckoning of the scroll,
+    // then where the finger is if the page was at each recent scroll position.
+    const pageY = e.clientY + window.scrollY;
+    let best = e.clientY;
+    let bestGap = Math.abs(best - d.fingerY);
+    for (let i = d.scrolls.length - 1; i >= 0; i--) {
+      const y = pageY - d.scrolls[i];
+      const gap = Math.abs(y - d.fingerY);
+      if (gap < bestGap) {
+        best = y;
+        bestGap = gap;
+      }
+    }
+    d.fingerY = best;
+    return Math.min(geometryRef.current.railHeight, Math.max(0, best - d.railTop));
+  };
+
+  // Scroll and redraw at most once a frame, however often the finger reports in (120 times
+  // a second on newer iPads).
+  const frameStep = () => {
+    const d = dragRef.current;
+    if (!d) return;
+    d.frame = 0;
+    if (d.pendingY === null) return;
+    const y = d.pendingY;
+    d.pendingY = null;
+    // The page can also move by itself (cards filling in above keep what's on screen in place).
+    if (d.scrolls[d.scrolls.length - 1] !== window.scrollY) d.scrolls.push(window.scrollY);
+    jumpTo(y);
+    d.scrolls.push(window.scrollY);
+    if (d.scrolls.length > 12) d.scrolls.shift();
+    setPointerY(y);
+  };
+  const endDrag = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    if (d.frame) cancelAnimationFrame(d.frame);
+    // Land exactly where the finger stopped.
+    if (d.pendingY !== null) jumpTo(d.pendingY);
+    dragRef.current = null;
+    setDragging(false);
+    setPointerY(null);
   };
 
   // What sits under the pointer: the nearest tile and the landmark it belongs to.
@@ -329,26 +406,40 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       aria-valuemax={100}
       aria-valuenow={Math.round((Math.max(0, winTop) / Math.max(1, railHeight - winH)) * 100)}
       onPointerDown={(e) => {
+        if (e.button !== 0 || dragRef.current) return;
         e.preventDefault();
-        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        try {
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        } catch {
+          // Already gone (lifted at once): the drag simply ends on pointerup.
+        }
+        const railTop = (e.currentTarget as HTMLElement).getBoundingClientRect().top;
+        dragRef.current = {
+          pointerId: e.pointerId,
+          railTop,
+          fingerY: e.clientY,
+          scrolls: [window.scrollY],
+          pendingY: null,
+          frame: 0,
+        };
         setDragging(true);
-        const y = railYFromEvent(e);
+        const y = Math.min(railHeight, Math.max(0, e.clientY - railTop));
         setPointerY(y);
         jumpTo(y);
+        dragRef.current.scrolls.push(window.scrollY);
       }}
       onPointerMove={(e) => {
-        const y = railYFromEvent(e);
-        if (dragging) jumpTo(y);
-        if (dragging || e.pointerType === 'mouse') setPointerY(y);
+        const d = dragRef.current;
+        if (d && d.pointerId === e.pointerId) {
+          d.pendingY = dragRailY(e);
+          if (!d.frame) d.frame = requestAnimationFrame(frameStep);
+        } else if (!d && e.pointerType === 'mouse') {
+          setPointerY(railYFromEvent(e));
+        }
       }}
-      onPointerUp={() => {
-        setDragging(false);
-        setPointerY(null);
-      }}
-      onPointerCancel={() => {
-        setDragging(false);
-        setPointerY(null);
-      }}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onLostPointerCapture={endDrag}
       onPointerLeave={(e) => {
         if (e.pointerType === 'mouse' && !dragging) setPointerY(null);
       }}
