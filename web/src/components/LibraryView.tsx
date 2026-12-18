@@ -1184,6 +1184,38 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     for (const s of filtered) if (!builtIdsRef.current.has(s.id)) unbuilt++;
     if (unbuilt > FIRST_CARDS) setMountedCards(FIRST_CARDS);
   }
+  // Cards scrolled to (or jumped to on the overview map) before their chunk comes round
+  // are built straight away, so the bottom of a long library never sits empty.
+  const [wantedIds, setWantedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const placeholderObserver = useMemo(() => {
+    if (typeof IntersectionObserver === 'undefined') return null;
+    return new IntersectionObserver(
+      (entries) => {
+        const ids: string[] = [];
+        for (const e of entries) {
+          const id = e.isIntersecting ? (e.target as HTMLElement).dataset.scoreId : undefined;
+          if (id) ids.push(id);
+        }
+        if (ids.length > 0) {
+          setWantedIds((prev) => {
+            const next = new Set(prev);
+            for (const id of ids) next.add(id);
+            return next;
+          });
+        }
+      },
+      { rootMargin: '0px' },
+    );
+  }, []);
+  useEffect(() => () => placeholderObserver?.disconnect(), [placeholderObserver]);
+  const observePlaceholder = useCallback(
+    (el: HTMLElement | null) => {
+      if (!el || !placeholderObserver) return;
+      placeholderObserver.observe(el);
+      return () => placeholderObserver.unobserve(el);
+    },
+    [placeholderObserver],
+  );
   const [restoreWindow] = useState<[number, number] | null>(() => {
     const anchorId = savedLibraryScroll?.anchors[0]?.id;
     if (!anchorId) return null;
@@ -1202,7 +1234,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [mountedCards, filtered.length]);
+    // `filtered` too: a new list can set the count back to the very number last drawn,
+    // which alone wouldn't start the next chunk.
+  }, [mountedCards, filtered]);
 
   // The list can reload just after you come back (a score's "last opened" changes), so
   // line the remembered card up again before that paints.
@@ -1240,7 +1274,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const ro = new ResizeObserver(measure);
     ro.observe(grid);
     return () => ro.disconnect();
-  }, [filtered.length > 0]);
+    // Grouped and ungrouped sorts lay the cards out in different grid elements.
+  }, [filtered.length > 0, sortGroups !== null]);
 
   const selectedScores = useMemo(
     () => scores.filter((s) => selectedIds.has(s.id)),
@@ -1425,12 +1460,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const drawn =
       i < mountedCards ||
       builtIdsRef.current.has(score.id) ||
+      wantedIds.has(score.id) ||
       (restoreWindow !== null && i >= restoreWindow[0] && i < restoreWindow[1]);
     if (drawn) builtNow.add(score.id);
     else {
       return (
         <article
           key={score.id}
+          ref={observePlaceholder}
           data-score-id={score.id}
           aria-hidden
           className="score-card min-h-[var(--score-card-h,280px)] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"

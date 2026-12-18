@@ -114,7 +114,8 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       ro.disconnect();
       window.removeEventListener('resize', measure);
     };
-  }, [gridRef, measure]);
+    // `items` too: a change of sort can put the cards in a different grid element.
+  }, [gridRef, measure, items]);
 
   useEffect(() => {
     let frame = 0;

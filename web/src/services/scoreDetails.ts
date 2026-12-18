@@ -64,10 +64,19 @@ export function startingMetronome(score: ScoreRecord): MetronomeConfig {
   return mark ? { ...DEFAULT_METRONOME, bpm: mark } : DEFAULT_METRONOME;
 }
 
-/** Folds ♭/♯ and "flat"/"sharp" spellings together so "Eb" finds "E♭ major". */
+// Letters that keep their mark when accents are split off.
+const LETTER_FOLDS: Record<string, string> = { ł: 'l', ø: 'o', đ: 'd', æ: 'ae', œ: 'oe', ß: 'ss' };
+
+/**
+ * Folds ♭/♯ and "flat"/"sharp" spellings together so "Eb" finds "E♭ major", and drops
+ * accents so "etude" finds "Étude" and "dvorak" finds "Dvořák".
+ */
 export function normalizeForSearch(text: string): string {
   return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+    .replace(/[łøđæœß]/g, (c) => LETTER_FOLDS[c] ?? c)
     .replace(/♭/g, 'b')
     .replace(/♯/g, '#')
     .replace(/[\s-]+flat\b/g, 'b')

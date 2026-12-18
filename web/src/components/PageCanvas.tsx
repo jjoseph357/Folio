@@ -330,7 +330,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     const overCanvas = inkOverCanvasRef.current;
     // Supersample lazily-mounted ink canvases to at least 2x for crisp anti-aliased curves on 1x PC monitors
     // (already 2x on Retina iPad Pro, so zero extra work there; 0 bytes on unannotated pages!)
-    const inkDpr = Math.min(Math.max(window.devicePixelRatio || 1, 2), 2.5);
+    const inkDpr = Math.max(window.devicePixelRatio || 1, 2);
     const { width: pxW, height: pxH } = computeClampedPixelSize(
       fitWidth,
       aspectRatio,
@@ -377,7 +377,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     if (!interactiveInk) return;
     const canvas = liveCanvasRef.current;
     if (!canvas) return;
-    const inkDpr = Math.min(Math.max(window.devicePixelRatio || 1, 2), 2.5);
+    const inkDpr = Math.max(window.devicePixelRatio || 1, 2);
     const { width: pxW, height: pxH } = computeClampedPixelSize(
       fitWidth,
       aspectRatio,

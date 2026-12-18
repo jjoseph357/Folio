@@ -255,7 +255,8 @@ export function computeClampedPixelSize(
 
 /**
  * Computes crisp physical pixel dimensions for a reader PDF page without sacrificing speed:
- * - Supersamples 1x desktop monitors to 2x (matching the ink renderer)
+ * - Supersamples 1x desktop monitors to 2x (matching the ink renderer), and never draws
+ *   below the screen's own resolution at any zoom
  * - Enforces a 1360px width floor so 2-up / 3-up views keep fine 0.5pt staff lines and lyrics sharp
  * - Stays strictly within the 12 MP iOS/iPadOS canvas ceiling
  */
@@ -263,7 +264,8 @@ export function computeReaderPdfPixelSize(
   cssWidth: number,
   aspectRatio: number,
 ): { width: number; height: number } {
-  const effectiveDpr = Math.min(Math.max(window.devicePixelRatio || 1, 2), 2.5);
+  // Never below the screen's own pixel density (3x phones included), and at least 2x.
+  const effectiveDpr = Math.max(window.devicePixelRatio || 1, 2);
   const targetCss = Math.max(cssWidth, 1360 / effectiveDpr);
   return computeClampedPixelSize(targetCss, aspectRatio, effectiveDpr, 3800, 12_000_000);
 }
@@ -645,7 +647,7 @@ export class PdfRenderEngine {
    * - Persists to IndexedDB `folio-thumb-cache-v1` so every future overview opens in ~5-15ms!
    */
   async renderPageThumbnail(pageNumber: number, cssWidth = 140): Promise<string> {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = window.devicePixelRatio || 1;
     const targetPxWidth = Math.max(160, Math.min(640, Math.round(cssWidth * dpr)));
 
     const cached = this.thumbCache.get(pageNumber);
