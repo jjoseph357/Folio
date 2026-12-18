@@ -1,13 +1,42 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#141518"/>
-  <g stroke="#e7e2d5" stroke-width="10" stroke-linecap="round" opacity="0.28">
-    <line x1="84" y1="168" x2="428" y2="168"/>
-    <line x1="84" y1="212" x2="428" y2="212"/>
-    <line x1="84" y1="256" x2="428" y2="256"/>
-    <line x1="84" y1="300" x2="428" y2="300"/>
-    <line x1="84" y1="344" x2="428" y2="344"/>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#26282e"/>
+      <stop offset="1" stop-color="#0f1013"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="256" cy="40" r="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff" stop-opacity=".07"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="staff" x1="64" y1="0" x2="448" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ece6d6" stop-opacity="0"/>
+      <stop offset=".2" stop-color="#ece6d6" stop-opacity=".3"/>
+      <stop offset=".8" stop-color="#ece6d6" stop-opacity=".3"/>
+      <stop offset="1" stop-color="#ece6d6" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="note" x1="0" y1="120.71" x2="0" y2="391.29" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fcc540"/>
+      <stop offset=".55" stop-color="#f59e0b"/>
+      <stop offset="1" stop-color="#e8870a"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="7.56" stdDeviation="10.8" flood-color="#000" flood-opacity=".45"/>
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="114" fill="url(#bg)"/>
+  <rect width="512" height="512" rx="114" fill="url(#glow)"/>
+  <g fill="url(#staff)">
+    <rect x="64" y="144.76" width="384" height="6.48" rx="3.24"/>
+    <rect x="64" y="198.76" width="384" height="6.48" rx="3.24"/>
+    <rect x="64" y="252.76" width="384" height="6.48" rx="3.24"/>
+    <rect x="64" y="306.76" width="384" height="6.48" rx="3.24"/>
+    <rect x="64" y="360.76" width="384" height="6.48" rx="3.24"/>
   </g>
-  <path d="M214 356V164l144-32v176" fill="none" stroke="#f59e0b" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
-  <ellipse cx="182" cy="360" rx="44" ry="30" transform="rotate(-18 182 360)" fill="#f59e0b"/>
-  <ellipse cx="326" cy="316" rx="44" ry="30" transform="rotate(-18 326 316)" fill="#f59e0b"/>
+  <g fill="url(#note)" filter="url(#shadow)">
+    <path d="M211.44 147.71L360.48 120.71L360.48 150.95L211.44 177.95Z"/>
+    <path d="M211.44 162.83H222.78V358.39H211.44Z"/>
+    <path d="M349.14 137.88H360.48V304.39H349.14Z"/>
+    <ellipse cx="187.96" cy="364" rx="37.8" ry="25.38" transform="rotate(-21 187.96 364)"/>
+    <ellipse cx="325.66" cy="310" rx="37.8" ry="25.38" transform="rotate(-21 325.66 310)"/>
+  </g>
 </svg>
