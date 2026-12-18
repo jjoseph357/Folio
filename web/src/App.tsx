@@ -71,6 +71,18 @@ import {
 } from './themes/themes';
 import { safeUuid } from './utils/uuid';
 import { clearDrop, fetchDropFile, fetchDrops, getDropKey, isPdf } from './services/dropBox';
+import {
+  findSamePdf,
+  fingerprintPdf,
+  hasMarks,
+  uniqueTitle,
+  type ImportStatus,
+} from './services/duplicates';
+import {
+  DuplicateDialog,
+  type DuplicateAsk,
+  type DuplicateChoice,
+} from './components/DuplicateDialog';
 
 interface ScoreRecordMeta {
   title: string;
@@ -91,7 +103,10 @@ interface ScoreRecordMeta {
  */
 async function buildScoreRecord(pdfBytes: Uint8Array, meta: ScoreRecordMeta): Promise<ScoreRecord> {
   const scoreId = safeUuid();
-  const { pageCount, thumbnailDataUrl } = await inspectAndThumbnailPdf(pdfBytes, 440, scoreId);
+  const [{ pageCount, thumbnailDataUrl }, pdfHash] = await Promise.all([
+    inspectAndThumbnailPdf(pdfBytes, 440, scoreId),
+    fingerprintPdf(pdfBytes),
+  ]);
   const now = Date.now();
   return {
     id: scoreId,
@@ -119,6 +134,7 @@ async function buildScoreRecord(pdfBytes: Uint8Array, meta: ScoreRecordMeta): Pr
     annotationsVisible: true,
     practiceLog: [],
     sourceKind: meta.sourceKind,
+    pdfHash,
   };
 }
 
@@ -396,13 +412,92 @@ export const App: React.FC = () => {
     [scores],
   );
 
-  const ingestPdfBytes = useCallback(
-    async (pdfBytes: Uint8Array, meta: ScoreRecordMeta) => {
-      // Bulletproof PDF.js parsing + import-time pre-caching of Pages 1–2 to disk so Click #1 is ~5ms!
-      const record = await buildScoreRecord(pdfBytes, meta);
-      await saveScoreWithPdf(record, pdfBytes);
+  // ── Duplicate imports ────────────────────────────────────────────────────────
+  // One question at a time: a share-sheet drop can arrive while another import is asking.
+  const [duplicateAsk, setDuplicateAsk] = useState<DuplicateAsk | null>(null);
+  const duplicateQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const duplicateAnswerRef = useRef<((choice: DuplicateChoice) => void) | null>(null);
+
+  const askDuplicate = useCallback((ask: DuplicateAsk): Promise<DuplicateChoice> => {
+    const answer = duplicateQueueRef.current.then(
+      () =>
+        new Promise<DuplicateChoice>((resolve) => {
+          duplicateAnswerRef.current = resolve;
+          setDuplicateAsk(ask);
+        }),
+    );
+    duplicateQueueRef.current = answer.catch(() => undefined);
+    return answer;
+  }, []);
+
+  const handleDuplicateChoice = useCallback((choice: DuplicateChoice) => {
+    const resolve = duplicateAnswerRef.current;
+    duplicateAnswerRef.current = null;
+    setDuplicateAsk(null);
+    resolve?.(choice);
+  }, []);
+
+  /** Closes whatever import window is open and opens a score already in the library. */
+  const openExistingScore = useCallback(
+    async (existing: ScoreRecord) => {
+      setImportOpen(false);
+      setImslpOpen(false);
+      setCloudOpen(false);
+      setSocialOpen(false);
+      setImslpPreview((prev) => {
+        if (prev) discardPreviewCaches(prev.score.id);
+        return null;
+      });
+      const bumped = { ...existing, lastOpenedAt: Date.now() };
+      warmScore(bumped, true);
+      await updateScoreMeta(bumped).catch(() => undefined);
+      await refreshLibrary();
+      setActiveScoreId(existing.id);
     },
-    [],
+    [refreshLibrary],
+  );
+
+  /**
+   * Every import into the library goes through here. The exact same PDF as a library score
+   * asks first (Open it / Import anyway / Cancel, or Skip in a multi-file import); a shared
+   * score with someone's annotations is always a new copy. A title already in use gets " (2)".
+   * Pass `record` to save one that was already built (an IMSLP preview).
+   */
+  const importScore = useCallback(
+    async (
+      pdfBytes: Uint8Array,
+      meta: ScoreRecordMeta,
+      opts: { batch?: boolean; record?: ScoreRecord } = {},
+    ): Promise<{ status: ImportStatus; record?: ScoreRecord }> => {
+      // Bulletproof PDF.js parsing + import-time pre-caching of Pages 1–2 to disk so Click #1 is ~5ms!
+      const record = opts.record ?? (await buildScoreRecord(pdfBytes, meta));
+      const library = await listScores();
+      const sharedWithMarks = record.sourceKind === 'shared' && hasMarks(record);
+      const existing = sharedWithMarks ? null : await findSamePdf(library, record);
+      if (existing) {
+        const choice = await askDuplicate({
+          existing,
+          incomingTitle: record.title,
+          batch: Boolean(opts.batch),
+        });
+        if (choice !== 'import') {
+          // A preview's caches belong to the preview, which stays open on Cancel.
+          if (!opts.record) discardPreviewCaches(record.id);
+          if (choice === 'open') {
+            await openExistingScore(existing);
+            return { status: 'opened' };
+          }
+          return { status: 'skipped' };
+        }
+      }
+      const saved: ScoreRecord = {
+        ...record,
+        title: uniqueTitle(record.title, library.map((s) => s.title)),
+      };
+      await saveScoreWithPdf(saved, pdfBytes);
+      return { status: 'imported', record: saved };
+    },
+    [askDuplicate, openExistingScore],
   );
 
   // Bulletproof multi-file batch importer (handles multiple PDFs, images, and .folio files together!)
@@ -438,7 +533,15 @@ export const App: React.FC = () => {
       }
 
       let importedCount = 0;
+      let skippedCount = 0;
       const failures: string[] = [];
+      // More than one thing to import: a duplicate offers Skip rather than opening it.
+      const batch = pdfFiles.length + (imageFiles.length > 0 ? 1 : 0) + folioFiles.length > 1;
+      const tally = (status: ImportStatus) => {
+        if (status === 'imported') importedCount++;
+        else if (status === 'skipped') skippedCount++;
+        return status === 'opened';
+      };
 
       // 1. Import each PDF independently so multiple PDFs always all succeed cleanly
       for (let i = 0; i < pdfFiles.length; i++) {
@@ -450,16 +553,20 @@ export const App: React.FC = () => {
             pdfFiles.length === 1 && meta.title
               ? meta.title
               : f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
-          await ingestPdfBytes(buf, {
-            title: derivedTitle,
-            composer: meta.composer,
-            arranger: meta.arranger,
-            artist: meta.artist,
-            instrumentation: meta.instrumentation,
-            tags: meta.tags,
-            sourceKind: 'pdf',
-          });
-          importedCount++;
+          const { status } = await importScore(
+            buf,
+            {
+              title: derivedTitle,
+              composer: meta.composer,
+              arranger: meta.arranger,
+              artist: meta.artist,
+              instrumentation: meta.instrumentation,
+              tags: meta.tags,
+              sourceKind: 'pdf',
+            },
+            { batch },
+          );
+          if (tally(status)) return { importedCount, failures };
         } catch (err) {
           failures.push(`${f.name}: ${err instanceof Error ? err.message : 'failed'}`);
         }
@@ -476,16 +583,20 @@ export const App: React.FC = () => {
           const derivedTitle =
             meta.title ||
             imageFiles[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
-          await ingestPdfBytes(compiledPdf, {
-            title: derivedTitle,
-            composer: meta.composer,
-            arranger: meta.arranger,
-            artist: meta.artist,
-            instrumentation: meta.instrumentation,
-            tags: meta.tags,
-            sourceKind: 'images',
-          });
-          importedCount++;
+          const { status } = await importScore(
+            compiledPdf,
+            {
+              title: derivedTitle,
+              composer: meta.composer,
+              arranger: meta.arranger,
+              artist: meta.artist,
+              instrumentation: meta.instrumentation,
+              tags: meta.tags,
+              sourceKind: 'images',
+            },
+            { batch },
+          );
+          if (tally(status)) return { importedCount, failures };
         } catch (err) {
           failures.push(`Images: ${err instanceof Error ? err.message : 'failed'}`);
         }
@@ -497,11 +608,12 @@ export const App: React.FC = () => {
         try {
           const text = await f.text();
           const { meta: bundleMeta, pdfBytes } = decodeFolioBundle(text);
-          await ingestPdfBytes(pdfBytes, {
-            ...bundleMeta,
-            sourceKind: 'shared',
-          });
-          importedCount++;
+          const { status } = await importScore(
+            pdfBytes,
+            { ...bundleMeta, sourceKind: 'shared' },
+            { batch },
+          );
+          if (tally(status)) return { importedCount, failures };
         } catch (err) {
           failures.push(`${f.name}: ${err instanceof Error ? err.message : 'invalid bundle'}`);
         }
@@ -520,16 +632,20 @@ export const App: React.FC = () => {
       }
 
       await refreshLibrary();
-      if (importedCount > 0) {
+      if (importedCount > 0 || (batch && skippedCount > 0)) {
+        const notes = [
+          skippedCount ? `${skippedCount} already in your library` : '',
+          failures.length ? `${failures.length} failed` : '',
+        ].filter(Boolean);
         showToast(
           `Imported ${importedCount} score${importedCount === 1 ? '' : 's'}${
-            failures.length ? ` (${failures.length} failed)` : ''
+            notes.length ? ` (${notes.join(', ')})` : ''
           }`,
         );
       }
       return { importedCount, failures };
     },
-    [bumpTags, ingestPdfBytes, refreshLibrary, showToast],
+    [bumpTags, importScore, refreshLibrary, showToast],
   );
 
   const handleQuickDropFiles = useCallback(
@@ -714,17 +830,20 @@ export const App: React.FC = () => {
   }, []);
 
   const handleImportImslp = useCallback(
-    async (pdfBytes: Uint8Array, title: string, composer: string) => {
-      await ingestPdfBytes(pdfBytes, {
+    async (pdfBytes: Uint8Array, title: string, composer: string): Promise<ImportStatus> => {
+      const { status, record } = await importScore(pdfBytes, {
         title,
         composer,
         tags: ['IMSLP'],
         sourceKind: 'imslp',
       });
-      await refreshLibrary();
-      showToast(`Imported "${title}" from IMSLP`);
+      if (record) {
+        await refreshLibrary();
+        showToast(`Imported "${record.title}" from IMSLP`);
+      }
+      return status;
     },
-    [ingestPdfBytes, refreshLibrary, showToast],
+    [importScore, refreshLibrary, showToast],
   );
 
   // ── IMSLP preview: play a score in the reader before importing it ───────────
@@ -787,8 +906,11 @@ export const App: React.FC = () => {
       // Same id, so pages the reader already rendered stay cached, and whatever was done
       // while previewing (annotations, layout, jump buttons, title edits) comes along.
       const now = Date.now();
-      const record: ScoreRecord = { ...imslpPreview.score, addedAt: now, lastOpenedAt: now };
-      await saveScoreWithPdf(record, imslpPreview.bytes);
+      const { record } = await importScore(imslpPreview.bytes, imslpPreview.score, {
+        record: { ...imslpPreview.score, addedAt: now, lastOpenedAt: now },
+      });
+      // Opened: the library copy is showing. Skipped: the preview stays open.
+      if (!record) return;
       await refreshLibrary();
       setActiveScoreId(record.id);
       setImslpPreview(null);
@@ -799,22 +921,25 @@ export const App: React.FC = () => {
     } finally {
       setPreviewImporting(false);
     }
-  }, [imslpPreview, refreshLibrary, showToast]);
+  }, [imslpPreview, importScore, refreshLibrary, showToast]);
 
   const handleImportCloudFile = useCallback(
-    async (bytes: Uint8Array, name: string, isImage: boolean) => {
+    async (bytes: Uint8Array, name: string, isImage: boolean): Promise<ImportStatus> => {
       const pdfBytes = isImage ? imagesToPdf([bytes]) : bytes;
       const title = name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
-      await ingestPdfBytes(pdfBytes, { title, sourceKind: 'cloud' });
-      await refreshLibrary();
-      showToast(`Imported "${title}" from Cloud`);
+      const { status, record } = await importScore(pdfBytes, { title, sourceKind: 'cloud' });
+      if (record) {
+        await refreshLibrary();
+        showToast(`Imported "${record.title}" from Cloud`);
+      }
+      return status;
     },
-    [ingestPdfBytes, refreshLibrary, showToast],
+    [importScore, refreshLibrary, showToast],
   );
 
   const handleAcceptSharedScore = useCallback(
-    async (meta: SharedScoreMeta, pdfBytes: Uint8Array) => {
-      await ingestPdfBytes(pdfBytes, {
+    async (meta: SharedScoreMeta, pdfBytes: Uint8Array): Promise<ImportStatus> => {
+      const { status, record } = await importScore(pdfBytes, {
         title: meta.title,
         composer: meta.composer,
         arranger: meta.arranger,
@@ -825,10 +950,13 @@ export const App: React.FC = () => {
         jumpMarkers: meta.jumpMarkersJson,
         sourceKind: 'shared',
       });
-      await refreshLibrary();
-      showToast(`Added "${meta.title}" from ${meta.fromDisplayName}`);
+      if (record) {
+        await refreshLibrary();
+        showToast(`Added "${record.title}" from ${meta.fromDisplayName}`);
+      }
+      return status;
     },
-    [ingestPdfBytes, refreshLibrary, showToast],
+    [importScore, refreshLibrary, showToast],
   );
 
   const handleQuickAcceptBanner = useCallback(
@@ -836,7 +964,9 @@ export const App: React.FC = () => {
       setAddingBannerId(share.id);
       try {
         const { meta, pdfBytes } = await fetchSharedScore(share.id);
-        await handleAcceptSharedScore(meta, pdfBytes);
+        const status = await handleAcceptSharedScore(meta, pdfBytes);
+        // Cancelled: leave the banner up so it can still be added or dismissed.
+        if (status === 'skipped') return;
         await dismissSharedScore(share.id, identity.userId).catch(() => undefined);
         setIncomingBanners((prev) => prev.filter((b) => b.id !== share.id));
         refreshSocial(identity.userId).catch(() => undefined);
@@ -871,13 +1001,16 @@ export const App: React.FC = () => {
           try {
             const { meta, bytes } = await fetchDropFile(drop.id);
             const pdf = isPdf(bytes);
-            await ingestPdfBytes(pdf ? bytes : imagesToPdf([bytes]), {
+            const { record } = await importScore(pdf ? bytes : imagesToPdf([bytes]), {
               title: meta.title,
               sourceKind: pdf ? 'pdf' : 'images',
             });
+            // Whatever was chosen for a duplicate, this drop has been dealt with.
             await clearDrop(drop.id, key).catch(() => undefined);
-            await refreshLibrary();
-            showToast(`Added "${meta.title}" from the share sheet`);
+            if (record) {
+              await refreshLibrary();
+              showToast(`Added "${record.title}" from the share sheet`);
+            }
           } catch {
             showToast(`Couldn't add "${drop.title}" from the share sheet`);
           }
@@ -902,7 +1035,7 @@ export const App: React.FC = () => {
       window.removeEventListener('focus', onVisible);
       window.clearInterval(timer);
     };
-  }, [serverOnline, ready, ingestPdfBytes, refreshLibrary, showToast]);
+  }, [serverOnline, ready, importScore, refreshLibrary, showToast]);
 
   if (bootError) {
     return (
@@ -1095,6 +1228,7 @@ export const App: React.FC = () => {
         onCancel={() => setPendingDeleteScores([])}
       />
 
+      <DuplicateDialog ask={duplicateAsk} onChoose={handleDuplicateChoice} />
       {libraryExport && (
         <ExportDialog
           open={true}

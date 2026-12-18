@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import type { ImportStatus } from '../services/duplicates';
 import {
   Check,
   Copy,
@@ -34,7 +35,7 @@ interface SocialModalProps {
   inbox: SharedScoreMeta[];
   onIdentityUpdated: (next: LocalIdentity) => void;
   onRefreshSocial: () => Promise<void>;
-  onAcceptSharedScore: (meta: SharedScoreMeta, pdfBytes: Uint8Array) => Promise<void>;
+  onAcceptSharedScore: (meta: SharedScoreMeta, pdfBytes: Uint8Array) => Promise<ImportStatus>;
   onClose: () => void;
 }
 
@@ -155,7 +156,8 @@ export const SocialModal: React.FC<SocialModalProps> = ({
     setError(null);
     try {
       const { meta, pdfBytes } = await fetchSharedScore(cleanId);
-      await onAcceptSharedScore(meta, pdfBytes);
+      // Cancelled as a duplicate, or the copy already in the library was opened instead.
+      if ((await onAcceptSharedScore(meta, pdfBytes)) !== 'imported') return;
       setShareCodeInput('');
       setAddedIds((prev) => new Set(prev).add(cleanId));
       setStatusMsg(`Added "${meta.title}" to library`);

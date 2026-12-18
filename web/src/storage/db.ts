@@ -214,6 +214,15 @@ export async function updateScoreMeta(score: ScoreRecord): Promise<void> {
   await db.put('scores', normalizeScore(score));
 }
 
+/** Saves a PDF fingerprint on a score without touching anything else in its record. */
+export async function setScorePdfHash(id: string, pdfHash: string): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction('scores', 'readwrite');
+  const current = await tx.store.get(id);
+  if (current && current.pdfHash !== pdfHash) await tx.store.put({ ...current, pdfHash });
+  await tx.done;
+}
+
 export async function deleteScore(id: string): Promise<void> {
   const db = await getDb();
   const tx = db.transaction(['scores', 'pdfs'], 'readwrite');

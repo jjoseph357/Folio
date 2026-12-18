@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import type { ImportStatus } from '../services/duplicates';
 import { FileUp, Library, Loader2, X } from 'lucide-react';
 import {
   fetchImslpWork,
@@ -14,7 +15,12 @@ interface ImslpModalProps {
   open: boolean;
   /** Hidden (state kept) while a preview plays in the reader. */
   suspended?: boolean;
-  onImportImslpPdf: (pdfBytes: Uint8Array, title: string, composer: string) => Promise<void>;
+  /** Resolves 'skipped' when the user cancelled importing a PDF they already have. */
+  onImportImslpPdf: (
+    pdfBytes: Uint8Array,
+    title: string,
+    composer: string,
+  ) => Promise<ImportStatus>;
   /** Open a score in Folio's reader without importing it. */
   onPlay: (request: ImslpPlayRequest) => Promise<void>;
   onClose: () => void;
@@ -135,7 +141,8 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
 
   const handleImport = async (title: string, composer: string) => {
     if (!pending) return;
-    await onImportImslpPdf(pending.bytes, title, composer);
+    // Cancelled as a duplicate: stay on the import screen.
+    if ((await onImportImslpPdf(pending.bytes, title, composer)) === 'skipped') return;
     setPending(null);
     onClose();
   };

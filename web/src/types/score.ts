@@ -267,6 +267,8 @@ export interface ScoreRecord {
   metronome?: MetronomeConfig;
   practiceLog: PracticeAttempt[];
   sourceKind: 'pdf' | 'images' | 'demo' | 'imslp' | 'cloud' | 'shared';
+  /** Fingerprint of the PDF bytes (see fingerprintPdf); missing on scores imported before it. */
+  pdfHash?: string;
 }
 
 export interface AppSettings {

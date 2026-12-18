@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import type { ImportStatus } from '../services/duplicates';
 import {
   Check,
   ChevronRight,
@@ -50,7 +51,7 @@ interface CloudModalProps {
     bytes: Uint8Array,
     name: string,
     isImage: boolean,
-  ) => Promise<void>;
+  ) => Promise<ImportStatus>;
   onQuickDropFiles: (files: FileList) => Promise<void>;
   onClose: () => void;
 }
@@ -268,8 +269,8 @@ export const CloudModal: React.FC<CloudModalProps> = ({
       const isImage =
         file.mimeType.startsWith('image/') ||
         /\.(png|jpe?g|webp)$/i.test(file.name);
-      await onImportCloudFile(bytes, file.name, isImage);
-      setImportedIds((prev) => new Set(prev).add(file.id));
+      const status = await onImportCloudFile(bytes, file.name, isImage);
+      if (status === 'imported') setImportedIds((prev) => new Set(prev).add(file.id));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Download failed');
     } finally {
