@@ -12,7 +12,7 @@ import {
 import { getUserTagLibrary, rememberUserTags } from '../storage/tagLibrary';
 import type { AppSettings, PlaylistRecord, ScoreRecord } from '../types/score';
 import { safeUuid } from '../utils/uuid';
-import { fingerprintPdf, hasMarks, uniqueTitle } from './duplicates';
+import { fingerprintPdf, hasMarks, sameTitle, uniqueTitle } from './duplicates';
 
 const MAGIC = 'FOLIOLIB';
 const MAGIC_BYTES = new TextEncoder().encode(MAGIC); // 8 bytes
@@ -265,13 +265,16 @@ export async function importFullLibrary(
     offset += byteLen;
     const pdfHash = await fingerprintPdf(pdfBytes);
 
-    // Every copy of this PDF here: by id (transferred before) or by identical bytes.
+    // Every copy of this score here: by id (transferred before, even if renamed since) or
+    // by identical bytes under the same title. The same PDF under another name is its own score.
     const algo = pdfHash.slice(0, pdfHash.indexOf(':') + 1);
     const sameHere: ScoreRecord[] = [];
     for (const s of library) {
       if (
         s.id === record.id ||
-        (s.pageCount === record.pageCount && (await hashOf(s, algo)) === pdfHash)
+        (s.pageCount === record.pageCount &&
+          sameTitle(s.title, record.title) &&
+          (await hashOf(s, algo)) === pdfHash)
       ) {
         sameHere.push(s);
       }

@@ -43,6 +43,7 @@ async fn main() {
         .route("/api/imslp/work", get(imslp::get_imslp_work_files))
         .route("/api/imslp/stats", get(imslp::get_imslp_stats))
         .route("/api/imslp/image", get(imslp::get_imslp_image))
+        .route("/api/imslp/file", get(imslp::get_imslp_file_work))
         .route("/api/imslp/download", get(imslp::download_imslp_pdf))
         // Social, Friends, Live Presence & Score Sharing endpoints
         .route("/api/profile", post(social::upsert_profile))

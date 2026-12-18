@@ -1369,6 +1369,35 @@ export async function handleImslpImage(urlParam: string): Promise<Response> {
   });
 }
 
+/**
+ * The work page a downloaded IMSLP file belongs to. IMSLP names files
+ * "IMSLP<file no.>-PMLP<page id>-<name>.pdf", and the PMLP number is the work page's id.
+ */
+export async function handleImslpFileWork(nameParam: string): Promise<Response> {
+  const m = /^IMSLP\d+-PMLP(\d+)-/i.exec(nameParam.trim());
+  if (!m) {
+    return Response.json({ error: 'No IMSLP work number in this file name' }, { status: 400 });
+  }
+  try {
+    const json = await imslpApi<{
+      query?: { pages?: Record<string, { ns?: number; title?: string; missing?: string }> };
+    }>({ action: 'query', pageids: m[1] });
+    const page = Object.values(json.query?.pages ?? {}).find(
+      // Work pages are "Title (Composer, Name)"; anything else (the main page…) isn't a work.
+      (p) => p.ns === 0 && p.missing === undefined && /\S\s*\([^()]+\)$/.test(p.title ?? ''),
+    );
+    if (!page?.title) {
+      return Response.json({ error: 'IMSLP work not found' }, { status: 404 });
+    }
+    return Response.json({ pageTitle: page.title });
+  } catch (err) {
+    return Response.json(
+      { error: err instanceof Error ? err.message : 'IMSLP lookup failed' },
+      { status: 502 },
+    );
+  }
+}
+
 export async function handleImslpDownload(fileParam: string): Promise<Response> {
   const file = fileParam.trim();
   if (!file) {

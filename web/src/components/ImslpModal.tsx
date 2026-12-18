@@ -16,6 +16,7 @@ import {
   type ImslpPlayRequest,
   type ImslpScoreMeta,
 } from './imslp/preview';
+import { lookupImslpFile, titleFromFileName, type ImslpFileLookup } from '../services/imslpFiles';
 
 interface ImslpModalProps {
   open: boolean;
@@ -37,6 +38,8 @@ interface PendingImport {
   bytes: Uint8Array;
   fileName: string;
   edition: ImslpFileItem | null;
+  /** The IMSLP work a file dropped with no work open came from, read from its name. */
+  found: ImslpFileLookup | null;
 }
 
 function looksLikePdf(file: File): boolean {
@@ -145,13 +148,15 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
     }
     setFileError(null);
     const bytes = new Uint8Array(await file.arrayBuffer());
-    setPending({ bytes, fileName: file.name, edition });
+    // No work open (dropped onto search): IMSLP's file name still says which work it is.
+    const found = work ? null : await lookupImslpFile(file.name);
+    setPending({ bytes, fileName: file.name, edition, found });
   };
 
   const handleImport = async (title: string, composer: string) => {
     if (!pending) return;
+    const meta = pending.found?.meta ?? imslpScoreMeta(work, pending.edition);
     // Cancelled as a duplicate: stay on the import screen.
-    const meta = imslpScoreMeta(work, pending.edition);
     if ((await onImportImslpPdf(pending.bytes, title, composer, meta)) === 'skipped') return;
     setPending(null);
     onClose();
@@ -240,8 +245,10 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
             bytes={pending.bytes}
             fileName={pending.fileName}
             edition={pending.edition}
-            defaultTitle={work?.workTitle ?? pending.fileName.replace(/\.pdf$/i, '').replace(/_/g, ' ')}
-            defaultComposer={work?.composer ?? ''}
+            defaultTitle={
+              work?.workTitle ?? pending.found?.title ?? titleFromFileName(pending.fileName)
+            }
+            defaultComposer={work?.composer ?? pending.found?.composer ?? ''}
             onBack={() => setPending(null)}
             onChooseAnother={() => requestImport(pending.edition)}
             onImport={handleImport}
@@ -252,7 +259,7 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
                 title,
                 composer,
                 edition: pending.edition,
-                meta: imslpScoreMeta(work, pending.edition),
+                meta: pending.found?.meta ?? imslpScoreMeta(work, pending.edition),
               }))
             }
           />

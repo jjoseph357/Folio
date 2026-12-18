@@ -65,7 +65,7 @@ export const DuplicateDialog: React.FC<DuplicateDialogProps> = ({ ask, onChoose 
               <p className="text-xs leading-relaxed text-[var(--text-muted)]">
                 {sameName
                   ? `You already have this exact PDF.`
-                  : `"${ask.incomingTitle}" is the same PDF as a score you already have.`}
+                  : `You already have this exact PDF, as "${existing.title}".`}
               </p>
             </div>
           </div>

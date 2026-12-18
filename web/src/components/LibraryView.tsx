@@ -199,22 +199,51 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   };
 
-  const longPressProps = (onLongPress: () => void) => ({
-    onTouchStart: () => {
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  /**
+   * Press and hold, with a finger, Pencil, mouse or trackpad. Moving more than a few pixels
+   * (a scroll, a drag) cancels it. A right-click opens the options menu instead.
+   */
+  const longPressProps = ({
+    onLongPress,
+    onOptions,
+    onDown,
+  }: {
+    onLongPress: () => void;
+    onOptions: () => void;
+    onDown?: () => void;
+  }) => ({
+    onPointerDown: (e: React.PointerEvent) => {
+      onDown?.();
+      if (e.button !== 0) return;
       cardLongPressFiredRef.current = false;
       clearCardLongPress();
+      longPressStartRef.current = { x: e.clientX, y: e.clientY };
       cardLongPressRef.current = window.setTimeout(() => {
+        cardLongPressRef.current = null;
         cardLongPressFiredRef.current = true;
         onLongPress();
       }, 450);
     },
-    // iPadOS shows its own callout menu on a long press; ours replaces it.
-    onContextMenu: (e: React.MouseEvent) => {
-      if (cardLongPressFiredRef.current) e.preventDefault();
+    onPointerMove: (e: React.PointerEvent) => {
+      const start = longPressStartRef.current;
+      if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) {
+        clearCardLongPress();
+      }
     },
-    onTouchEnd: clearCardLongPress,
-    onTouchMove: clearCardLongPress,
-    onTouchCancel: clearCardLongPress,
+    onPointerUp: clearCardLongPress,
+    onPointerLeave: clearCardLongPress,
+    onPointerCancel: clearCardLongPress,
+    onContextMenu: (e: React.MouseEvent) => {
+      e.preventDefault();
+      // A touch long press can also raise contextmenu; the hold already handled it.
+      if (cardLongPressFiredRef.current) return;
+      clearCardLongPress();
+      onOptions();
+    },
+    // Without this, a held mouse button turns into dragging the thumbnail image.
+    onDragStart: (e: React.DragEvent) => e.preventDefault(),
   });
 
   // Multi-select state
@@ -266,6 +295,28 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)
       .slice(0, settings.recentLimit);
   }, [scores, settings.recentLimit]);
+
+  // Recently Played on iPad and computer: as few rows as the width allows, and rows of
+  // even length (8 → 4 + 4, not 7 + 1), so the shelf never needs sideways scrolling.
+  const recentRowRef = useRef<HTMLDivElement | null>(null);
+  const [recentRowWidth, setRecentRowWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = recentRowRef.current;
+    if (!el) return;
+    const measure = () => setRecentRowWidth(el.clientWidth);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [recentScores.length > 0]);
+  const recentColumns = useMemo(() => {
+    const n = recentScores.length;
+    if (n === 0 || recentRowWidth <= 0) return Math.max(1, n);
+    const gap = 14;
+    const maxCols = Math.max(1, Math.floor((recentRowWidth + gap) / (92 + gap)));
+    const rows = Math.ceil(n / maxCols);
+    return Math.ceil(n / rows);
+  }, [recentScores.length, recentRowWidth]);
 
   const allTags = useMemo(() => {
     const counts = new Map<string, number>();
@@ -381,6 +432,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     selectAnchorRef.current = id;
   };
 
+  // A mouse or trackpad can Shift-click; a finger or Pencil holds instead. Follows the
+  // input actually used last (an iPad can gain a trackpad, a laptop can have a touchscreen).
+  const lastPointerRef = useRef<string>(
+    typeof window !== 'undefined' && window.matchMedia('(hover: hover)').matches ? 'mouse' : 'touch',
+  );
+  useEffect(() => {
+    const note = (e: PointerEvent) => {
+      lastPointerRef.current = e.pointerType || 'mouse';
+    };
+    window.addEventListener('pointerdown', note, { capture: true, passive: true });
+    return () => window.removeEventListener('pointerdown', note, { capture: true });
+  }, []);
+
   /** Starts Select mode right where you are, with this score already picked. */
   const startSelecting = (id?: string) => {
     setSelectMode(true);
@@ -487,7 +551,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       <article
         key={score.id}
         data-score-id={score.id}
-        className={`score-card group relative flex flex-col overflow-hidden rounded-2xl border bg-[var(--bg-surface)] shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:shadow-lg ${
+        className={`score-card group @container relative flex flex-col overflow-hidden rounded-2xl border bg-[var(--bg-surface)] shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:shadow-lg ${
           isSelected
             ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
             : 'border-[var(--border-subtle)]'
@@ -495,16 +559,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       >
         <button
           type="button"
-          {...longPressProps(() => {
+          {...longPressProps({
             // Press and hold: start selecting with this score, or, already selecting,
             // pick everything from the last score you tapped up to this one.
-            if (selectMode) selectRangeTo(score.id);
-            else startSelecting(score.id);
+            onLongPress: () => {
+              if (selectMode) selectRangeTo(score.id);
+              else startSelecting(score.id);
+            },
+            onOptions: () => setActionSheetScoreId(score.id),
+            onDown: () => {
+              if (!selectMode) onWarmScore(score);
+            },
           })}
           onPointerEnter={() => {
-            if (!selectMode) onWarmScore(score);
-          }}
-          onPointerDown={() => {
             if (!selectMode) onWarmScore(score);
           }}
           onClick={(e) => {
@@ -524,7 +591,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               onOpenScore(score.id);
             }
           }}
-          className="flex flex-1 flex-col text-left"
+          className="flex flex-1 touch-manipulation flex-col text-left select-none [-webkit-touch-callout:none]"
         >
           <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#fbfaf6] p-1.5">
             <div className="h-full w-full overflow-hidden rounded-lg shadow-[0_2px_10px_rgba(0,0,0,0.08)] ring-1 ring-black/5">
@@ -646,7 +713,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         )}
 
         {!selectMode && (
+          // Narrow cards show fewer of these (Share, Download, Playlist go first); every one is
+          // also in the card's "…" menu.
           <div className="absolute top-2.5 right-2.5 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                startSelecting(score.id);
+              }}
+              title="Select (or hold the score)"
+              aria-label={`Select ${score.title}`}
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+            >
+              <CheckSquare className="h-3.5 w-3.5" />
+            </button>
             {playlists.length > 0 && (
               <button
                 type="button"
@@ -658,7 +739,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 }}
                 title="Add to Playlist"
                 aria-label={`Add ${score.title} to playlist`}
-                className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+                className="hidden @min-[242px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
               >
                 <ListMusic className="h-3.5 w-3.5" />
               </button>
@@ -683,7 +764,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               }}
               title="Share Score"
               aria-label={`Share ${score.title}`}
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+              className="hidden @min-[178px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
             >
               <Share2 className="h-3.5 w-3.5" />
             </button>
@@ -695,7 +776,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               }}
               title="Download PDF"
               aria-label={`Download ${score.title} as PDF`}
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+              className="hidden @min-[210px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
             >
               <Download className="h-3.5 w-3.5" />
             </button>
@@ -959,17 +1040,28 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
 
             {recentScores.length > 0 && (
-              <div className="flex gap-3.5 overflow-x-auto pb-1.5">
+              // Phones: one swipeable row that snaps card by card. iPad and computer: every
+              // recent score in view at once, no sideways scrolling (a mouse wheel can't).
+              <div
+                ref={recentRowRef}
+                className="-mx-4 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 pb-1.5 [scrollbar-width:none] sm:mx-0 sm:grid sm:snap-none sm:gap-3.5 sm:overflow-visible sm:px-0 sm:pb-0"
+                // Phones ignore this: they get the swipe row, not the grid.
+                style={{ gridTemplateColumns: `repeat(${recentColumns}, minmax(0, 150px))` }}
+              >
                 {recentScores.map((score) => (
                   <div
                     key={`recent-${score.id}`}
-                    className="group relative flex w-[138px] shrink-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-left shadow-xs transition-transform hover:-translate-y-0.5 hover:border-[var(--accent)]"
+                    className="group relative flex w-[104px] shrink-0 snap-start flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-left shadow-xs transition-transform hover:-translate-y-0.5 hover:border-[var(--accent)] sm:w-auto"
                   >
                     <button
                       type="button"
-                      {...longPressProps(() => setActionSheetScoreId(score.id))}
+                      {...longPressProps({
+                        // Recent scores can't be selected, so holding one opens its options.
+                        onLongPress: () => setActionSheetScoreId(score.id),
+                        onOptions: () => setActionSheetScoreId(score.id),
+                        onDown: () => onWarmScore(score),
+                      })}
                       onPointerEnter={() => onWarmScore(score)}
-                      onPointerDown={() => onWarmScore(score)}
                       onClick={() => {
                         if (cardLongPressFiredRef.current) {
                           cardLongPressFiredRef.current = false;
@@ -977,7 +1069,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         }
                         onOpenScore(score.id);
                       }}
-                      className="flex flex-1 flex-col text-left"
+                      className="flex flex-1 touch-manipulation flex-col text-left select-none [-webkit-touch-callout:none]"
                     >
                       <div className="relative aspect-[3/4] w-full overflow-hidden">
                         <AnnotatedThumbnail
@@ -1291,8 +1383,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {selectMode && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-40 flex justify-center px-3"
+          className="fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-40 flex flex-col items-center gap-2 px-3"
         >
+          {selectedScores.length <= 1 && filtered.length > 2 && (
+            // Feedforward: tells you how to pick a range before you need it, in the
+            // words that match your device (Shift-click needs a keyboard).
+            <p
+              role="note"
+              className="pointer-events-none max-w-full rounded-full bg-black/75 px-3 py-1 text-center text-[11px] font-medium text-white shadow-md backdrop-blur-sm"
+            >
+              {lastPointerRef.current === 'mouse'
+                ? 'Tip: Shift-click (or hold) another score to select everything between'
+                : 'Tip: hold another score to select everything between'}
+            </p>
+          )}
           <div className="relative flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1.5 rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 py-2 shadow-[0_14px_40px_rgba(0,0,0,0.34)] backdrop-blur-md sm:rounded-full sm:pr-4 sm:pl-2">
             <button
               type="button"
@@ -1306,11 +1410,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <span className="text-xs font-semibold" aria-live="polite">
               {selectedScores.length} selected
             </span>
-            {selectedScores.length <= 1 && filtered.length > 2 && (
-              <span className="hidden text-[11px] text-[var(--text-muted)] lg:inline">
-                Hold or Shift-click another to select a range
-              </span>
-            )}
             <button
               type="button"
               onClick={() => {

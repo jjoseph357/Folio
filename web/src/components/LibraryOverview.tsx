@@ -273,11 +273,11 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
 
       {pointerY !== null && (hoverLandmark || hoverTitle) && (
         <div
-          className="pointer-events-none absolute right-full mr-3 flex max-w-56 -translate-y-1/2 flex-col items-end rounded-xl bg-[var(--bg-surface)] px-3 py-1.5 text-right shadow-xl ring-1 ring-[var(--border-subtle)]"
+          className="pointer-events-none absolute right-full mr-3 flex w-max max-w-56 -translate-y-1/2 flex-col items-end rounded-xl bg-[var(--bg-surface)] px-3 py-1.5 text-right shadow-xl ring-1 ring-[var(--border-subtle)]"
           style={{ top: pointerY }}
         >
           {hoverLandmark && (
-            <span className="text-xs font-bold text-[var(--accent)]">{hoverLandmark}</span>
+            <span className="max-w-full truncate text-xs font-bold text-[var(--accent)]">{hoverLandmark}</span>
           )}
           {hoverTitle && (
             <span className="max-w-52 truncate text-[11px] text-[var(--text-muted)]">{hoverTitle}</span>

@@ -219,9 +219,10 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
                 type="text"
                 value={instrumentation}
                 onChange={(e) => setInstrumentation(e.target.value)}
-                placeholder="e.g. Violin + Piano, Vocals"
+                placeholder="e.g. Violin, Piano"
                 className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               />
+              <span className="text-[11px] font-normal">Which instruments or voices play.</span>
             </label>
           </div>
 
@@ -385,6 +386,7 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
                         list={f.key === 'key' ? 'score-key-suggestions' : undefined}
                         className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                       />
+                      {f.hint && <span className="text-[11px] font-normal">{f.hint}</span>}
                     </label>
                     {f.key === 'tempo' && (
                       <label className="flex flex-col gap-1 text-xs font-medium text-[var(--text-muted)]">

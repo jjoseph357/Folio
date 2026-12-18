@@ -57,6 +57,7 @@ import { ImportDialog, type BatchImportResult } from './components/ImportDialog'
 import { ExportDialog } from './components/ExportDialog';
 import { ScoreInfoModal } from './components/ScoreInfoModal';
 import { ImslpModal } from './components/ImslpModal';
+import { lookupImslpFile, parseImslpFileName, titleFromFileName } from './services/imslpFiles';
 import { PreviewBar } from './components/imslp/PreviewBar';
 import type { ImslpPlayRequest, ImslpScoreMeta } from './components/imslp/preview';
 import { CloudModal } from './components/CloudModal';
@@ -462,8 +463,8 @@ export const App: React.FC = () => {
   );
 
   /**
-   * Every import into the library goes through here. The exact same PDF as a library score
-   * asks first (Open it / Import anyway / Cancel, or Skip in a multi-file import); a shared
+   * Every import into the library goes through here. The exact same PDF under the same title
+   * as a library score asks first (the same PDF under another name just imports) (Open it / Import anyway / Cancel, or Skip in a multi-file import); a shared
    * score with someone's annotations is always a new copy. A title already in use gets " (2)".
    * Pass `record` to save one that was already built (an IMSLP preview).
    */
@@ -554,20 +555,26 @@ export const App: React.FC = () => {
         onProgress?.(`Importing PDF ${i + 1} of ${pdfFiles.length}: ${f.name}`);
         try {
           const buf = new Uint8Array(await f.arrayBuffer());
-          const derivedTitle =
-            pdfFiles.length === 1 && meta.title
-              ? meta.title
-              : f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+          const typedTitle = pdfFiles.length === 1 ? meta.title.trim() : '';
+          // A file downloaded from IMSLP: fill in what IMSLP knows about the work. Anything
+          // typed in the import dialog wins; offline, just the cleaned-up file name.
+          const imslpFile = parseImslpFileName(f.name);
+          if (imslpFile?.workPageId) {
+            onProgress?.(`Looking up ${titleFromFileName(f.name)} on IMSLP…`);
+          }
+          const fromImslp = imslpFile?.workPageId ? await lookupImslpFile(f.name) : null;
           const { status } = await importScore(
             buf,
             {
-              title: derivedTitle,
-              composer: meta.composer,
-              arranger: meta.arranger,
+              title: typedTitle || fromImslp?.title || titleFromFileName(f.name),
+              composer: meta.composer.trim() || fromImslp?.composer || '',
+              arranger: meta.arranger.trim() || fromImslp?.meta.arranger || '',
               artist: meta.artist,
-              instrumentation: meta.instrumentation,
-              tags: meta.tags,
-              sourceKind: 'pdf',
+              instrumentation:
+                meta.instrumentation.trim() || fromImslp?.meta.instrumentation || '',
+              details: fromImslp?.meta.details,
+              tags: imslpFile ? [...new Set([...meta.tags, 'IMSLP'])] : meta.tags,
+              sourceKind: imslpFile ? 'imslp' : 'pdf',
             },
             { batch },
           );
@@ -586,8 +593,7 @@ export const App: React.FC = () => {
           );
           const compiledPdf = imagesToPdf(buffers);
           const derivedTitle =
-            meta.title ||
-            imageFiles[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+            meta.title || titleFromFileName(imageFiles[0].name);
           const { status } = await importScore(
             compiledPdf,
             {

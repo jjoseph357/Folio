@@ -18,9 +18,15 @@ export function imslpScoreMeta(
   work: ImslpWorkSummary | null,
   edition: ImslpFileItem | null,
 ): ImslpScoreMeta {
-  const publisher = [edition?.publisher, edition?.publishedYear]
-    .filter((v): v is string => !!v && !!v.trim())
-    .join(', ');
+  // IMSLP's year is read out of the publisher text, so it's usually there already.
+  const pubText = (edition?.publisher ?? '').trim().replace(/\.+$/, '');
+  const pubYear = edition?.publishedYear?.trim() ?? '';
+  const publisher = pubYear && !pubText.includes(pubYear) ? [pubText, pubYear].filter(Boolean).join(', ') : pubText;
+  // IMSLP's Editor field says "First edition" (or "Unknown") when no one edited the score.
+  const editor = edition?.editor?.trim() ?? '';
+  const realEditor = /^(first edition|1st edition|unknown|none|anonymous|n\/?a)\b/i.test(editor)
+    ? ''
+    : editor;
   return {
     instrumentation: work?.instrumentation?.trim() || undefined,
     arranger: edition?.arranger?.trim() || undefined,
@@ -29,7 +35,7 @@ export function imslpScoreMeta(
       catalog: work?.opus,
       year: work?.year,
       publisher,
-      editor: edition?.editor,
+      editor: realEditor,
     }),
   };
 }

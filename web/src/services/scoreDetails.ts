@@ -10,11 +10,18 @@ export const DETAIL_FIELDS: Array<{
   key: Exclude<keyof ScoreDetails, 'metronomeMark'>;
   label: string;
   placeholder: string;
+  /** One line under the field, for fields easy to confuse with another. */
+  hint?: string;
 }> = [
   { key: 'key', label: 'Key', placeholder: 'e.g. E♭ major' },
   { key: 'catalog', label: 'Opus / Catalog no.', placeholder: 'e.g. Op. 28 No. 4, BWV 846' },
   { key: 'tempo', label: 'Tempo marking', placeholder: 'e.g. Allegro moderato' },
-  { key: 'scoring', label: 'Scoring / Voicing', placeholder: 'e.g. SATB, Piano 4 hands' },
+  {
+    key: 'scoring',
+    label: 'Scoring / Voicing',
+    placeholder: 'e.g. SATB, Piano 4 hands, Solo + orchestra',
+    hint: 'How the parts are laid out, not which instruments.',
+  },
   { key: 'year', label: 'Year', placeholder: 'e.g. 1839' },
   { key: 'publisher', label: 'Publisher / Edition', placeholder: 'e.g. Henle Verlag, 1998' },
   { key: 'editor', label: 'Editor', placeholder: 'e.g. Ewald Zimmermann' },

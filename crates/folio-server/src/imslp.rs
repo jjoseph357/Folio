@@ -84,6 +84,14 @@ pub async fn get_imslp_image(State(state): State<Arc<AppState>>, RawQuery(q): Ra
     forward(&state, "image", q).await
 }
 
+/// The IMSLP work a downloaded file belongs to, from its file name.
+pub async fn get_imslp_file_work(
+    State(state): State<Arc<AppState>>,
+    RawQuery(q): RawQuery,
+) -> impl IntoResponse {
+    forward(&state, "file", q).await
+}
+
 pub async fn get_imslp_stats(State(state): State<Arc<AppState>>, RawQuery(q): RawQuery) -> impl IntoResponse {
     forward(&state, "stats", q).await
 }

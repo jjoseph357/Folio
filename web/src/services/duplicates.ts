@@ -39,19 +39,41 @@ export function hasMarks(score: Pick<ScoreRecord, 'annotations' | 'jumpMarkers'>
 }
 
 /**
- * The library score with exactly the same PDF, if any. Only scores with the same page count
- * are compared; ones imported before fingerprints existed get theirs computed (and saved)
- * the first time they're a candidate.
+ * Whether two titles name the same score: case, spacing and a " (2)" numbering are ignored,
+ * so "Nocturne", "nocturne" and "Nocturne (3)" all match.
+ */
+export function sameTitle(a: string, b: string): boolean {
+  const base = (t: string) =>
+    t.trim().replace(/\s+\(\d+\)$/, '').replace(/\s+/g, ' ').toLowerCase();
+  return base(a) === base(b);
+}
+
+/**
+ * The library score with exactly the same PDF under the same title, if any. The same PDF
+ * under another name is kept as its own score: you named it differently on purpose (say,
+ * one copy per part or per concert). Only scores with the same page count are compared;
+ * ones imported before fingerprints existed get theirs computed (and saved) the first time
+ * they're a candidate.
  */
 export async function findSamePdf(
   library: ScoreRecord[],
-  incoming: Pick<ScoreRecord, 'id' | 'pageCount' | 'pdfHash'>,
+  incoming: Pick<ScoreRecord, 'id' | 'pageCount' | 'pdfHash' | 'title'>,
 ): Promise<ScoreRecord | null> {
   const hash = incoming.pdfHash;
   if (!hash) return null;
   const algo = hash.slice(0, hash.indexOf(':') + 1);
-  for (const s of library) {
-    if (s.id === incoming.id || s.pageCount !== incoming.pageCount) continue;
+  // The copy named exactly like the incoming file first, then "Title (2)" and so on.
+  const exact = (s: ScoreRecord) =>
+    s.title.trim().toLowerCase() === incoming.title.trim().toLowerCase() ? 0 : 1;
+  const candidates = library
+    .filter(
+      (s) =>
+        s.id !== incoming.id &&
+        s.pageCount === incoming.pageCount &&
+        sameTitle(s.title, incoming.title),
+    )
+    .sort((a, b) => exact(a) - exact(b));
+  for (const s of candidates) {
     let theirs = s.pdfHash;
     if (!theirs || !theirs.startsWith(algo)) {
       const bytes = await getScorePdf(s.id);

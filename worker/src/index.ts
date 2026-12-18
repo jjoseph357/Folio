@@ -1,5 +1,6 @@
 import {
   handleImslpDownload,
+  handleImslpFileWork,
   handleImslpImage,
   handleImslpSearch,
   handleImslpStats,
@@ -64,6 +65,9 @@ export default {
       }
       if (method === 'GET' && path === '/api/imslp/image') {
         return withCors(await handleImslpImage(url.searchParams.get('url') ?? ''));
+      }
+      if (method === 'GET' && path === '/api/imslp/file') {
+        return withCors(await handleImslpFileWork(url.searchParams.get('name') ?? ''));
       }
       if (method === 'GET' && path === '/api/imslp/download') {
         return withCors(await handleImslpDownload(url.searchParams.get('file') ?? ''));

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { rememberUserTags } from '../storage/tagLibrary';
 import { ShareSheetSetup } from './ShareSheetSetup';
+import { lookupImslpFile, parseImslpFileName, titleFromFileName } from '../services/imslpFiles';
 
 export interface BatchImportResult {
   importedCount: number;
@@ -59,6 +60,11 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState('');
   const [error, setError] = useState<string | null>(null);
+  /** Filling in a file downloaded from IMSLP from its work page. */
+  const [imslpState, setImslpState] = useState<'idle' | 'looking' | 'found' | 'none'>('idle');
+  const lookupIdRef = useRef(0);
+  /** Values Folio filled in for one file, cleared again if more files are added. */
+  const autoFilledRef = useRef<Partial<Record<'title' | 'composer' | 'arranger' | 'instrumentation', string>>>({});
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -74,6 +80,9 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
       setTagInput('');
       setProgress('');
       setError(null);
+      setImslpState('idle');
+      lookupIdRef.current++;
+      autoFilledRef.current = {};
       dialog.showModal();
     } else if (!open && dialog.open) {
       dialog.close();
@@ -83,14 +92,54 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
   const handleFilesSelected = (picked: FileList | null) => {
     if (!picked || picked.length === 0) return;
     const list = Array.from(picked);
-    setFiles((prev) => {
-      // Allow adding multiple batches before clicking Add to Library
-      const merged = [...prev, ...list];
-      if (!title && merged.length === 1) {
-        setTitle(merged[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '));
+    // Allow adding multiple batches before clicking Add to Library
+    const merged = [...files, ...list];
+    setFiles(merged);
+    const lookupId = ++lookupIdRef.current;
+    setImslpState('idle');
+    if (merged.length > 1) {
+      // The fields now apply to every file: drop what was filled in for the first one alone.
+      const auto = autoFilledRef.current;
+      const clear = (v: string, key: keyof typeof auto) => (auto[key] !== undefined && v === auto[key] ? '' : v);
+      setTitle((v) => clear(v, 'title'));
+      setComposer((v) => clear(v, 'composer'));
+      setArranger((v) => clear(v, 'arranger'));
+      setInstrumentation((v) => clear(v, 'instrumentation'));
+      autoFilledRef.current = {};
+    }
+    if (!title && merged.length === 1) {
+      const file = merged[0];
+      const prefill = titleFromFileName(file.name);
+      setTitle(prefill);
+      autoFilledRef.current = { title: prefill };
+      if (parseImslpFileName(file.name)?.workPageId) {
+        setImslpState('looking');
+        lookupImslpFile(file.name).then((found) => {
+          if (lookupIdRef.current !== lookupId) return; // another file was picked since
+          if (!found) {
+            setImslpState('none');
+            return;
+          }
+          setImslpState('found');
+          // Only fill what the user hasn't typed themselves.
+          const auto = autoFilledRef.current;
+          setTitle((t) => {
+            if (t !== prefill) return t;
+            auto.title = found.title;
+            return found.title;
+          });
+          const fill = (key: 'composer' | 'arranger' | 'instrumentation', value: string | undefined) =>
+            (v: string) => {
+              if (v || !value) return v;
+              auto[key] = value;
+              return value;
+            };
+          setComposer(fill('composer', found.composer));
+          setInstrumentation(fill('instrumentation', found.meta.instrumentation));
+          setArranger(fill('arranger', found.meta.arranger));
+        });
       }
-      return merged;
-    });
+    }
     setError(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
@@ -279,6 +328,15 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
                 placeholder="Auto-filled from filename"
                 className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               />
+              {imslpState !== 'idle' && (
+                <span className="text-[11px] font-normal" aria-live="polite">
+                  {imslpState === 'looking'
+                    ? 'Looking this file up on IMSLP…'
+                    : imslpState === 'found'
+                      ? 'Filled in from IMSLP, plus key, opus and publisher where IMSLP lists them.'
+                      : 'Couldn’t find this file on IMSLP, so only its name was used.'}
+                </span>
+              )}
             </label>
           )}
           <label className="flex flex-col gap-1 text-xs font-medium text-[var(--text-muted)]">
