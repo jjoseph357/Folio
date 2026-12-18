@@ -559,10 +559,13 @@ export const App: React.FC = () => {
           // A file downloaded from IMSLP: fill in what IMSLP knows about the work. Anything
           // typed in the import dialog wins; offline, just the cleaned-up file name.
           const imslpFile = parseImslpFileName(f.name);
-          if (imslpFile?.workPageId) {
+          if (imslpFile) {
             onProgress?.(`Looking up ${titleFromFileName(f.name)} on IMSLP…`);
           }
-          const fromImslp = imslpFile?.workPageId ? await lookupImslpFile(f.name) : null;
+          const fromImslp = imslpFile ? await lookupImslpFile(f.name) : null;
+          if (imslpFile) {
+            onProgress?.(`Importing PDF ${i + 1} of ${pdfFiles.length}: ${fromImslp?.title ?? titleFromFileName(f.name)}`);
+          }
           const { status } = await importScore(
             buf,
             {

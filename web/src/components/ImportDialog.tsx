@@ -112,7 +112,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
       const prefill = titleFromFileName(file.name);
       setTitle(prefill);
       autoFilledRef.current = { title: prefill };
-      if (parseImslpFileName(file.name)?.workPageId) {
+      if (parseImslpFileName(file.name)) {
         setImslpState('looking');
         lookupImslpFile(file.name).then((found) => {
           if (lookupIdRef.current !== lookupId) return; // another file was picked since

@@ -1,5 +1,10 @@
 import { apiUrl } from './apiBase';
-import { fetchImslpWork, type ImslpFileItem } from './imslpClient';
+import {
+  fetchImslpWork,
+  searchImslp,
+  type ImslpFileItem,
+  type ImslpWorkDetail,
+} from './imslpClient';
 import { imslpScoreMeta, type ImslpScoreMeta } from '../components/imslp/preview';
 
 /**
@@ -68,7 +73,8 @@ const PLAIN_SCORE = /^(complete|full)?\s*(score|scores|complete score|full score
 
 /**
  * Looks up the IMSLP work a downloaded file came from, for its title, composer and details.
- * Null when the name has no work number or IMSLP can't be reached; never throws.
+ * Older names without a work number are matched by searching and checking the file number.
+ * Null when no work is found or IMSLP can't be reached; never throws.
  */
 export function lookupImslpFile(
   fileName: string,
@@ -93,39 +99,63 @@ async function lookupUncached(
   timeoutMs: number,
 ): Promise<ImslpFileLookup | null> {
   const parsed = parseImslpFileName(fileName);
-  if (!parsed?.workPageId) return null;
+  if (!parsed) return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(
-      apiUrl(`/api/imslp/file?name=${encodeURIComponent(fileName.trim())}`),
-      { signal: controller.signal },
-    );
-    if (!res.ok) return null;
-    const { pageTitle } = (await res.json()) as { pageTitle?: string };
-    if (!pageTitle) return null;
-    const detail = await withTimeout(fetchImslpWork(pageTitle), controller.signal);
-    const work = detail.work;
-    if (!work?.workTitle) return null;
-    const edition =
-      detail.files.find((f) => {
-        const own = parseImslpFileName(f.fileName);
-        return (
-          (own && own.fileNo === parsed.fileNo) ||
-          (f.imslpId !== null && String(Number(f.imslpId)) === parsed.fileNo)
-        );
-      }) ?? null;
-    return {
-      title: titleWithPart(work.workTitle, edition),
-      composer: work.composer ?? '',
-      meta: imslpScoreMeta(work, edition),
-      edition,
-    };
+    if (parsed.workPageId) {
+      const res = await fetch(
+        apiUrl(`/api/imslp/file?name=${encodeURIComponent(fileName.trim())}`),
+        { signal: controller.signal },
+      );
+      if (!res.ok) return null;
+      const { pageTitle } = (await res.json()) as { pageTitle?: string };
+      if (!pageTitle) return null;
+      const detail = await withTimeout(fetchImslpWork(pageTitle), controller.signal);
+      return toLookup(detail, findEdition(detail.files, parsed.fileNo));
+    }
+    // Older names have no work number. Search for the rest of the name and keep a work
+    // only if this exact file number is on it, so a near miss is never used.
+    if (parsed.readable.replace(/[^a-z]/gi, '').length < 4) return null;
+    const q = parsed.readable.replace(/-+/g, ' ').replace(/\s+/g, ' ').trim();
+    const found = await searchImslp({ q, by: 'any' }, controller.signal);
+    for (const candidate of found.results.slice(0, SEARCH_CANDIDATES)) {
+      const detail = await withTimeout(fetchImslpWork(candidate.pageTitle), controller.signal);
+      const edition = findEdition(detail.files, parsed.fileNo);
+      if (edition) return toLookup(detail, edition);
+    }
+    return null;
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** How many search results to open when matching an older file name. */
+const SEARCH_CANDIDATES = 3;
+
+function findEdition(files: ImslpFileItem[], fileNo: string): ImslpFileItem | null {
+  return (
+    files.find((f) => {
+      const own = parseImslpFileName(f.fileName);
+      return (
+        (own && own.fileNo === fileNo) ||
+        (f.imslpId !== null && String(Number(f.imslpId)) === fileNo)
+      );
+    }) ?? null
+  );
+}
+
+function toLookup(detail: ImslpWorkDetail, edition: ImslpFileItem | null): ImslpFileLookup | null {
+  const work = detail.work;
+  if (!work?.workTitle) return null;
+  return {
+    title: titleWithPart(work.workTitle, edition),
+    composer: work.composer ?? '',
+    meta: imslpScoreMeta(work, edition),
+    edition,
+  };
 }
 
 /**

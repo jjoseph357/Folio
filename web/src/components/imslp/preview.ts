@@ -27,17 +27,43 @@ export function imslpScoreMeta(
   const realEditor = /^(first edition|1st edition|unknown|none|anonymous|n\/?a)\b/i.test(editor)
     ? ''
     : editor;
+  // A file that is one piece of a set ("12. Allegro (G♯ minor)") names its own key; the
+  // work's key is only kept when it reads like one, not IMSLP's notes about the set.
+  const key = keyIn(edition?.displayName) ?? keyIn(work?.key, true);
   return {
     instrumentation: work?.instrumentation?.trim() || undefined,
     arranger: edition?.arranger?.trim() || undefined,
     details: cleanDetails({
-      key: work?.key,
+      key,
       catalog: work?.opus,
-      year: work?.year,
+      // "1901; initially completed 20 November…": just the year, not IMSLP's notes on it.
+      year: work?.year?.split(';')[0].trim(),
       publisher,
       editor: realEditor,
     }),
   };
+}
+
+const KEY = /(?:^|[\s(,;])([A-G](?:[♯♭#]|-sharp|-flat| sharp| flat|b(?=\s))?)\s*(major|minor)\b/i;
+
+/**
+ * "G♯ minor" from "12. Allegro (G♯ minor)" or "E-flat major". With `whole`, the text must be
+ * a key and nothing else much ("E-flat major", "D major / D minor"), so a long note doesn't
+ * pass for one.
+ */
+export function keyIn(text: string | null | undefined, whole = false): string | undefined {
+  const t = (text ?? '').replace(/\s+/g, ' ').trim();
+  if (!t) return undefined;
+  if (whole) {
+    if (t.length > 40 || !/^[A-G]/i.test(t)) return undefined;
+    return KEY.test(t) ? t : undefined;
+  }
+  const m = KEY.exec(t);
+  if (!m) return undefined;
+  const letter = m[1].charAt(0).toUpperCase();
+  const accidental = m[1].slice(1).trim().toLowerCase();
+  const sign = /sharp|♯|#/.test(accidental) ? '♯' : /flat|♭|^b$/.test(accidental) ? '♭' : '';
+  return `${letter}${sign} ${m[2].toLowerCase()}`;
 }
 
 /** A score to open in Folio's reader before (or instead of) importing it. */
