@@ -1,3 +1,4 @@
+import { holdUpdates } from './appUpdate';
 import { safeUuid } from '../utils/uuid';
 import { apiUrl, isRemoteEdgeBackend } from './apiBase';
 import type {
@@ -178,17 +179,75 @@ export async function syncProfile(identity: LocalIdentity): Promise<UserProfile>
   return profile;
 }
 
-/** This copy of Folio (this tab, or the home-screen app), so friends can see how many are open. */
-export const TAB_ID = safeUuid();
+const TAB_ID_KEY = 'folio-tab-id';
 
+/**
+ * A reload (an app update, say) keeps its tab's id, so it isn't counted as one more open copy
+ * while the old page's goodbye is still on its way or got lost. The id is only left behind as
+ * the page goes, so a tab duplicated from this one gets its own.
+ */
+function takeTabId(): string {
+  try {
+    const kept = sessionStorage.getItem(TAB_ID_KEY);
+    if (kept) {
+      sessionStorage.removeItem(TAB_ID_KEY);
+      return kept;
+    }
+  } catch {
+    // Storage blocked: a new id each time
+  }
+  return safeUuid();
+}
+
+/** This copy of Folio (this tab, or the home-screen app), so friends can see how many are open. */
+export const TAB_ID = takeTabId();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    try {
+      sessionStorage.setItem(TAB_ID_KEY, TAB_ID);
+    } catch {
+      // Ignore
+    }
+  });
+  // Back from the page cache: this page has its id again.
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) {
+      try {
+        sessionStorage.removeItem(TAB_ID_KEY);
+      } catch {
+        // Ignore
+      }
+    }
+  });
+}
+
+// The version of the friends list and inbox this tab last received.
+let friendsVersion: { userId: string; version: string } | null = null;
+
+/**
+ * Friends and the inbox. Resolves with null when nothing has changed since the last answer:
+ * the server then sends no list at all, which is most checks.
+ */
 export async function fetchFriendsAndInbox(
   userId: string,
-): Promise<{ friends: FriendView[]; inbox: SharedScoreMeta[] }> {
+): Promise<{ friends: FriendView[]; inbox: SharedScoreMeta[] } | null> {
+  const known = friendsVersion?.userId === userId ? friendsVersion.version : '';
   const res = await fetch(
-    apiUrl(`/api/friends?userId=${encodeURIComponent(userId)}&tabId=${encodeURIComponent(TAB_ID)}`),
+    apiUrl(
+      `/api/friends?userId=${encodeURIComponent(userId)}&tabId=${encodeURIComponent(TAB_ID)}${known ? `&v=${encodeURIComponent(known)}` : ''}`,
+    ),
+    { cache: 'no-store' },
   );
+  if (res.status === 204) return null;
   if (!res.ok) throw new Error('Could not load friends');
-  return res.json();
+  const data = (await res.json()) as {
+    friends: FriendView[];
+    inbox: SharedScoreMeta[];
+    version?: string;
+  };
+  friendsVersion = data.version ? { userId, version: data.version } : null;
+  return data;
 }
 
 export async function addFriendByCode(
@@ -252,7 +311,7 @@ async function withRetries<T>(task: () => Promise<T>, signal?: AbortSignal): Pro
     try {
       return await task();
     } catch (err) {
-      if ((err as DOMException)?.name === 'AbortError') throw err;
+      if ((err as DOMException)?.name === 'AbortError' || err instanceof TransferGoneError) throw err;
       lastErr = err;
       await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
     }
@@ -307,7 +366,19 @@ function base64Into(text: string, out: Uint8Array, offset: number): number {
 type TransferCreate = Record<string, unknown> & { kind: 'library' | 'score' };
 
 /** Uploads a file part by part; returns the finished share once the friend can see it. */
-async function uploadTransfer(
+/** An update to Folio waits while something is being sent or received. */
+function heldDuringUpdates<A extends unknown[], R>(task: (...args: A) => Promise<R>) {
+  return async (...args: A): Promise<R> => {
+    const release = holdUpdates();
+    try {
+      return await task(...args);
+    } finally {
+      release();
+    }
+  };
+}
+
+async function uploadTransferNow(
   from: LocalIdentity,
   create: TransferCreate,
   file: Blob,
@@ -372,7 +443,7 @@ async function uploadTransfer(
 }
 
 /** Downloads a sent file, several parts at a time, straight into one buffer. */
-async function downloadTransfer(
+async function downloadTransferNow(
   share: SharedScoreMeta,
   onProgress?: (p: TransferProgress) => void,
 ): Promise<Uint8Array<ArrayBuffer>> {
@@ -406,6 +477,9 @@ async function downloadTransfer(
 }
 
 /** Sends several scores (a `.foliolib` package) to a friend. */
+const uploadTransfer = heldDuringUpdates(uploadTransferNow);
+const downloadTransfer = heldDuringUpdates(downloadTransferNow);
+
 export async function sendPackageToFriend(
   from: LocalIdentity,
   toUserId: string,
@@ -413,8 +487,39 @@ export async function sendPackageToFriend(
   info: { scoreCount: number; pageCount: number; title: string },
   onProgress?: (p: TransferProgress) => void,
   signal?: AbortSignal,
-): Promise<void> {
-  await uploadTransfer(from, { kind: 'library', toUserId, ...info }, pkg, onProgress, signal);
+): Promise<SharedScoreMeta> {
+  return uploadTransfer(from, { kind: 'library', toUserId, ...info }, pkg, onProgress, signal);
+}
+
+/** The file sent first is no longer on the server, so it has to be uploaded again. */
+export class TransferGoneError extends Error {}
+
+/**
+ * Sends something already uploaded (`sourceId`, a score or a set of scores) on to more friends
+ * without uploading it again: a moment, whatever its size. `null` makes a Share ID (one score).
+ */
+export async function forwardTransfer(
+  from: LocalIdentity,
+  sourceId: string,
+  toUserIds: Array<string | null>,
+): Promise<SharedScoreMeta[]> {
+  const batches: Array<Array<string | null>> = [];
+  for (let i = 0; i < toUserIds.length; i += 50) batches.push(toUserIds.slice(i, i + 50));
+  const results = await Promise.all(
+    batches.map((batch) =>
+      withRetries(async () => {
+        // A text body keeps this a "simple" request, with no CORS preflight first.
+        const res = await fetch(apiUrl(`/api/packages/${encodeURIComponent(sourceId)}/forward`), {
+          method: 'POST',
+          body: JSON.stringify({ userId: from.userId, toUserIds: batch }),
+        });
+        if (res.status === 404) throw new TransferGoneError(await errorText(res, 'Upload expired'));
+        if (!res.ok) throw new Error(await errorText(res, 'Could not send'));
+        return ((await res.json()) as { shares: SharedScoreMeta[] }).shares;
+      }),
+    ),
+  );
+  return results.flat();
 }
 
 /** Downloads a package a friend sent as a `.foliolib` file. */

@@ -1,3 +1,4 @@
+import { holdUpdates } from './appUpdate';
 import {
   getScorePdf,
   getThumbnails,
@@ -236,6 +237,19 @@ function buildArchive(manifest: LibraryBackupManifest, pdfParts: BlobPart[]): Bl
  * so large libraries import smoothly without running out of memory on mobile/iPad.
  */
 export async function importFullLibrary(
+  file: File,
+  onProgress?: (msg: string) => void,
+): Promise<LibraryImportResult> {
+  // An update to Folio waits until this is done.
+  const release = holdUpdates();
+  try {
+    return await importFullLibraryNow(file, onProgress);
+  } finally {
+    release();
+  }
+}
+
+async function importFullLibraryNow(
   file: File,
   onProgress?: (msg: string) => void,
 ): Promise<LibraryImportResult> {

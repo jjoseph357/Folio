@@ -1,5 +1,13 @@
+import { RefreshCw } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { setFriendsList, useOnlineFriendsCount, WithFriends } from './services/friendsStore';
+import { takeInviteFromUrl } from './utils/friendInvite';
+import { holdUpdates, setUpdateIdleCheck, useUpdateReady, applyUpdate } from './services/appUpdate';
+import {
+  onlineFriendsCount,
+  setFriendsList,
+  useOnlineFriendsCount,
+  WithFriends,
+} from './services/friendsStore';
 import {
   deletePlaylist,
   deleteScore,
@@ -182,6 +190,11 @@ export const App: React.FC = () => {
   );
   const bumpTags = useCallback(() => setTagVersion((v) => v + 1), []);
   const [activeScoreId, setActiveScoreId] = useState<string | null>(null);
+  // A new version of Folio is only loaded by itself when no score is open (see appUpdate.ts).
+  const updateReady = useUpdateReady();
+  useEffect(() => {
+    setUpdateIdleCheck(() => activeScoreId === null);
+  }, [activeScoreId]);
 
   // Modals
   const [importOpen, setImportOpen] = useState(false);
@@ -191,7 +204,14 @@ export const App: React.FC = () => {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [cloudOpen, setCloudOpen] = useState(false);
   const [cloudInitialProvider, setCloudInitialProvider] = useState<CloudProvider>('google-drive');
-  const [socialOpen, setSocialOpen] = useState(false);
+  // Opened from a friend's invite link: the Friends window opens and asks to add them.
+  const [pendingInvite, setPendingInvite] = useState<string | null>(() => takeInviteFromUrl());
+  const [socialOpen, setSocialOpen] = useState(() => pendingInvite !== null);
+  // Read by the friends check, which runs outside React.
+  const socialOpenRef = useRef(false);
+  useEffect(() => {
+    socialOpenRef.current = socialOpen;
+  }, [socialOpen]);
   const [backupOpen, setBackupOpen] = useState(false);
   const [themePickerOpen, setThemePickerOpen] = useState(false);
   const [editingInfoScore, setEditingInfoScore] = useState<ScoreRecord | null>(null);
@@ -208,7 +228,7 @@ export const App: React.FC = () => {
   // Social / Live Presence
   const [serverOnline, setServerOnline] = useState(false);
   const [identity, setIdentity] = useState<LocalIdentity>(() => getLocalIdentity());
-  const onlineFriendsCount = useOnlineFriendsCount();
+  const onlineFriends = useOnlineFriendsCount();
   const [inbox, setInbox] = useState<SharedScoreMeta[]>([]);
   const [incomingBanners, setIncomingBanners] = useState<SharedScoreMeta[]>([]);
   const [addingBannerId, setAddingBannerId] = useState<string | null>(null);
@@ -252,6 +272,7 @@ export const App: React.FC = () => {
     const targetId = uid ?? identity.userId;
     try {
       const data = await fetchFriendsAndInbox(targetId);
+      if (!data) return; // nothing new
       setFriendsList(data.friends);
       setInbox(data.inbox);
     } catch {
@@ -300,6 +321,7 @@ export const App: React.FC = () => {
     let cancelled = false;
     let closeTab: (() => void) | null = null;
     let reopenTab: ((e: PageTransitionEvent) => void) | null = null;
+    let onVisible: (() => void) | null = null;
     const seenShareIds = new Set<string>();
     let initializedInbox = false;
     let lastInboxJson = '';
@@ -309,7 +331,7 @@ export const App: React.FC = () => {
       try {
         const res = await fetchFriendsAndInbox(uid);
         lastBeatAt = Date.now();
-        if (cancelled) return true;
+        if (cancelled || !res) return true;
         // Most checks find nothing new: leave the app alone then, so nothing redraws. Friends
         // live in their own store, so a friend's page turns never redraw the open score.
         setFriendsList(res.friends);
@@ -370,17 +392,30 @@ export const App: React.FC = () => {
               }
             }
           });
-          // When connected to Cloudflare Worker edge API (no WebSocket), poll every 12s while
-          // visible. Hidden, it only says it's still open, about once a minute.
+          // With the Cloudflare Worker (no WebSocket) Folio checks in now and then: often while
+          // the Friends window is open, less when no friend is online (nothing can arrive then
+          // but a new friend's first share), and straight away on coming back to the app.
+          // Hidden, it only says it's still open, about once a minute.
           if (!ws) {
-            pollTimer = window.setInterval(() => {
+            const nextDelay = () =>
+              socialOpenRef.current ? 8_000 : onlineFriendsCount() > 0 ? 15_000 : 30_000;
+            const tick = () => {
+              if (cancelled) return;
               if (!document.hidden) {
                 pollSocial(synced.userId).catch(() => undefined);
               } else if (Date.now() - lastBeatAt > 50_000) {
                 lastBeatAt = Date.now();
                 presenceHeartbeat(synced.userId).catch(() => undefined);
               }
-            }, 12000);
+              pollTimer = window.setTimeout(tick, document.hidden ? 25_000 : nextDelay());
+            };
+            pollTimer = window.setTimeout(tick, nextDelay());
+            onVisible = () => {
+              if (!document.hidden && Date.now() - lastBeatAt > 5_000) {
+                pollSocial(synced.userId).catch(() => undefined);
+              }
+            };
+            document.addEventListener('visibilitychange', onVisible);
           }
           closeTab = () => announceTabClosed(synced.userId);
           window.addEventListener('pagehide', closeTab);
@@ -397,7 +432,8 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
       ws?.close();
-      if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      if (onVisible) document.removeEventListener('visibilitychange', onVisible);
       if (closeTab) window.removeEventListener('pagehide', closeTab);
       if (reopenTab) window.removeEventListener('pageshow', reopenTab);
     };
@@ -565,151 +601,157 @@ export const App: React.FC = () => {
       },
       onProgress?: (msg: string) => void,
     ): Promise<BatchImportResult> => {
-      const pdfFiles = files.filter(
-        (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'),
-      );
-      const imageFiles = files.filter((f) => f.type.startsWith('image/'));
-      const folioFiles = files.filter((f) => f.name.toLowerCase().endsWith('.folio'));
-      const backupFiles: File[] = [];
-      for (const f of files) {
-        if (
-          isLibraryBackupFile(f) ||
-          (!pdfFiles.includes(f) &&
-            !imageFiles.includes(f) &&
-            !folioFiles.includes(f) &&
-            (await hasLibraryBackupMagic(f)))
-        ) {
-          backupFiles.push(f);
-        }
-      }
-
-      let importedCount = 0;
-      let skippedCount = 0;
-      const backupSummaries: string[] = [];
-      const failures: string[] = [];
-      // More than one thing to import: a duplicate offers Skip rather than opening it.
-      const batch = pdfFiles.length + (imageFiles.length > 0 ? 1 : 0) + folioFiles.length > 1;
-      const tally = (status: ImportStatus) => {
-        if (status === 'imported') importedCount++;
-        else if (status === 'skipped') skippedCount++;
-        return status === 'opened';
-      };
-
-      // 1. Import each PDF independently so multiple PDFs always all succeed cleanly
-      for (let i = 0; i < pdfFiles.length; i++) {
-        const f = pdfFiles[i];
-        onProgress?.(`Importing PDF ${i + 1} of ${pdfFiles.length}: ${f.name}`);
-        try {
-          const buf = new Uint8Array(await f.arrayBuffer());
-          const typedTitle = pdfFiles.length === 1 ? meta.title.trim() : '';
-          // A file downloaded from IMSLP: fill in what IMSLP knows about the work. Anything
-          // typed in the import dialog wins; offline, just the cleaned-up file name.
-          const imslpFile = parseImslpFileName(f.name);
-          if (imslpFile) {
-            onProgress?.(`Looking up ${titleFromFileName(f.name)} on IMSLP…`);
-          }
-          const fromImslp = imslpFile ? await lookupImslpFile(f.name) : null;
-          if (imslpFile) {
-            onProgress?.(`Importing PDF ${i + 1} of ${pdfFiles.length}: ${fromImslp?.title ?? titleFromFileName(f.name)}`);
-          }
-          const { status } = await importScore(
-            buf,
-            {
-              title: typedTitle || fromImslp?.title || titleFromFileName(f.name),
-              composer: meta.composer.trim() || fromImslp?.composer || '',
-              arranger: meta.arranger.trim() || fromImslp?.meta.arranger || '',
-              artist: meta.artist,
-              instrumentation:
-                meta.instrumentation.trim() || fromImslp?.meta.instrumentation || '',
-              details: fromImslp?.meta.details,
-              tags: imslpFile ? [...new Set([...meta.tags, 'IMSLP'])] : meta.tags,
-              sourceKind: imslpFile ? 'imslp' : 'pdf',
-            },
-            { batch },
-          );
-          if (tally(status)) return { importedCount, failures };
-        } catch (err) {
-          failures.push(`${f.name}: ${err instanceof Error ? err.message : 'failed'}`);
-        }
-      }
-
-      // 2. Compile any images into a crisp multi-page PDF via Rust WASM
-      if (imageFiles.length > 0) {
-        onProgress?.(`Compiling ${imageFiles.length} image(s) into score PDF…`);
-        try {
-          const buffers = await Promise.all(
-            imageFiles.map(async (f) => new Uint8Array(await f.arrayBuffer())),
-          );
-          const compiledPdf = imagesToPdf(buffers);
-          const derivedTitle =
-            meta.title || titleFromFileName(imageFiles[0].name);
-          const { status } = await importScore(
-            compiledPdf,
-            {
-              title: derivedTitle,
-              composer: meta.composer,
-              arranger: meta.arranger,
-              artist: meta.artist,
-              instrumentation: meta.instrumentation,
-              tags: meta.tags,
-              sourceKind: 'images',
-            },
-            { batch },
-          );
-          if (tally(status)) return { importedCount, failures };
-        } catch (err) {
-          failures.push(`Images: ${err instanceof Error ? err.message : 'failed'}`);
-        }
-      }
-
-      // 3. Import any portable .folio score bundles (with annotations + jump buttons + flip timeline!)
-      for (const f of folioFiles) {
-        onProgress?.(`Importing ${f.name}…`);
-        try {
-          const text = await f.text();
-          const { meta: bundleMeta, pdfBytes } = decodeFolioBundle(text);
-          const { status } = await importScore(
-            pdfBytes,
-            { ...bundleMeta, sourceKind: 'shared' },
-            { batch },
-          );
-          if (tally(status)) return { importedCount, failures };
-        } catch (err) {
-          failures.push(`${f.name}: ${err instanceof Error ? err.message : 'invalid bundle'}`);
-        }
-      }
-
-      // 4. Import any full-library .foliolib backup archives
-      for (const f of backupFiles) {
-        try {
-          const res = await importFullLibrary(f, onProgress);
-          importedCount += res.importedScores;
-          backupSummaries.push(describeLibraryImport(res));
-          setSettings(loadSettings());
-          bumpTags();
-        } catch (err) {
-          failures.push(`${f.name}: ${err instanceof Error ? err.message : 'invalid backup'}`);
-        }
-      }
-
-      await refreshLibrary();
-      const onlyBackups = pdfFiles.length + imageFiles.length + folioFiles.length === 0;
-      if (onlyBackups && backupSummaries.length > 0) {
-        showToast(
-          `${backupSummaries.join(' · ')}${failures.length ? ` (${failures.length} failed)` : ''}`,
+      // An update to Folio waits until the import is done.
+      const release = holdUpdates();
+      try {
+        const pdfFiles = files.filter(
+          (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'),
         );
-      } else if (importedCount > 0 || (batch && skippedCount > 0)) {
-        const notes = [
-          skippedCount ? `${skippedCount} already in your library` : '',
-          failures.length ? `${failures.length} failed` : '',
-        ].filter(Boolean);
-        showToast(
-          `Imported ${importedCount} score${importedCount === 1 ? '' : 's'}${
-            notes.length ? ` (${notes.join(', ')})` : ''
-          }`,
-        );
+        const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+        const folioFiles = files.filter((f) => f.name.toLowerCase().endsWith('.folio'));
+        const backupFiles: File[] = [];
+        for (const f of files) {
+          if (
+            isLibraryBackupFile(f) ||
+            (!pdfFiles.includes(f) &&
+              !imageFiles.includes(f) &&
+              !folioFiles.includes(f) &&
+              (await hasLibraryBackupMagic(f)))
+          ) {
+            backupFiles.push(f);
+          }
+        }
+
+        let importedCount = 0;
+        let skippedCount = 0;
+        const backupSummaries: string[] = [];
+        const failures: string[] = [];
+        // More than one thing to import: a duplicate offers Skip rather than opening it.
+        const batch = pdfFiles.length + (imageFiles.length > 0 ? 1 : 0) + folioFiles.length > 1;
+        const tally = (status: ImportStatus) => {
+          if (status === 'imported') importedCount++;
+          else if (status === 'skipped') skippedCount++;
+          return status === 'opened';
+        };
+
+        // 1. Import each PDF independently so multiple PDFs always all succeed cleanly
+        for (let i = 0; i < pdfFiles.length; i++) {
+          const f = pdfFiles[i];
+          onProgress?.(`Importing PDF ${i + 1} of ${pdfFiles.length}: ${f.name}`);
+          try {
+            const buf = new Uint8Array(await f.arrayBuffer());
+            const typedTitle = pdfFiles.length === 1 ? meta.title.trim() : '';
+            // A file downloaded from IMSLP: fill in what IMSLP knows about the work. Anything
+            // typed in the import dialog wins; offline, just the cleaned-up file name.
+            const imslpFile = parseImslpFileName(f.name);
+            if (imslpFile) {
+              onProgress?.(`Looking up ${titleFromFileName(f.name)} on IMSLP…`);
+            }
+            const fromImslp = imslpFile ? await lookupImslpFile(f.name) : null;
+            if (imslpFile) {
+              onProgress?.(`Importing PDF ${i + 1} of ${pdfFiles.length}: ${fromImslp?.title ?? titleFromFileName(f.name)}`);
+            }
+            const { status } = await importScore(
+              buf,
+              {
+                title: typedTitle || fromImslp?.title || titleFromFileName(f.name),
+                composer: meta.composer.trim() || fromImslp?.composer || '',
+                arranger: meta.arranger.trim() || fromImslp?.meta.arranger || '',
+                artist: meta.artist,
+                instrumentation:
+                  meta.instrumentation.trim() || fromImslp?.meta.instrumentation || '',
+                details: fromImslp?.meta.details,
+                tags: imslpFile ? [...new Set([...meta.tags, 'IMSLP'])] : meta.tags,
+                sourceKind: imslpFile ? 'imslp' : 'pdf',
+              },
+              { batch },
+            );
+            if (tally(status)) return { importedCount, failures };
+          } catch (err) {
+            failures.push(`${f.name}: ${err instanceof Error ? err.message : 'failed'}`);
+          }
+        }
+
+        // 2. Compile any images into a crisp multi-page PDF via Rust WASM
+        if (imageFiles.length > 0) {
+          onProgress?.(`Compiling ${imageFiles.length} image(s) into score PDF…`);
+          try {
+            const buffers = await Promise.all(
+              imageFiles.map(async (f) => new Uint8Array(await f.arrayBuffer())),
+            );
+            const compiledPdf = imagesToPdf(buffers);
+            const derivedTitle =
+              meta.title || titleFromFileName(imageFiles[0].name);
+            const { status } = await importScore(
+              compiledPdf,
+              {
+                title: derivedTitle,
+                composer: meta.composer,
+                arranger: meta.arranger,
+                artist: meta.artist,
+                instrumentation: meta.instrumentation,
+                tags: meta.tags,
+                sourceKind: 'images',
+              },
+              { batch },
+            );
+            if (tally(status)) return { importedCount, failures };
+          } catch (err) {
+            failures.push(`Images: ${err instanceof Error ? err.message : 'failed'}`);
+          }
+        }
+
+        // 3. Import any portable .folio score bundles (with annotations + jump buttons + flip timeline!)
+        for (const f of folioFiles) {
+          onProgress?.(`Importing ${f.name}…`);
+          try {
+            const text = await f.text();
+            const { meta: bundleMeta, pdfBytes } = decodeFolioBundle(text);
+            const { status } = await importScore(
+              pdfBytes,
+              { ...bundleMeta, sourceKind: 'shared' },
+              { batch },
+            );
+            if (tally(status)) return { importedCount, failures };
+          } catch (err) {
+            failures.push(`${f.name}: ${err instanceof Error ? err.message : 'invalid bundle'}`);
+          }
+        }
+
+        // 4. Import any full-library .foliolib backup archives
+        for (const f of backupFiles) {
+          try {
+            const res = await importFullLibrary(f, onProgress);
+            importedCount += res.importedScores;
+            backupSummaries.push(describeLibraryImport(res));
+            setSettings(loadSettings());
+            bumpTags();
+          } catch (err) {
+            failures.push(`${f.name}: ${err instanceof Error ? err.message : 'invalid backup'}`);
+          }
+        }
+
+        await refreshLibrary();
+        const onlyBackups = pdfFiles.length + imageFiles.length + folioFiles.length === 0;
+        if (onlyBackups && backupSummaries.length > 0) {
+          showToast(
+            `${backupSummaries.join(' · ')}${failures.length ? ` (${failures.length} failed)` : ''}`,
+          );
+        } else if (importedCount > 0 || (batch && skippedCount > 0)) {
+          const notes = [
+            skippedCount ? `${skippedCount} already in your library` : '',
+            failures.length ? `${failures.length} failed` : '',
+          ].filter(Boolean);
+          showToast(
+            `Imported ${importedCount} score${importedCount === 1 ? '' : 's'}${
+              notes.length ? ` (${notes.join(', ')})` : ''
+            }`,
+          );
+        }
+        return { importedCount, failures };
+      } finally {
+        release();
       }
-      return { importedCount, failures };
     },
     [bumpTags, importScore, refreshLibrary, showToast],
   );
@@ -1279,7 +1321,7 @@ export const App: React.FC = () => {
           theme={theme}
           serverOnline={serverOnline}
           inboxCount={inbox.length}
-          onlineFriendsCount={onlineFriendsCount}
+          onlineFriendsCount={onlineFriends}
           toastMessage={toastMessage}
           onOpenThemes={() => setThemePickerOpen(true)}
           onUpdateSettings={handleUpdateSettings}
@@ -1351,6 +1393,17 @@ export const App: React.FC = () => {
         onClose={() => setCloudOpen(false)}
       />
 
+      {updateReady && activeScoreId === null && (
+        <button
+          type="button"
+          onClick={applyUpdate}
+          className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] left-4 z-40 inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold shadow-xl ring-1 ring-[var(--accent)]/40 active:scale-95"
+        >
+          <RefreshCw className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden />
+          New version ready · Restart
+        </button>
+      )}
+
       <WithFriends>
         {(friends) => (
           <SocialModal
@@ -1363,7 +1416,12 @@ export const App: React.FC = () => {
             onRefreshSocial={() => refreshSocial()}
             onAcceptSharedScore={handleAcceptSharedScore}
             onAcceptPackage={handleAcceptPackage}
-            onClose={() => setSocialOpen(false)}
+            pendingInvite={pendingInvite}
+            onInviteHandled={() => setPendingInvite(null)}
+            onClose={() => {
+              setSocialOpen(false);
+              setPendingInvite(null);
+            }}
           />
         )}
       </WithFriends>

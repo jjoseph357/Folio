@@ -31,6 +31,8 @@ const MAX_SHARE_PDF_BYTES = 20 * 1024 * 1024; // 20 MB cap per shared score
 // An open copy of Folio checks in every 12 s while on screen and about once a minute when
 // hidden (browsers slow background timers to that), so allow a little over two minutes.
 const TAB_WINDOW_MS = 150_000;
+/** How old a heartbeat may get before a check rewrites it: well inside both windows above. */
+const HEARTBEAT_REFRESH_MS = 30_000;
 const TAB_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
 
 // Scores sent to a friend: one file uploaded in 1 MB parts, each stored as base64 text.
@@ -174,6 +176,7 @@ export async function handleUpsertProfile(req: Request, db: D1Database): Promise
 export async function handleListFriends(
   userId: string,
   tabId: string,
+  known: string,
   db: D1Database,
 ): Promise<Response> {
   const uid = userId.trim();
@@ -181,61 +184,68 @@ export async function handleListFriends(
 
   const now = Date.now();
   await ensurePresenceTable(db);
-  // Heartbeat: keep caller marked online whenever they poll friends/inbox
-  const beats: D1PreparedStatement[] = [
-    db.prepare('UPDATE profiles SET last_seen_at = ? WHERE user_id = ?').bind(now, uid),
+  // Heartbeat: keeps the caller marked online. A row is only rewritten once it's half way to
+  // going stale, so most checks write nothing.
+  const stmts: D1PreparedStatement[] = [
+    db
+      .prepare('UPDATE profiles SET last_seen_at = ? WHERE user_id = ? AND last_seen_at < ?')
+      .bind(now, uid, now - HEARTBEAT_REFRESH_MS),
   ];
   if (TAB_ID_RE.test(tabId)) {
-    beats.push(
+    stmts.push(
       db
         .prepare(
           `INSERT INTO presence_tabs (user_id, tab_id, playing_json, updated_at) VALUES (?, ?, NULL, ?)
-           ON CONFLICT (user_id, tab_id) DO UPDATE SET updated_at = excluded.updated_at`,
+           ON CONFLICT (user_id, tab_id) DO UPDATE SET updated_at = excluded.updated_at
+           WHERE presence_tabs.updated_at < ?`,
         )
-        .bind(uid, tabId, now),
+        .bind(uid, tabId, now, now - HEARTBEAT_REFRESH_MS),
     );
   }
-  await db.batch(beats);
+  // Friends, the copies of Folio they have open, and the inbox: one round trip to the database.
+  stmts.push(
+    db
+      .prepare(
+        `SELECT p.user_id, p.display_name, p.instrument, p.friend_code, p.last_seen_at, p.playing_json
+         FROM friendships f
+         JOIN profiles p ON p.user_id = f.friend_id
+         WHERE f.user_id = ?
+         ORDER BY p.display_name COLLATE NOCASE ASC`,
+      )
+      .bind(uid),
+    db
+      .prepare(
+        `SELECT t.user_id, t.playing_json
+         FROM presence_tabs t
+         JOIN friendships f ON f.friend_id = t.user_id
+         WHERE f.user_id = ? AND t.updated_at > ?
+         ORDER BY t.tab_id`,
+      )
+      .bind(uid, now - TAB_WINDOW_MS),
+    // The inbox is checked every few seconds, so it leaves out the heavy parts (ink, layout,
+    // jump buttons); they come with the score when it's added. Unfinished uploads stay hidden.
+    db
+      .prepare(
+        `SELECT id, json_remove(meta_json, '$.annotationsJson', '$.layoutJson', '$.jumpMarkersJson', '$.dataId') AS meta_json
+         FROM shares
+         WHERE to_user_id = ? AND json_extract(meta_json, '$.pending') IS NULL
+         ORDER BY created_at DESC LIMIT 50`,
+      )
+      .bind(uid),
+  );
+  const results = await db.batch(stmts);
+  const [friendRows, tabRows, shareRows] = results.slice(-3) as [
+    D1Result<ProfileRow>,
+    D1Result<{ user_id: string; playing_json: string | null }>,
+    D1Result<ShareRow>,
+  ];
 
-  const friendRows = await db
-    .prepare(
-      `SELECT p.user_id, p.display_name, p.instrument, p.friend_code, p.last_seen_at, p.playing_json
-       FROM friendships f
-       JOIN profiles p ON p.user_id = f.friend_id
-       WHERE f.user_id = ?
-       ORDER BY p.display_name COLLATE NOCASE ASC`,
-    )
-    .bind(uid)
-    .all<ProfileRow>();
-
-  const tabRows = await db
-    .prepare(
-      `SELECT t.user_id, t.playing_json
-       FROM presence_tabs t
-       JOIN friendships f ON f.friend_id = t.user_id
-       WHERE f.user_id = ? AND t.updated_at > ?
-       ORDER BY t.updated_at DESC`,
-    )
-    .bind(uid, now - TAB_WINDOW_MS)
-    .all<{ user_id: string; playing_json: string | null }>();
   const sessionsByUser = new Map<string, Array<PlayingStatus | null>>();
   for (const t of tabRows.results ?? []) {
     const list = sessionsByUser.get(t.user_id) ?? [];
     list.push(parsePlaying(t.playing_json));
     sessionsByUser.set(t.user_id, list);
   }
-
-  // The inbox is checked every few seconds, so it leaves out the heavy parts (ink, layout,
-  // jump buttons); they come with the score when it's added. Unfinished uploads stay hidden.
-  const shareRows = await db
-    .prepare(
-      `SELECT id, json_remove(meta_json, '$.annotationsJson', '$.layoutJson', '$.jumpMarkersJson') AS meta_json
-       FROM shares
-       WHERE to_user_id = ? AND json_extract(meta_json, '$.pending') IS NULL
-       ORDER BY created_at DESC LIMIT 50`,
-    )
-    .bind(uid)
-    .all<ShareRow>();
 
   const friends = (friendRows.results ?? []).map((r) =>
     toFriendView(r, now, sessionsByUser.get(r.user_id)),
@@ -250,7 +260,17 @@ export async function handleListFriends(
     })
     .filter(Boolean);
 
-  return Response.json({ friends, inbox });
+  // Most checks find nothing new. The app sends back the version it already has, and then
+  // gets an empty answer instead of the whole list again (less data, nothing to redo).
+  const json = JSON.stringify({ friends, inbox });
+  const digest = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(json));
+  const version = btoa(String.fromCharCode(...new Uint8Array(digest).slice(0, 12)))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+  if (known && known === version) return new Response(null, { status: 204 });
+  return new Response(`${json.slice(0, -1)},"version":"${version}"}`, {
+    headers: { 'Content-Type': 'application/json' },
+  });
 }
 
 export async function handleAddFriend(req: Request, db: D1Database): Promise<Response> {
@@ -522,10 +542,7 @@ export async function handleDismissShare(
     return Response.json({ error: 'Share not found or not authorized' }, { status: 404 });
   }
 
-  await db.batch([
-    db.prepare('DELETE FROM share_pdf_chunks WHERE share_id = ?').bind(shareId),
-    db.prepare('DELETE FROM shares WHERE id = ?').bind(shareId),
-  ]);
+  await deleteShares(db, [shareId]);
   return Response.json({ ok: true });
 }
 
@@ -557,15 +574,31 @@ interface TransferMeta {
   layoutJson?: unknown;
   annotationsJson?: unknown;
   jumpMarkersJson?: unknown;
+  /** Sent on from another share: the share whose parts this one uses. */
+  dataId?: string;
   createdAt: number;
 }
 
 const b64Length = (bytes: number) => Math.ceil(bytes / 3) * 4;
 
+/**
+ * Removes shares. A file sent to several friends is stored once (the other copies name it in
+ * `dataId`), so its parts are only removed once no share uses them any more.
+ */
 async function deleteShares(db: D1Database, ids: string[]): Promise<void> {
   for (const id of ids) {
     await db.batch([
-      db.prepare('DELETE FROM share_pdf_chunks WHERE share_id = ?').bind(id),
+      db
+        .prepare(
+          `DELETE FROM share_pdf_chunks
+           WHERE share_id = (SELECT COALESCE(json_extract(meta_json, '$.dataId'), id) FROM shares WHERE id = ?1)
+             AND NOT EXISTS (
+               SELECT 1 FROM shares o
+               WHERE o.id <> ?1
+                 AND COALESCE(json_extract(o.meta_json, '$.dataId'), o.id) = share_pdf_chunks.share_id
+             )`,
+        )
+        .bind(id),
       db.prepare('DELETE FROM shares WHERE id = ?').bind(id),
     ]);
   }
@@ -585,9 +618,13 @@ async function sweepTransfers(db: D1Database, now: number): Promise<void> {
     db,
     (stale.results ?? []).map((r) => r.id),
   );
-  // Pieces whose share no longer exists.
+  // Pieces no share uses any more.
   await db
-    .prepare('DELETE FROM share_pdf_chunks WHERE share_id NOT IN (SELECT id FROM shares)')
+    .prepare(
+      `DELETE FROM share_pdf_chunks WHERE share_id NOT IN (
+         SELECT COALESCE(json_extract(meta_json, '$.dataId'), id) FROM shares
+       )`,
+    )
     .run();
 }
 
@@ -643,11 +680,12 @@ export async function handleCreatePackage(req: Request, db: D1Database): Promise
 
   const now = Date.now();
   await sweepTransfers(db, now);
-  // Rows are at most one part of text, or a 512 KB chunk from older shares.
+  // Rows are at most one part of text, or a 512 KB chunk from older shares. (A file sent on
+  // to more friends can outlive the share it was first sent with: its parts count as text.)
   const stored = await db
     .prepare(
-      `SELECT COALESCE(SUM(CASE WHEN json_extract(s.meta_json, '$.enc') = 'b64' THEN ? ELSE ? END), 0) AS bytes
-       FROM share_pdf_chunks c JOIN shares s ON s.id = c.share_id`,
+      `SELECT COALESCE(SUM(CASE WHEN s.id IS NULL OR json_extract(s.meta_json, '$.enc') = 'b64' THEN ? ELSE ? END), 0) AS bytes
+       FROM share_pdf_chunks c LEFT JOIN shares s ON s.id = c.share_id`,
     )
     .bind(b64Length(TRANSFER_PART_BYTES), PDF_CHUNK_BYTES)
     .first<{ bytes: number }>();
@@ -784,8 +822,9 @@ export async function handleGetPackagePart(
   }
   const row = await db
     .prepare(
-      `SELECT c.data AS data FROM share_pdf_chunks c JOIN shares s ON s.id = c.share_id
-       WHERE c.share_id = ? AND c.chunk_idx = ?
+      `SELECT c.data AS data FROM shares s
+       JOIN share_pdf_chunks c ON c.share_id = COALESCE(json_extract(s.meta_json, '$.dataId'), s.id)
+       WHERE s.id = ? AND c.chunk_idx = ?
          AND json_extract(s.meta_json, '$.pending') IS NULL
          AND json_extract(s.meta_json, '$.enc') = 'b64'`,
     )
@@ -799,6 +838,94 @@ export async function handleGetPackagePart(
     // Parts never change once sent, so a repeat download can come from the browser's cache.
     headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'private, max-age=86400, immutable' },
   });
+}
+
+/**
+ * POST /api/packages/:id/forward: sends a finished upload on to more friends (or, for one
+ * score, to a new Share ID with `null`) without uploading it again. Body:
+ * `{ userId, toUserIds: (string | null)[] }`, up to 50 at a time.
+ */
+export async function handleForwardPackage(
+  id: string,
+  req: Request,
+  db: D1Database,
+): Promise<Response> {
+  const body = (await req.json()) as { userId?: string; toUserIds?: unknown };
+  const userId = String(body.userId ?? '').trim();
+  const wanted = Array.isArray(body.toUserIds) ? body.toUserIds : [];
+  if (!userId || wanted.length === 0 || wanted.length > 50) {
+    return Response.json({ error: 'Say who to send it to (up to 50 at a time)' }, { status: 400 });
+  }
+  // The first friend may already have added it and cleared it from their inbox: any share
+  // still using the same stored file will do.
+  const row = await db
+    .prepare(
+      `SELECT meta_json FROM shares
+       WHERE from_user_id = ?2 AND (id = ?1 OR json_extract(meta_json, '$.dataId') = ?1)
+         AND json_extract(meta_json, '$.pending') IS NULL AND json_extract(meta_json, '$.enc') = 'b64'
+       LIMIT 1`,
+    )
+    .bind(id, userId)
+    .first<{ meta_json: string }>();
+  let meta: TransferMeta | null = null;
+  try {
+    meta = row ? (JSON.parse(row.meta_json) as TransferMeta) : null;
+  } catch {
+    meta = null;
+  }
+  if (!meta) {
+    return Response.json({ error: 'That upload is no longer waiting' }, { status: 404 });
+  }
+
+  const friendIds = [
+    ...new Set(wanted.filter((v): v is string => typeof v === 'string' && v.trim() !== '').map((v) => v.trim())),
+  ];
+  const withNull = wanted.some((v) => v === null) && meta.kind === 'score';
+  let allowed = new Set<string>();
+  if (friendIds.length > 0) {
+    const rows = await db
+      .prepare(
+        `SELECT friend_id FROM friendships WHERE user_id = ? AND friend_id IN (${friendIds.map(() => '?').join(',')})`,
+      )
+      .bind(userId, ...friendIds)
+      .all<{ friend_id: string }>();
+    allowed = new Set((rows.results ?? []).map((r) => r.friend_id));
+  }
+  const targets: Array<string | null> = [...friendIds.filter((f) => allowed.has(f))];
+  if (withNull) targets.push(null);
+  if (targets.length === 0) {
+    return Response.json({ error: 'You can only send scores to your friends' }, { status: 403 });
+  }
+
+  const now = Date.now();
+  const dataId = meta.dataId ?? meta.id;
+  const shares = targets.map((toUserId) => ({
+    ...meta,
+    id: crypto.randomUUID(),
+    toUserId,
+    dataId,
+    createdAt: now,
+  }));
+  await db.batch(
+    shares.map((s) =>
+      db
+        .prepare(
+          'INSERT INTO shares (id, from_user_id, from_display_name, to_user_id, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(s.id, userId, s.fromDisplayName, s.toUserId, JSON.stringify(s), now),
+    ),
+  );
+  // The parts may have gone between the check above and now (the first share was removed and
+  // nothing else used them): then these shares are useless, so take them back.
+  const still = await db
+    .prepare('SELECT 1 AS ok FROM share_pdf_chunks WHERE share_id = ? LIMIT 1')
+    .bind(dataId)
+    .first();
+  if (!still) {
+    await deleteShares(db, shares.map((s) => s.id));
+    return Response.json({ error: 'That upload is no longer waiting' }, { status: 404 });
+  }
+  return Response.json({ shares: shares.map(({ dataId: _d, ...s }) => s) }, { status: 201 });
 }
 
 // ── Share-sheet drop box ──────────────────────────────────────────────────

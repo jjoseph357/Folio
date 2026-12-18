@@ -1,8 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import type { ImportStatus } from '../services/duplicates';
 import {
+  Camera,
   Check,
   Copy,
+  QrCode,
+  Share2,
   Download,
   Inbox,
   Loader2,
@@ -28,6 +31,12 @@ import {
   type SharedScoreMeta,
 } from '../services/socialClient';
 import { formatBackupBytes } from '../services/libraryBackup';
+import { FriendListFooter, FriendSearchBox, friendRowStyle, useFriendList } from './FriendList';
+import { canUseCamera, inviteLink, isIosSafariTab, parseFriendCode } from '../utils/friendInvite';
+
+// Only loaded when used, so they cost nothing at startup.
+const FriendQrCode = lazy(() => import('./FriendQrCode'));
+const QrScannerDialog = lazy(() => import('./QrScannerDialog'));
 
 interface SocialModalProps {
   open: boolean;
@@ -40,6 +49,9 @@ interface SocialModalProps {
   onAcceptSharedScore: (meta: SharedScoreMeta, pdfBytes: Uint8Array) => Promise<ImportStatus>;
   /** Adds a set of scores sent together; resolves with a summary of what was added. */
   onAcceptPackage: (share: SharedScoreMeta, onProgress: (msg: string) => void) => Promise<string>;
+  /** A friend code Folio was opened with (an invite link), waiting for the user to say yes. */
+  pendingInvite?: string | null;
+  onInviteHandled?: () => void;
   onClose: () => void;
 }
 
@@ -67,6 +79,8 @@ export const SocialModal: React.FC<SocialModalProps> = ({
   onRefreshSocial,
   onAcceptSharedScore,
   onAcceptPackage,
+  pendingInvite = null,
+  onInviteHandled,
   onClose,
 }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -85,6 +99,18 @@ export const SocialModal: React.FC<SocialModalProps> = ({
   const [dismissingId, setDismissingId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const list = useFriendList(friends, open, friendNotes);
+  const [showQr, setShowQr] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const statusTimerRef = useRef<number | null>(null);
+
+  const flashStatus = (message: string) => {
+    setStatusMsg(message);
+    if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = window.setTimeout(() => setStatusMsg(null), 3500);
+  };
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -98,6 +124,7 @@ export const SocialModal: React.FC<SocialModalProps> = ({
       setNoteDraft('');
       setError(null);
       setStatusMsg(null);
+      setShowQr(false);
       dialog.showModal();
     } else if (!open && dialog.open) {
       dialog.close();
@@ -107,6 +134,7 @@ export const SocialModal: React.FC<SocialModalProps> = ({
   useEffect(() => {
     return () => {
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+      if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current);
     };
   }, []);
 
@@ -153,19 +181,65 @@ export const SocialModal: React.FC<SocialModalProps> = ({
     setNoteDraft('');
   };
 
-  const handleAddFriend = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!friendCodeInput.trim()) return;
+  /** Adds a friend from a typed, pasted or scanned code or invite link. */
+  const addFriend = async (text: string): Promise<boolean> => {
     setError(null);
-    try {
-      await addFriendByCode(identity.userId, friendCodeInput.trim());
+    const code = parseFriendCode(text);
+    if (!code) {
+      setError("That doesn't look like a friend code. They look like FOLIO-7K4M.");
+      return false;
+    }
+    if (code === identity.friendCode.toUpperCase()) {
+      setError("That's your own friend code. Send it to a friend so they can add you.");
+      return false;
+    }
+    const existing = friends.find((f) => f.friendCode.toUpperCase() === code);
+    if (existing) {
       setFriendCodeInput('');
+      flashStatus(`You're already friends with ${existing.displayName.trim() || code}`);
+      return true;
+    }
+    setAdding(true);
+    try {
+      const friend = await addFriendByCode(identity.userId, code);
+      setFriendCodeInput('');
+      flashStatus(`Added ${friend.displayName.trim() || code} as a friend`);
       await onRefreshSocial();
-      setStatusMsg('Friend added!');
-      window.setTimeout(() => setStatusMsg(null), 2000);
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add friend');
+      return false;
+    } finally {
+      setAdding(false);
     }
+  };
+
+  const handleAddFriend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!friendCodeInput.trim() || adding) return;
+    await addFriend(friendCodeInput);
+  };
+
+  const myInviteLink = identity.friendCode ? inviteLink(identity.friendCode) : '';
+  const canShareLink = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+  const handleShareInvite = async () => {
+    if (!myInviteLink) return;
+    const name = identity.displayName.trim();
+    if (canShareLink) {
+      try {
+        await navigator.share({
+          title: 'Add me on Folio',
+          text: `${name ? `${name} on Folio` : 'Add me on Folio'}: friend code ${identity.friendCode}`,
+          url: myInviteLink,
+        });
+        return;
+      } catch (err) {
+        if ((err as DOMException)?.name === 'AbortError') return;
+      }
+    }
+    navigator.clipboard?.writeText(myInviteLink).catch(() => undefined);
+    setLinkCopied(true);
+    window.setTimeout(() => setLinkCopied(false), 1800);
   };
 
   const [packageProgress, setPackageProgress] = useState<string | null>(null);
@@ -224,6 +298,8 @@ export const SocialModal: React.FC<SocialModalProps> = ({
       onClose={onClose}
       className="folio-dialog !max-w-[min(94vw,620px)]"
     >
+      {/* Drawn only while open, so friends coming and going don't redraw a hidden window. */}
+      {open && (
       <div className="flex max-h-[86vh] flex-col gap-5 overflow-y-auto p-6">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -281,6 +357,44 @@ export const SocialModal: React.FC<SocialModalProps> = ({
               </button>
             )}
           </div>
+          {identity.friendCode && (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setShowQr((v) => !v)}
+                aria-expanded={showQr}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-semibold hover:opacity-85"
+              >
+                <QrCode className="h-3.5 w-3.5 text-[var(--accent)]" />
+                {showQr ? 'Hide QR code' : 'My QR code'}
+              </button>
+              <button
+                type="button"
+                onClick={handleShareInvite}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-semibold hover:opacity-85"
+              >
+                {linkCopied ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                ) : (
+                  <Share2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                )}
+                {linkCopied ? 'Link copied' : canShareLink ? 'Send invite link' : 'Copy invite link'}
+              </button>
+            </div>
+          )}
+          {showQr && myInviteLink && (
+            <div className="flex flex-col items-center gap-2 rounded-xl bg-[var(--bg-surface)] p-4">
+              <Suspense
+                fallback={<div className="h-[196px] w-[196px] animate-pulse rounded-xl bg-white/80" />}
+              >
+                <FriendQrCode value={myInviteLink} label={`QR code for friend code ${identity.friendCode}`} />
+              </Suspense>
+              <p className="max-w-[280px] text-center text-[11px] leading-relaxed text-[var(--text-muted)]">
+                Your friend opens Folio › Friends › <strong>Scan</strong> and points their camera
+                here. They&rsquo;re added on both sides at once.
+              </p>
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]">
             <input
               type="text"
@@ -333,22 +447,94 @@ export const SocialModal: React.FC<SocialModalProps> = ({
         </form>
 
         {/* Add Friend */}
+        {pendingInvite && (
+          <div className="flex flex-col gap-2 rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 p-3.5">
+            <p className="text-xs font-semibold">
+              Add <span className="font-mono">{pendingInvite}</span> as a friend?
+            </p>
+            {isIosSafariTab() && (
+              <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                This opened in Safari, which keeps a separate library from Folio on your Home
+                Screen. To add them there, open Folio from the Home Screen and tap Scan.
+              </p>
+            )}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={!serverOnline || adding}
+                onClick={async () => {
+                  if (await addFriend(pendingInvite)) onInviteHandled?.();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-40"
+              >
+                {adding ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserPlus className="h-3.5 w-3.5" />}
+                Add friend
+              </button>
+              <button
+                type="button"
+                onClick={() => onInviteHandled?.()}
+                className="rounded-xl bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold hover:opacity-85"
+              >
+                Not now
+              </button>
+            </div>
+          </div>
+        )}
+
         <form onSubmit={handleAddFriend} className="flex gap-2">
           <input
             type="text"
             value={friendCodeInput}
             onChange={(e) => setFriendCodeInput(e.target.value)}
-            placeholder="Add friend by code (e.g. FOLIO-7K4M)"
-            className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs uppercase outline-none focus:border-[var(--accent)]"
+            placeholder="Friend code or invite link"
+            aria-label="Friend code or invite link"
+            autoCapitalize="characters"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            enterKeyHint="done"
+            className="min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs outline-none focus:border-[var(--accent)]"
           />
+          {canUseCamera() && (
+            <button
+              type="button"
+              disabled={!serverOnline}
+              onClick={() => {
+                setError(null);
+                setScanning(true);
+              }}
+              aria-label="Scan a friend's QR code"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-2 text-xs font-semibold hover:opacity-85 disabled:opacity-40"
+            >
+              <Camera className="h-3.5 w-3.5 text-[var(--accent)]" /> Scan
+            </button>
+          )}
           <button
             type="submit"
-            disabled={!serverOnline || !friendCodeInput.trim()}
+            disabled={!serverOnline || !friendCodeInput.trim() || adding}
             className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-40"
           >
-            <UserPlus className="h-3.5 w-3.5" /> Add Friend
+            {adding && !pendingInvite ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <UserPlus className="h-3.5 w-3.5" />
+            )}{' '}
+            Add
           </button>
         </form>
+        {scanning && (
+          <Suspense fallback={null}>
+            <QrScannerDialog
+              onResult={(text) => {
+                if (!parseFriendCode(text)) return false;
+                setScanning(false);
+                addFriend(text);
+                return true;
+              }}
+              onClose={() => setScanning(false)}
+            />
+          </Suspense>
+        )}
 
         {error && (
           <div className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
@@ -361,23 +547,131 @@ export const SocialModal: React.FC<SocialModalProps> = ({
           </div>
         )}
 
+        {/* Shared Scores Inbox + Import by Share ID */}
+        <section className="flex flex-col gap-2">
+          <h2 className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)]">
+            <Inbox className="h-3.5 w-3.5" /> Shared With You ({inbox.length})
+          </h2>
+
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={shareCodeInput}
+              onChange={(e) => setShareCodeInput(e.target.value)}
+              placeholder="Paste a Share ID to import a score…"
+              className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs outline-none focus:border-[var(--accent)]"
+            />
+            <button
+              type="button"
+              disabled={!serverOnline || !shareCodeInput.trim() || Boolean(busyId)}
+              onClick={() => handleImportShare(shareCodeInput)}
+              className="rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-semibold hover:opacity-85 disabled:opacity-40"
+            >
+              Fetch
+            </button>
+          </div>
+
+          {inbox.map((item) => {
+            const isAdded = addedIds.has(item.id);
+            const isDismissing = dismissingId === item.id;
+            return (
+              <div
+                key={item.id}
+                className="flex items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-semibold">
+                    {item.kind === 'library'
+                      ? `${item.scoreCount ?? ''} score${item.scoreCount === 1 ? '' : 's'}${item.title && !/^\d+ scores$/.test(item.title) ? ` · ${item.title}` : ''}`
+                      : item.title}
+                  </p>
+                  <p className="truncate text-[11px] text-[var(--text-muted)]" aria-live="polite">
+                    {busyId === item.id && packageProgress ? (
+                      packageProgress
+                    ) : (
+                      <>
+                        From {item.fromDisplayName || 'Friend'}
+                        {friendNotes[item.fromUserId] ? ` (${friendNotes[item.fromUserId]})` : ''} ·{' '}
+                        {item.kind === 'library'
+                          ? formatBackupBytes(item.totalBytes ?? 0)
+                          : `${item.pageCount}p`}
+                      </>
+                    )}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busyId === item.id || isDismissing}
+                    onClick={() => handleImportShare(item.id)}
+                    aria-label={`${isAdded ? 'Added' : 'Add'} ${item.kind === 'library' ? `${item.scoreCount ?? ''} scores` : `“${item.title}”`} from ${item.fromDisplayName || 'a friend'} to your library`}
+                    className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+                      isAdded
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
+                    }`}
+                  >
+                    {busyId === item.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : isAdded ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {busyId === item.id
+                        ? 'Adding…'
+                        : isAdded
+                          ? 'Added'
+                          : item.kind === 'library'
+                            ? 'Add all'
+                            : 'Add'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isDismissing || busyId === item.id}
+                    onClick={() => handleDismissInboxItem(item.id)}
+                    title="Remove from inbox"
+                    aria-label={`Dismiss ${item.title} from inbox`}
+                    className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
+                      isAdded
+                        ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-red-500/15 hover:text-red-500'
+                        : 'text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-red-500'
+                    }`}
+                  >
+                    {isDismissing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <X className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+
         {/* Friends List & Live "Currently Playing" */}
         <section className="flex flex-col gap-2">
           <h2 className="text-xs font-semibold text-[var(--text-muted)]">
-            Friends ({friends.length})
+            Friends ({friends.length}
+            {list.onlineCount > 0 ? ` · ${list.onlineCount} online` : ''})
           </h2>
+          <FriendSearchBox list={list} />
           {friends.length === 0 ? (
             <p className="rounded-xl bg-[var(--bg-canvas)] px-4 py-4 text-center text-xs text-[var(--text-muted)]">
               Share your friend code above to see what friends are playing live and swap annotated scores.
             </p>
           ) : (
             <div className="flex flex-col gap-2">
-              {friends.map((f) => {
+              {list.shown.map((f) => {
                 const note = friendNotes[f.userId] ?? '';
                 const isEditingNote = editingNoteId === f.userId;
                 return (
                   <div
                     key={f.userId}
+                    style={friendRowStyle}
                     className="flex flex-col gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5"
                   >
                     <div className="flex items-start justify-between gap-3">
@@ -486,114 +780,12 @@ export const SocialModal: React.FC<SocialModalProps> = ({
                   </div>
                 );
               })}
+              <FriendListFooter list={list} />
             </div>
           )}
         </section>
-
-        {/* Shared Scores Inbox + Import by Share ID */}
-        <section className="flex flex-col gap-2">
-          <h2 className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)]">
-            <Inbox className="h-3.5 w-3.5" /> Shared With You ({inbox.length})
-          </h2>
-
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={shareCodeInput}
-              onChange={(e) => setShareCodeInput(e.target.value)}
-              placeholder="Paste a Share ID to import a score…"
-              className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs outline-none focus:border-[var(--accent)]"
-            />
-            <button
-              type="button"
-              disabled={!serverOnline || !shareCodeInput.trim() || Boolean(busyId)}
-              onClick={() => handleImportShare(shareCodeInput)}
-              className="rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-semibold hover:opacity-85 disabled:opacity-40"
-            >
-              Fetch
-            </button>
-          </div>
-
-          {inbox.map((item) => {
-            const isAdded = addedIds.has(item.id);
-            const isDismissing = dismissingId === item.id;
-            return (
-              <div
-                key={item.id}
-                className="flex items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-xs font-semibold">
-                    {item.kind === 'library'
-                      ? `${item.scoreCount ?? ''} score${item.scoreCount === 1 ? '' : 's'}${item.title && !/^\d+ scores$/.test(item.title) ? ` · ${item.title}` : ''}`
-                      : item.title}
-                  </p>
-                  <p className="truncate text-[11px] text-[var(--text-muted)]" aria-live="polite">
-                    {busyId === item.id && packageProgress ? (
-                      packageProgress
-                    ) : (
-                      <>
-                        From {item.fromDisplayName || 'Friend'}
-                        {friendNotes[item.fromUserId] ? ` (${friendNotes[item.fromUserId]})` : ''} ·{' '}
-                        {item.kind === 'library'
-                          ? formatBackupBytes(item.totalBytes ?? 0)
-                          : `${item.pageCount}p`}
-                      </>
-                    )}
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={busyId === item.id || isDismissing}
-                    onClick={() => handleImportShare(item.id)}
-                    className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all active:scale-95 disabled:opacity-40 ${
-                      isAdded
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
-                    }`}
-                  >
-                    {busyId === item.id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : isAdded ? (
-                      <Check className="h-3.5 w-3.5" />
-                    ) : (
-                      <Download className="h-3.5 w-3.5" />
-                    )}
-                    <span>
-                      {busyId === item.id
-                        ? 'Adding…'
-                        : isAdded
-                          ? 'Added'
-                          : item.kind === 'library'
-                            ? 'Add all'
-                            : 'Add'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isDismissing || busyId === item.id}
-                    onClick={() => handleDismissInboxItem(item.id)}
-                    title="Remove from inbox"
-                    aria-label={`Dismiss ${item.title} from inbox`}
-                    className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
-                      isAdded
-                        ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-red-500/15 hover:text-red-500'
-                        : 'text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-red-500'
-                    }`}
-                  >
-                    {isDismissing ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <X className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </section>
       </div>
+      )}
     </dialog>
   );
 };

@@ -19,6 +19,7 @@ import {
   handleDropUpload,
   handleListDrops,
   handleCreatePackage,
+  handleForwardPackage,
   handleUploadPackagePart,
   handleCompletePackage,
   handleGetPackagePart,
@@ -88,6 +89,7 @@ export default {
           await handleListFriends(
             url.searchParams.get('userId') ?? '',
             url.searchParams.get('tabId') ?? '',
+            url.searchParams.get('v') ?? '',
             env.DB,
           ),
         );
@@ -125,6 +127,13 @@ export default {
             url.searchParams.get('userId') ?? '',
             env.DB,
           ),
+        );
+      }
+
+      const packageForwardMatch = path.match(/^\/api\/packages\/([^/]+)\/forward$/);
+      if (method === 'POST' && packageForwardMatch) {
+        return withCors(
+          await handleForwardPackage(decodeURIComponent(packageForwardMatch[1]), request, env.DB),
         );
       }
 

@@ -7,11 +7,15 @@ import {
   type LibraryExportResult,
 } from '../services/libraryBackup';
 import {
+  forwardTransfer,
   loadFriendNotes,
   sendPackageToFriend,
+  TransferGoneError,
   type FriendView,
   type LocalIdentity,
+  type TransferProgress,
 } from '../services/socialClient';
+import { FriendListFooter, FriendSearchBox, friendRowStyle, useFriendList } from './FriendList';
 import { canShareFileType, shareLabel, triggerDownload } from '../utils/shareSupport';
 
 type Package = LibraryExportResult & { pageCount: number };
@@ -57,6 +61,14 @@ export const BulkShareDialog: React.FC<BulkShareDialogProps> = ({
   // The package is built once per set of scores and reused for every way of sending it.
   const pkgRef = useRef<{ key: string; pkg: Promise<Package> } | null>(null);
   const [pkgInfo, setPkgInfo] = useState<Package | null>(null);
+  // The scores are uploaded once. Friends chosen while that's under way wait for it (and show
+  // its progress), then get a copy of it in a moment; so do friends chosen after.
+  const uploadRef = useRef<{
+    key: string;
+    id: Promise<string>;
+    progress: TransferProgress | null;
+    watchers: Set<string>;
+  } | null>(null);
 
   const key = useMemo(() => scores.map((s) => s.id).join(','), [scores]);
   const canShareSheet = useMemo(
@@ -80,6 +92,7 @@ export const BulkShareDialog: React.FC<BulkShareDialogProps> = ({
   useEffect(() => {
     if (!open || pkgRef.current?.key === key || anySending) return;
     pkgRef.current = null;
+    uploadRef.current = null;
     setPkgInfo(null);
     setSends({});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -105,7 +118,88 @@ export const BulkShareDialog: React.FC<BulkShareDialogProps> = ({
     ? 'Send your library'
     : `Share ${count} score${count === 1 ? '' : 's'}`;
   const notes = useMemo(() => (open ? loadFriendNotes() : {}), [open]);
+  const list = useFriendList(friends, open, notes);
   const friendName = (f: FriendView) => f.displayName.trim() || f.friendCode;
+
+  /** Resolves when the signal is aborted (never rejects). */
+  const whenAborted = (signal: AbortSignal) =>
+    new Promise<'aborted'>((resolve) => {
+      if (signal.aborted) resolve('aborted');
+      else signal.addEventListener('abort', () => resolve('aborted'), { once: true });
+    });
+
+  /** Uploads the package for `friendId`, or gets them a copy of the upload already made. */
+  const deliver = async (friendId: string, pkg: Package, signal: AbortSignal): Promise<void> => {
+    const showProgress = (p: TransferProgress, ids: Iterable<string>) =>
+      setSends((prev) => {
+        const next = { ...prev };
+        for (const id of ids) {
+          if (next[id]?.status === 'sending') {
+            next[id] = { status: 'sending', done: p.doneBytes, total: p.totalBytes };
+          }
+        }
+        return next;
+      });
+
+    for (;;) {
+      const up = uploadRef.current;
+      if (!up || up.key !== key) break;
+      up.watchers.add(friendId);
+      if (up.progress) showProgress(up.progress, [friendId]);
+      let sourceId: string | null = null;
+      try {
+        const got = await Promise.race([up.id, whenAborted(signal)]);
+        if (got === 'aborted') throw new DOMException('Cancelled', 'AbortError');
+        sourceId = got;
+      } catch (err) {
+        if ((err as DOMException)?.name === 'AbortError' && signal.aborted) throw err;
+        // The first upload failed or was cancelled: try again (maybe with our own upload).
+      } finally {
+        up.watchers.delete(friendId);
+      }
+      if (sourceId) {
+        try {
+          await forwardTransfer(identity, sourceId, [friendId]);
+          return;
+        } catch (err) {
+          if (!(err instanceof TransferGoneError)) throw err;
+        }
+      }
+      if (uploadRef.current === up) uploadRef.current = null;
+    }
+
+    const mine = {
+      key,
+      id: Promise.resolve(''),
+      progress: null as TransferProgress | null,
+      watchers: new Set<string>(),
+    };
+    const upload = sendPackageToFriend(
+      identity,
+      friendId,
+      pkg.blob,
+      {
+        scoreCount: pkg.scoreCount,
+        pageCount: pkg.pageCount,
+        title: wholeLibrary
+          ? `${identity.displayName.trim() || 'A friend'}'s library`
+          : pkg.scoreCount === 1
+            ? scores[0].title
+            : `${pkg.scoreCount} scores`,
+      },
+      (p) => {
+        mine.progress = p;
+        showProgress(p, [friendId, ...mine.watchers]);
+      },
+      signal,
+    );
+    mine.id = upload.then((m) => m.id);
+    mine.id.catch(() => {
+      if (uploadRef.current === mine) uploadRef.current = null;
+    });
+    uploadRef.current = mine;
+    await upload;
+  };
 
   const handleSendToFriend = async (friend: FriendView) => {
     setError(null);
@@ -118,26 +212,7 @@ export const BulkShareDialog: React.FC<BulkShareDialogProps> = ({
         ...prev,
         [friend.userId]: { status: 'sending', done: 0, total: pkg.totalBytes },
       }));
-      await sendPackageToFriend(
-        identity,
-        friend.userId,
-        pkg.blob,
-        {
-          scoreCount: pkg.scoreCount,
-          pageCount: pkg.pageCount,
-          title: wholeLibrary
-            ? `${identity.displayName.trim() || 'A friend'}'s library`
-            : pkg.scoreCount === 1
-              ? scores[0].title
-              : `${pkg.scoreCount} scores`,
-        },
-        (p) =>
-          setSends((prev) => ({
-            ...prev,
-            [friend.userId]: { status: 'sending', done: p.doneBytes, total: p.totalBytes },
-          })),
-        abort.signal,
-      );
+      await deliver(friend.userId, pkg, abort.signal);
       setSends((prev) => ({ ...prev, [friend.userId]: { status: 'sent' } }));
       onToast(
         `Sent ${pkg.scoreCount} score${pkg.scoreCount === 1 ? '' : 's'} to ${friendName(friend)}`,
@@ -236,8 +311,13 @@ export const BulkShareDialog: React.FC<BulkShareDialogProps> = ({
               </button>
             </div>
           ) : (
-            <ul className="flex flex-col gap-1.5" aria-label="Friends">
-              {friends.map((f) => {
+            <>
+            <FriendSearchBox list={list} />
+            <ul
+              className={`flex flex-col gap-1.5 ${list.searchable ? 'max-h-[min(40vh,320px)] overflow-y-auto overscroll-contain' : ''}`}
+              aria-label="Friends"
+            >
+              {list.shown.map((f) => {
                 const state = sends[f.userId];
                 const note = notes[f.userId];
                 const sending = state?.status === 'sending';
@@ -246,12 +326,14 @@ export const BulkShareDialog: React.FC<BulkShareDialogProps> = ({
                 return (
                   <li
                     key={f.userId}
-                    className="flex flex-col gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2"
+                    style={friendRowStyle}
+                    className="flex shrink-0 flex-col gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2"
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex min-w-0 items-center gap-2">
                         <span
                           className={`h-2 w-2 shrink-0 rounded-full ${f.online ? 'bg-emerald-500' : 'bg-neutral-500'}`}
+                          role="img"
                           aria-label={f.online ? 'Online' : 'Offline'}
                         />
                         <span className="truncate text-xs font-semibold">
@@ -265,6 +347,7 @@ export const BulkShareDialog: React.FC<BulkShareDialogProps> = ({
                         <button
                           type="button"
                           onClick={() => aborts.current.get(f.userId)?.abort()}
+                          aria-label={`Cancel sending to ${friendName(f)}`}
                           className="shrink-0 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                         >
                           Cancel
@@ -278,6 +361,7 @@ export const BulkShareDialog: React.FC<BulkShareDialogProps> = ({
                           type="button"
                           disabled={count === 0}
                           onClick={() => handleSendToFriend(f)}
+                          aria-label={`${state?.status === 'error' ? 'Try again sending' : 'Send'} to ${friendName(f)}`}
                           className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-fg)] hover:opacity-90 active:scale-95 disabled:opacity-40"
                         >
                           <Send className="h-3.5 w-3.5" />
@@ -314,6 +398,8 @@ export const BulkShareDialog: React.FC<BulkShareDialogProps> = ({
                 );
               })}
             </ul>
+            <FriendListFooter list={list} />
+            </>
           )}
           {anySending && (
             <p className="text-[10px] text-[var(--text-muted)]">

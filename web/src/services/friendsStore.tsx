@@ -26,6 +26,9 @@ export function setFriendsList(next: FriendView[]): void {
 const getFriends = () => friends;
 const getOnlineCount = () => friends.reduce((n, f) => n + (f.online ? 1 : 0), 0);
 
+/** How many friends are online now (outside React). */
+export const onlineFriendsCount = getOnlineCount;
+
 export function useFriends(): FriendView[] {
   return useSyncExternalStore(subscribe, getFriends);
 }

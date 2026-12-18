@@ -21,6 +21,8 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
+      // Registered by src/services/appUpdate.ts, which also picks a good moment to reload.
+      injectRegister: false,
       includeAssets: ['icon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png'],
       manifest: {
         name: 'Folio — Sheet Music Reader',
@@ -54,6 +56,11 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // A new version takes over as soon as it has downloaded, instead of waiting until every
+        // Folio window is closed (a Home Screen app on iPad is mostly suspended, never closed).
+        // src/services/appUpdate.ts then reloads at a moment that can't disturb anything.
+        skipWaiting: true,
+        clientsClaim: true,
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,svg,wasm,mjs}'],
         globIgnores: ['pdfjs/**'],

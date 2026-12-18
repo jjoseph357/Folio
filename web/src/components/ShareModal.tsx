@@ -13,11 +13,15 @@ import {
 } from 'lucide-react';
 import {
   encodeFolioBundle,
+  forwardTransfer,
   loadFriendNotes,
   shareScoreToServer,
+  TransferGoneError,
   type FriendView,
   type LocalIdentity,
+  type SharedScoreMeta,
 } from '../services/socialClient';
+import { FriendListFooter, FriendSearchBox, friendRowStyle, useFriendList } from './FriendList';
 import { exportAnnotatedPdf } from '../wasm/engine';
 import type { ScoreRecord } from '../types/score';
 import { canShareFileType, shareLabel } from '../utils/shareSupport';
@@ -49,6 +53,10 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   const [copied, setCopied] = useState(false);
   const [friendNotes, setFriendNotes] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+  const [confirmAll, setConfirmAll] = useState(false);
+  // The score is uploaded once; every other friend (or Share ID) gets a copy of that upload.
+  const sourceRef = useRef<Promise<string> | null>(null);
+  const list = useFriendList(friends, open, friendNotes);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -59,6 +67,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       setSentIds(new Set());
       setFriendNotes(loadFriendNotes());
       setError(null);
+      setConfirmAll(false);
+      sourceRef.current = null;
       dialog.showModal();
     } else if ((!open || !score) && dialog.open) {
       dialog.close();
@@ -82,12 +92,43 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     window.setTimeout(() => URL.revokeObjectURL(url), 4000);
   };
 
+  /** Sends to friends (or makes a Share ID, for null), uploading the score only the first time. */
+  const sendTo = async (targets: Array<string | null>): Promise<SharedScoreMeta[]> => {
+    if (!score || !pdfBytes) throw new Error('The score is still loading');
+    const existing = sourceRef.current;
+    if (existing) {
+      let sourceId: string | null = null;
+      try {
+        sourceId = await existing;
+      } catch {
+        // That upload failed: upload again below.
+      }
+      if (sourceId) {
+        try {
+          return await forwardTransfer(identity, sourceId, targets);
+        } catch (err) {
+          if (!(err instanceof TransferGoneError)) throw err;
+        }
+      }
+      if (sourceRef.current === existing) sourceRef.current = null;
+    }
+    const [first, ...rest] = targets;
+    const upload = shareScoreToServer(identity, score, pdfBytes, first);
+    const id = upload.then((meta) => meta.id);
+    sourceRef.current = id;
+    id.catch(() => {
+      if (sourceRef.current === id) sourceRef.current = null;
+    });
+    const meta = await upload;
+    return rest.length > 0 ? [meta, ...(await forwardTransfer(identity, meta.id, rest))] : [meta];
+  };
+
   const handleSendToFriend = async (friend: FriendView) => {
     if (!score || !pdfBytes) return;
     setSendingToId(friend.userId);
     setError(null);
     try {
-      await shareScoreToServer(identity, score, pdfBytes, friend.userId);
+      await sendTo([friend.userId]);
       setSentIds((prev) => new Set(prev).add(friend.userId));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Share failed');
@@ -100,13 +141,22 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     if (!score || !pdfBytes || friends.length === 0) return;
     const pending = friends.filter((f) => !sentIds.has(f.userId));
     if (pending.length === 0) return;
+    // Sending to a lot of people takes a second tap, so a slip doesn't fill many inboxes.
+    if (pending.length > 5 && !confirmAll) {
+      setConfirmAll(true);
+      window.setTimeout(() => setConfirmAll(false), 4000);
+      return;
+    }
+    setConfirmAll(false);
     setSendingToId('all');
     setError(null);
     try {
-      for (const f of pending) {
-        await shareScoreToServer(identity, score, pdfBytes, f.userId);
-        setSentIds((prev) => new Set(prev).add(f.userId));
-      }
+      await sendTo(pending.map((f) => f.userId));
+      setSentIds((prev) => {
+        const next = new Set(prev);
+        for (const f of pending) next.add(f.userId);
+        return next;
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Share failed');
     } finally {
@@ -119,7 +169,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     setBusy(true);
     setError(null);
     try {
-      const created = await shareScoreToServer(identity, score, pdfBytes, null);
+      const [created] = await sendTo([null]);
       setShareId(created.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create share code');
@@ -257,13 +307,18 @@ export const ShareModal: React.FC<ShareModalProps> = ({
                         ? 'Sending…'
                         : friends.every((f) => sentIds.has(f.userId))
                           ? 'Sent to All'
-                          : `Send to All (${friends.length})`}
+                          : confirmAll
+                            ? `Tap again to send to ${friends.filter((f) => !sentIds.has(f.userId)).length}`
+                            : `Send to All (${friends.length})`}
                     </span>
                   </button>
                 )}
               </div>
-              <div className="flex flex-col gap-1.5">
-                {friends.map((f) => {
+              <FriendSearchBox list={list} />
+              <div
+                className={`flex flex-col gap-1.5 ${list.searchable ? 'max-h-[min(40vh,320px)] overflow-y-auto overscroll-contain' : ''}`}
+              >
+                {list.shown.map((f) => {
                   const note = friendNotes[f.userId];
                   const isSent = sentIds.has(f.userId);
                   const isSending =
@@ -271,27 +326,36 @@ export const ShareModal: React.FC<ShareModalProps> = ({
                   return (
                     <div
                       key={f.userId}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2"
+                      style={friendRowStyle}
+                      className="flex shrink-0 items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2"
                     >
-                      <div className="min-w-0">
-                        <span className="text-xs font-semibold">
-                          {f.displayName.trim() || f.friendCode}
-                          {f.instrument ? (
-                            <span className="ml-1.5 font-normal text-[var(--text-muted)]">
-                              {f.instrument}
-                            </span>
-                          ) : null}
-                        </span>
-                        {note && (
-                          <p className="truncate text-[11px] text-[var(--text-muted)]">
-                            Note: {note}
-                          </p>
-                        )}
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className={`h-2 w-2 shrink-0 rounded-full ${f.online ? 'bg-emerald-500' : 'bg-neutral-500'}`}
+                          role="img"
+                          aria-label={f.online ? 'Online' : 'Offline'}
+                        />
+                        <div className="min-w-0">
+                          <span className="block truncate text-xs font-semibold">
+                            {f.displayName.trim() || f.friendCode}
+                            {f.instrument ? (
+                              <span className="ml-1.5 font-normal text-[var(--text-muted)]">
+                                {f.instrument}
+                              </span>
+                            ) : null}
+                          </span>
+                          {note && (
+                            <p className="truncate text-[11px] text-[var(--text-muted)]">
+                              Note: {note}
+                            </p>
+                          )}
+                        </div>
                       </div>
                       <button
                         type="button"
                         disabled={busy || Boolean(sendingToId) || !pdfBytes}
                         onClick={() => handleSendToFriend(f)}
+                        aria-label={`${isSending ? 'Sending' : isSent ? 'Sent' : 'Send'} to ${f.displayName.trim() || f.friendCode}`}
                         className={`inline-flex min-w-[74px] shrink-0 items-center justify-center gap-1 rounded-lg px-3 py-1 text-xs font-semibold transition-all active:scale-95 disabled:opacity-40 ${
                           isSent
                             ? 'bg-emerald-600 text-white'
@@ -310,6 +374,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
                     </div>
                   );
                 })}
+                <FriendListFooter list={list} />
               </div>
             </div>
           )}
