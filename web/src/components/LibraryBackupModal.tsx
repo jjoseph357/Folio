@@ -11,6 +11,7 @@ import {
 import {
   exportFullLibrary,
   formatBackupBytes,
+  describeLibraryImport,
   importFullLibrary,
   type LibraryExportResult,
 } from '../services/libraryBackup';
@@ -117,20 +118,7 @@ export const LibraryBackupModal: React.FC<LibraryBackupModalProps> = ({
     setStatusMessage(null);
     try {
       const res = await importFullLibrary(file, setProgress);
-      const parts: string[] = [];
-      if (res.importedScores > 0) {
-        parts.push(`Restored ${res.importedScores} file${res.importedScores === 1 ? '' : 's'}`);
-      }
-      if (res.importedPlaylists > 0) {
-        parts.push(`${res.importedPlaylists} playlist${res.importedPlaylists === 1 ? '' : 's'}`);
-      }
-      if (res.skippedScores > 0) {
-        parts.push(
-          `${res.skippedScores} already in library`,
-        );
-      }
-      const summary =
-        parts.length > 0 ? parts.join(' · ') : 'All files from this backup are already in your library';
+      const summary = describeLibraryImport(res);
       setStatusMessage(summary);
       await onLibraryRestored(summary);
     } catch (err) {

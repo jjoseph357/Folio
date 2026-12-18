@@ -17,6 +17,7 @@ import {
   imagesToPdf,
 } from './wasm/engine';
 import {
+  describeLibraryImport,
   hasLibraryBackupMagic,
   importFullLibrary,
   isLibraryBackupFile,
@@ -534,6 +535,7 @@ export const App: React.FC = () => {
 
       let importedCount = 0;
       let skippedCount = 0;
+      const backupSummaries: string[] = [];
       const failures: string[] = [];
       // More than one thing to import: a duplicate offers Skip rather than opening it.
       const batch = pdfFiles.length + (imageFiles.length > 0 ? 1 : 0) + folioFiles.length > 1;
@@ -624,6 +626,7 @@ export const App: React.FC = () => {
         try {
           const res = await importFullLibrary(f, onProgress);
           importedCount += res.importedScores;
+          backupSummaries.push(describeLibraryImport(res));
           setSettings(loadSettings());
           bumpTags();
         } catch (err) {
@@ -632,7 +635,12 @@ export const App: React.FC = () => {
       }
 
       await refreshLibrary();
-      if (importedCount > 0 || (batch && skippedCount > 0)) {
+      const onlyBackups = pdfFiles.length + imageFiles.length + folioFiles.length === 0;
+      if (onlyBackups && backupSummaries.length > 0) {
+        showToast(
+          `${backupSummaries.join(' · ')}${failures.length ? ` (${failures.length} failed)` : ''}`,
+        );
+      } else if (importedCount > 0 || (batch && skippedCount > 0)) {
         const notes = [
           skippedCount ? `${skippedCount} already in your library` : '',
           failures.length ? `${failures.length} failed` : '',

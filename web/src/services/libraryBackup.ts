@@ -7,9 +7,12 @@ import {
   savePlaylist,
   saveScoreWithPdf,
   saveSettings,
+  setScorePdfHash,
 } from '../storage/db';
 import { getUserTagLibrary, rememberUserTags } from '../storage/tagLibrary';
 import type { AppSettings, PlaylistRecord, ScoreRecord } from '../types/score';
+import { safeUuid } from '../utils/uuid';
+import { fingerprintPdf, hasMarks, uniqueTitle } from './duplicates';
 
 const MAGIC = 'FOLIOLIB';
 const MAGIC_BYTES = new TextEncoder().encode(MAGIC); // 8 bytes
@@ -36,9 +39,49 @@ export interface LibraryExportResult {
 }
 
 export interface LibraryImportResult {
+  /** Scores added, numbered copies included. */
   importedScores: number;
+  /** Of those, PDFs already here that came in as "Title (2)" to keep the backup's annotations. */
+  copiedScores: number;
+  /** PDFs already here with nothing new to add. */
   skippedScores: number;
   importedPlaylists: number;
+}
+
+/** "12 added, 30 already on this device · 1 playlist" */
+export function describeLibraryImport(res: LibraryImportResult): string {
+  const parts: string[] = [];
+  if (res.importedScores > 0) {
+    let added = `${res.importedScores} added`;
+    if (res.copiedScores > 0) {
+      added += ` (${res.copiedScores} as a numbered cop${res.copiedScores === 1 ? 'y' : 'ies'} to keep ${
+        res.copiedScores === 1 ? 'its' : 'their'
+      } annotations)`;
+    }
+    parts.push(added);
+  }
+  if (res.skippedScores > 0) {
+    parts.push(
+      res.importedScores > 0
+        ? `${res.skippedScores} already on this device`
+        : `Nothing new: ${res.skippedScores === 1 ? 'the score is' : `all ${res.skippedScores} are`} already on this device`,
+    );
+  }
+  let summary = parts.join(', ');
+  if (res.importedPlaylists > 0) {
+    summary += `${summary ? ' · ' : ''}${res.importedPlaylists} playlist${res.importedPlaylists === 1 ? '' : 's'}`;
+  }
+  return summary || 'This backup has no scores';
+}
+
+/** Ids of every ink stroke, sticker, text label and jump button on a score. */
+function markIds(score: ScoreRecord): string[] {
+  return [
+    ...score.annotations.strokes.map((m) => m.id),
+    ...score.annotations.stickers.map((m) => m.id),
+    ...(score.annotations.textLabels ?? []).map((m) => m.id),
+    ...score.jumpMarkers.map((m) => m.id),
+  ];
 }
 
 export function isLibraryBackupFile(file: File): boolean {
@@ -187,16 +230,26 @@ export async function importFullLibrary(
     });
   }
 
-  // 2. Stream each score slice from the backup file into IndexedDB
-  const existingScoreIds = new Set(existingScores.map((s) => s.id));
-  const existingFingerprints = new Set(
-    existingScores.map(
-      (s) => `${s.title.trim().toLowerCase()}|${s.pageCount}|${s.addedAt}`,
-    ),
-  );
+  // 2. Stream each score slice from the backup file into IndexedDB. A PDF already in this
+  // library (same bytes) is skipped, unless the backup's copy has annotations none of the
+  // copies here have: then it comes in as "Title (2)" so nothing is lost.
+  const library = [...existingScores];
+  const libraryIds = new Set(library.map((s) => s.id));
+  // Fingerprints of scores here, worked out at most once each (older scores have none saved).
+  const hashes = new Map<string, string | null>();
+  const hashOf = async (s: ScoreRecord, algo: string): Promise<string | null> => {
+    if (s.pdfHash?.startsWith(algo)) return s.pdfHash;
+    if (hashes.has(s.id)) return hashes.get(s.id) ?? null;
+    const bytes = await getScorePdf(s.id);
+    const h = bytes ? await fingerprintPdf(bytes) : null;
+    hashes.set(s.id, h);
+    if (h && !s.pdfHash) setScorePdfHash(s.id, h).catch(() => undefined);
+    return h;
+  };
 
   let offset = HEADER_PREFIX_LEN + headerLen;
   let importedScores = 0;
+  let copiedScores = 0;
   let skippedScores = 0;
 
   for (let i = 0; i < manifest.scores.length; i++) {
@@ -207,27 +260,52 @@ export async function importFullLibrary(
     }
 
     const record = normalizeScore(entry.record);
-    const fingerprint = `${record.title.trim().toLowerCase()}|${record.pageCount}|${record.addedAt}`;
+    onProgress?.(`Checking ${i + 1} of ${manifest.scores.length}: ${record.title}`);
+    const pdfBytes = new Uint8Array(await file.slice(offset, offset + byteLen).arrayBuffer());
+    offset += byteLen;
+    const pdfHash = await fingerprintPdf(pdfBytes);
 
-    if (existingScoreIds.has(record.id) || existingFingerprints.has(fingerprint)) {
-      skippedScores++;
-      offset += byteLen;
-      continue;
+    // Every copy of this PDF here: by id (transferred before) or by identical bytes.
+    const algo = pdfHash.slice(0, pdfHash.indexOf(':') + 1);
+    const sameHere: ScoreRecord[] = [];
+    for (const s of library) {
+      if (
+        s.id === record.id ||
+        (s.pageCount === record.pageCount && (await hashOf(s, algo)) === pdfHash)
+      ) {
+        sameHere.push(s);
+      }
+    }
+
+    let isCopy = false;
+    if (sameHere.length > 0) {
+      const marksHere = new Set(sameHere.flatMap(markIds));
+      const hasNewMarks = hasMarks(record) && markIds(record).some((id) => !marksHere.has(id));
+      if (!hasNewMarks) {
+        skippedScores++;
+        continue;
+      }
+      isCopy = true;
     }
 
     onProgress?.(`Restoring ${i + 1} of ${manifest.scores.length}: ${record.title}`);
-    const sliceBuf = await file.slice(offset, offset + byteLen).arrayBuffer();
-    await saveScoreWithPdf(record, new Uint8Array(sliceBuf));
-    if (record.tags.length > 0) {
-      rememberUserTags(record.tags);
+    const saved: ScoreRecord = {
+      ...record,
+      id: libraryIds.has(record.id) ? safeUuid() : record.id,
+      title: uniqueTitle(record.title, library.map((s) => s.title)),
+      pdfHash,
+    };
+    await saveScoreWithPdf(saved, pdfBytes);
+    if (saved.tags.length > 0) {
+      rememberUserTags(saved.tags);
     }
-    existingScoreIds.add(record.id);
-    existingFingerprints.add(fingerprint);
+    library.push(saved);
+    libraryIds.add(saved.id);
     importedScores++;
-    offset += byteLen;
+    if (isCopy) copiedScores++;
   }
 
-  return { importedScores, skippedScores, importedPlaylists };
+  return { importedScores, copiedScores, skippedScores, importedPlaylists };
 }
 
 export function formatBackupBytes(bytes: number): string {
