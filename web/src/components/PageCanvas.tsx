@@ -6,7 +6,8 @@ import {
   type PdfRenderEngine,
   type RenderedPage,
 } from '../engine/pdfRenderer';
-import { drawStrokeOnCtx, eraseAreaFromStrokes } from '../engine/inkRenderer';
+import { drawStrokeOnCtx, eraseAreaFromStrokes, inkOpacity } from '../engine/inkRenderer';
+import { LiveInkStroke, releaseLiveInkBuffer } from '../engine/liveInk';
 import { hitTestStrokes, simplifyStroke } from '../wasm/engine';
 import { safeUuid } from '../utils/uuid';
 import type { EraserMode } from './AnnotationDock';
@@ -21,7 +22,6 @@ import {
   type JumpMarker,
   type StickerItem,
   type StickerPreset,
-  type StrokeTool,
   type TextLabelItem,
 } from '../types/score';
 
@@ -127,7 +127,11 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   // Active pointer stroke state stored in refs (zero React re-renders during 120Hz Apple Pencil drawing)
   const activePointerId = useRef<number | null>(null);
   const tapStartRef = useRef<{ x: number; y: number; pt: InkPoint } | null>(null);
-  const livePoints = useRef<InkPoint[]>([]);
+  // The stroke under the Pencil: painted at most once per frame, only what changed.
+  const liveStrokeRef = useRef<LiveInkStroke | null>(null);
+  const liveFrameRef = useRef<number | null>(null);
+  // The page doesn't move during a stroke (a pinch cancels it), so measure it once per stroke.
+  const strokeRectRef = useRef<DOMRect | null>(null);
   const erasingIds = useRef<Set<string>>(new Set());
   const areaWorkingStrokes = useRef<InkStroke[] | null>(null);
   const areaChanged = useRef(false);
@@ -179,10 +183,23 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   const fitHeight = baseFitHeight * zoomFactor;
   const effectiveRenderWidth = fitWidth;
 
+  const discardLiveStroke = () => {
+    if (liveFrameRef.current !== null) {
+      cancelAnimationFrame(liveFrameRef.current);
+      liveFrameRef.current = null;
+    }
+    liveStrokeRef.current?.dispose();
+    liveStrokeRef.current = null;
+    strokeRectRef.current = null;
+  };
+  const discardLiveStrokeRef = useRef(discardLiveStroke);
+  discardLiveStrokeRef.current = discardLiveStroke;
+  useEffect(() => () => discardLiveStrokeRef.current(), []);
+
   // Clear any in-progress live stroke if the reused canvas slot switches to a new page
   useLayoutEffect(() => {
     activePointerId.current = null;
-    livePoints.current = [];
+    discardLiveStroke();
     erasingIds.current.clear();
     areaWorkingStrokes.current = null;
     areaChanged.current = false;
@@ -204,7 +221,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       }
       activePointerId.current = null;
     }
-    livePoints.current = [];
+    discardLiveStroke();
     erasingIds.current.clear();
     areaWorkingStrokes.current = null;
     areaChanged.current = false;
@@ -323,6 +340,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
   const interactiveInk = annotationMode !== 'off';
 
+  const paintedInkRef = useRef<{
+    strokes: InkStroke[];
+    behind: HTMLCanvasElement | null;
+    over: HTMLCanvasElement | null;
+    w: number;
+    h: number;
+  } | null>(null);
+
   // 3. Paint committed vector strokes BEFORE browser paint (only mounted on pages that actually have strokes!)
   useLayoutEffect(() => {
     if (!hasBehindStrokes && !hasOverStrokes) return;
@@ -339,37 +364,54 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       10_000_000,
     );
 
-    if (behindCanvas && hasBehindStrokes) {
-      if (behindCanvas.width !== pxW || behindCanvas.height !== pxH) {
-        behindCanvas.width = pxW;
-        behindCanvas.height = pxH;
-      }
-      const bctx = behindCanvas.getContext('2d');
-      if (bctx) {
-        bctx.clearRect(0, 0, pxW, pxH);
-        for (const stroke of strokes) {
-          if (stroke.tool === 'highlighter' || stroke.layer !== 'over') {
-            drawStrokeOnCtx(bctx, stroke, pxW, pxH);
-          }
+    // The reader hands over a freshly filtered list on every render. When the strokes already
+    // painted are still the first ones in it, draw only the ones added since (a new stroke draws
+    // one stroke, not the whole page) and nothing at all when the list is unchanged.
+    const prev = paintedInkRef.current;
+    let alreadyPainted = -1;
+    if (prev && prev.w === pxW && prev.h === pxH && strokes.length >= prev.strokes.length) {
+      alreadyPainted = prev.strokes.length;
+      for (let i = 0; i < prev.strokes.length; i++) {
+        if (strokes[i] !== prev.strokes[i]) {
+          alreadyPainted = -1;
+          break;
         }
       }
     }
+    const paintLayer = (
+      canvas: HTMLCanvasElement,
+      prevCanvas: HTMLCanvasElement | null | undefined,
+      inLayer: (stroke: InkStroke) => boolean,
+    ) => {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      let from = alreadyPainted;
+      if (from < 0 || canvas !== prevCanvas || canvas.width !== pxW || canvas.height !== pxH) {
+        if (canvas.width !== pxW || canvas.height !== pxH) {
+          canvas.width = pxW;
+          canvas.height = pxH;
+        }
+        ctx.clearRect(0, 0, pxW, pxH);
+        from = 0;
+      }
+      for (let i = from; i < strokes.length; i++) {
+        if (inLayer(strokes[i])) drawStrokeOnCtx(ctx, strokes[i], pxW, pxH);
+      }
+    };
 
-    if (overCanvas && hasOverStrokes) {
-      if (overCanvas.width !== pxW || overCanvas.height !== pxH) {
-        overCanvas.width = pxW;
-        overCanvas.height = pxH;
-      }
-      const octx = overCanvas.getContext('2d');
-      if (octx) {
-        octx.clearRect(0, 0, pxW, pxH);
-        for (const stroke of strokes) {
-          if (stroke.tool !== 'highlighter' && stroke.layer === 'over') {
-            drawStrokeOnCtx(octx, stroke, pxW, pxH);
-          }
-        }
-      }
+    if (behindCanvas && hasBehindStrokes) {
+      paintLayer(behindCanvas, prev?.behind, (s) => s.tool === 'highlighter' || s.layer !== 'over');
     }
+    if (overCanvas && hasOverStrokes) {
+      paintLayer(overCanvas, prev?.over, (s) => s.tool !== 'highlighter' && s.layer === 'over');
+    }
+    paintedInkRef.current = {
+      strokes,
+      behind: hasBehindStrokes ? behindCanvas : null,
+      over: hasOverStrokes ? overCanvas : null,
+      w: pxW,
+      h: pxH,
+    };
   }, [strokes, hasBehindStrokes, hasOverStrokes, fitWidth, fitHeight, settledZoom]);
 
   // Keep live overlay canvas sized crisply ONLY when an annotation tool is actually active
@@ -390,6 +432,12 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       canvas.height = pxH;
     }
   }, [interactiveInk, fitWidth, fitHeight, settledZoom]);
+
+  // The live ink's backing canvas is a page of pixels: give the memory back when the tools close.
+  useEffect(() => {
+    if (!interactiveInk) return;
+    return () => releaseLiveInkBuffer();
+  }, [interactiveInk]);
 
   // iPadOS hands quick successive Apple Pencil strokes to Scribble (handwriting-to-text) or
   // to Safari's double-tap gesture, which then swallow the pointer events: the stroke never
@@ -421,10 +469,10 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     };
   }, [blocksPencilGestures, interactiveInk]);
 
-  const toNormPoint = useCallback((e: PointerEvent | React.PointerEvent): InkPoint | null => {
+  const toNormPoint = useCallback((e: PointerEvent | React.PointerEvent, pageRect?: DOMRect | null): InkPoint | null => {
     const el = containerRef.current;
     if (!el) return null;
-    const rect = el.getBoundingClientRect();
+    const rect = pageRect ?? el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
@@ -433,34 +481,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     return { x, y, pressure };
   }, []);
 
-  const paintLiveStroke = useCallback(
-    (tool: StrokeTool) => {
-      const canvas = liveCanvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      const pts = livePoints.current;
-      if (pts.length === 0) return;
-
-      drawStrokeOnCtx(
-        ctx,
-        {
-          id: 'live',
-          page: pageNumber,
-          tool,
-          color: strokeColor,
-          width: strokeWidth,
-          opacity: strokeOpacity,
-          points: pts,
-        },
-        canvas.width,
-        canvas.height,
-      );
-    },
-    [pageNumber, strokeColor, strokeWidth, strokeOpacity],
-  );
+  const scheduleLivePaint = () => {
+    if (liveFrameRef.current !== null) return;
+    liveFrameRef.current = requestAnimationFrame(() => {
+      liveFrameRef.current = null;
+      liveStrokeRef.current?.render();
+    });
+  };
 
   const isDrawingTool =
     annotationMode === 'pen' ||
@@ -483,7 +510,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     // If a second touch finger lands while drawing with finger, cancel the stroke so two-finger pinch-zoom takes over!
     if (!e.isPrimary && e.pointerType === 'touch') {
       activePointerId.current = null;
-      livePoints.current = [];
+      discardLiveStroke();
       const liveCanvas = liveCanvasRef.current;
       if (liveCanvas) {
         liveCanvas.getContext('2d')?.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
@@ -538,8 +565,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     }
 
     if (isDrawingTool) {
-      livePoints.current = [pt];
-      paintLiveStroke(annotationMode);
+      discardLiveStroke();
+      const canvas = e.currentTarget;
+      if (canvas.width === 0 || canvas.height === 0) return;
+      strokeRectRef.current = containerRef.current?.getBoundingClientRect() ?? null;
+      const live = new LiveInkStroke(canvas, annotationMode, strokeColor, strokeWidth);
+      live.add(pt);
+      liveStrokeRef.current = live;
+      scheduleLivePaint();
     }
   };
 
@@ -600,16 +633,19 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       return;
     }
 
-    if (isDrawingTool) {
+    const live = liveStrokeRef.current;
+    if (isDrawingTool && live) {
+      const rect = strokeRectRef.current;
+      const pts = live.points;
       for (const sample of samples) {
-        const pt = toNormPoint(sample);
+        const pt = toNormPoint(sample, rect);
         if (!pt) continue;
-        const prev = livePoints.current[livePoints.current.length - 1];
+        const prev = pts[pts.length - 1];
         if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 0.0014) {
-          livePoints.current.push(pt);
+          live.add(pt);
         }
       }
-      paintLiveStroke(annotationMode);
+      scheduleLivePaint();
     }
   };
 
@@ -618,14 +654,12 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     activePointerId.current = null;
     e.stopPropagation();
 
-    const liveCanvas = liveCanvasRef.current;
-    if (liveCanvas) {
-      liveCanvas.getContext('2d')?.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
-    }
+    const points = liveStrokeRef.current?.points ?? [];
+    discardLiveStroke();
 
-    if (isDrawingTool && livePoints.current.length > 0) {
+    if (isDrawingTool && points.length > 0) {
       const simplified = simplifyStroke(
-        livePoints.current,
+        points,
         annotationMode === 'highlighter' ? 0.0018 : 0.0004,
       );
       onAddStroke({
@@ -639,7 +673,6 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         points: simplified,
       });
     }
-    livePoints.current = [];
     erasingIds.current.clear();
     areaWorkingStrokes.current = null;
     areaChanged.current = false;
@@ -738,6 +771,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           onPointerLeave={() => setEraserHover(null)}
           className={`ink-surface pointer-events-auto absolute inset-0 h-full w-full ${cursorClass}`}
           style={{
+            // Live ink is painted opaque; the stroke's opacity is applied here, once, so the
+            // pieces painted frame by frame never darken where they overlap.
+            opacity: isDrawingTool ? inkOpacity(annotationMode, strokeOpacity) : undefined,
             mixBlendMode:
               (annotationMode === 'pen' || annotationMode === 'pencil') && inkLayer === 'over'
                 ? 'normal'

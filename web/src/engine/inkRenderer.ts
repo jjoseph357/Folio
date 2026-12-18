@@ -1,11 +1,11 @@
 import { safeUuid } from '../utils/uuid';
-import { smoothStroke } from '../wasm/engine';
 import {
   getTextLabelFontCss,
   type InkPoint,
   type InkStroke,
   type PageAnnotations,
   type StickerItem,
+  type StrokeTool,
   type TextLabelItem,
 } from '../types/score';
 
@@ -51,99 +51,206 @@ function getGraphiteTile(color: string): HTMLCanvasElement {
   return tile;
 }
 
-function traceSmoothSinglePath(
-  ctx: CanvasRenderingContext2D,
-  pts: InkPoint[],
-  w: number,
-  h: number,
-) {
-  ctx.beginPath();
-  ctx.moveTo(pts[0].x * w, pts[0].y * h);
-  if (pts.length === 2) {
-    ctx.lineTo(pts[1].x * w, pts[1].y * h);
-    return;
-  }
-  for (let i = 1; i < pts.length - 1; i++) {
-    const midX = ((pts[i].x + pts[i + 1].x) * 0.5) * w;
-    const midY = ((pts[i].y + pts[i + 1].y) * 0.5) * h;
-    ctx.quadraticCurveTo(pts[i].x * w, pts[i].y * h, midX, midY);
-  }
-  const last = pts[pts.length - 1];
-  ctx.lineTo(last.x * w, last.y * h);
+/** Radius in canvas pixels of the ink laid down at one point. */
+export function inkRadius(tool: StrokeTool, width: number, canvasW: number, pressure: number): number {
+  if (tool === 'highlighter') return Math.max(1.5, width * canvasW * 0.5);
+  if (tool === 'pencil') return Math.max(0.9, width * canvasW * (0.95 + pressure * 0.45) * 0.5);
+  return Math.max(0.55, Math.max(1.2, width * canvasW) * (0.38 + pressure * 1.24) * 0.5);
 }
 
 /**
- * Renders a pressure-sensitive Apple Pencil pen stroke as ONE single filled tapered ribbon.
- * Eliminates per-segment cap-overlap aliasing AND gives uniform opacity even when translucent!
+ * Appends samples (x, y, r triples, canvas px) of the curve from point 1 to point 2, leaving out
+ * point 1. Points 0 and 3 are the neighbours; pass point 1 again as point 0 at the start of a
+ * stroke and point 2 again as point 3 at its end.
+ *
+ * Centripetal Catmull–Rom: the curve passes through every point the Pencil reported, so the sharp
+ * turn in the middle of a 3 stays where it was drawn. Unlike uniform Catmull–Rom it never
+ * overshoots or loops where the Pencil slows into a corner and the points bunch up.
  */
-function drawTaperedRibbon(
-  ctx: CanvasRenderingContext2D,
-  pts: InkPoint[],
+export function appendCurveSamples(
+  out: number[],
+  x0: number, y0: number,
+  x1: number, y1: number,
+  x2: number, y2: number,
+  x3: number, y3: number,
+  r1: number, r2: number,
+) {
+  const chord = Math.hypot(x2 - x1, y2 - y1);
+  if (chord < 1.5) {
+    out.push(x2, y2, r2);
+    return;
+  }
+  const d12 = Math.sqrt(chord);
+  const d01 = Math.sqrt(Math.hypot(x1 - x0, y1 - y0));
+  const d23 = Math.sqrt(Math.hypot(x3 - x2, y3 - y2));
+  let mx1 = x2 - x1;
+  let my1 = y2 - y1;
+  if (d01 > 1e-3) {
+    mx1 = ((x1 - x0) / d01 - (x2 - x0) / (d01 + d12) + (x2 - x1) / d12) * d12;
+    my1 = ((y1 - y0) / d01 - (y2 - y0) / (d01 + d12) + (y2 - y1) / d12) * d12;
+  }
+  let mx2 = x2 - x1;
+  let my2 = y2 - y1;
+  if (d23 > 1e-3) {
+    mx2 = ((x2 - x1) / d12 - (x3 - x1) / (d12 + d23) + (x3 - x2) / d23) * d12;
+    my2 = ((y2 - y1) / d12 - (y3 - y1) / (d12 + d23) + (y3 - y2) / d23) * d12;
+  }
+  // As many samples as the curve needs to look smooth (one per ~11° of turn): a straight piece
+  // needs none, since the band between two samples is exact even as the width changes.
+  const turn = Math.abs(Math.atan2(mx1 * my2 - my1 * mx2, mx1 * mx2 + my1 * my2));
+  const steps = Math.min(24, Math.max(Math.ceil(turn / 0.2), Math.ceil(chord / 24), 1));
+  for (let k = 1; k <= steps; k++) {
+    const t = k / steps;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const h00 = 2 * t3 - 3 * t2 + 1;
+    const h10 = t3 - 2 * t2 + t;
+    const h01 = 3 * t2 - 2 * t3;
+    const h11 = t3 - t2;
+    out.push(
+      h00 * x1 + h10 * mx1 + h01 * x2 + h11 * mx2,
+      h00 * y1 + h10 * my1 + h01 * y2 + h11 * my2,
+      r1 + (r2 - r1) * t,
+    );
+  }
+}
+
+/** All samples of a stroke in canvas px. */
+export function strokeSamples(
+  points: InkPoint[],
+  tool: StrokeTool,
+  width: number,
   w: number,
   h: number,
-  baseW: number,
-) {
-  const n = pts.length;
-  const leftX = new Float64Array(n);
-  const leftY = new Float64Array(n);
-  const rightX = new Float64Array(n);
-  const rightY = new Float64Array(n);
-  const radii = new Float64Array(n);
+): number[] {
+  const n = points.length;
+  const out: number[] = [];
+  if (n === 0) return out;
+  const r = (i: number) => inkRadius(tool, width, w, points[i].pressure);
+  out.push(points[0].x * w, points[0].y * h, r(0));
+  for (let i = 0; i < n - 1; i++) {
+    const a = points[i > 0 ? i - 1 : i];
+    const d = points[i + 2 < n ? i + 2 : i + 1];
+    appendCurveSamples(
+      out,
+      a.x * w, a.y * h,
+      points[i].x * w, points[i].y * h,
+      points[i + 1].x * w, points[i + 1].y * h,
+      d.x * w, d.y * h,
+      r(i), r(i + 1),
+    );
+  }
+  return out;
+}
 
-  for (let i = 0; i < n; i++) {
-    const p = pts[i];
-    const r = Math.max(0.55, baseW * (0.38 + p.pressure * 1.24) * 0.5);
-    radii[i] = r;
-
-    const prev = pts[Math.max(0, i - 1)];
-    const next = pts[Math.min(n - 1, i + 1)];
-    let dx = (next.x - prev.x) * w;
-    let dy = (next.y - prev.y) * h;
-    const len = Math.hypot(dx, dy);
-    if (len > 1e-4) {
-      dx /= len;
-      dy /= len;
-    } else {
-      dx = 1;
-      dy = 0;
+/**
+ * Adds samples [from, to) to the current path: the band joining each sample to the one before,
+ * round ends, and at each bend the sliver the two bands leave open on its outside (a disc at
+ * sharp turns). Every piece winds the same way, so one fill() inks each pixel once: a translucent
+ * stroke stays even where it crosses itself, and a sharp reversal can't twist the outline into a
+ * pinch or a hole. The last sample gets a round end, so a stroke drawn in pieces stays sealed.
+ */
+export function traceRibbon(ctx: CanvasRenderingContext2D, s: number[], from: number, to: number) {
+  const count = s.length / 3;
+  for (let i = from; i < to; i++) {
+    const x = s[i * 3];
+    const y = s[i * 3 + 1];
+    const r = s[i * 3 + 2];
+    if (i > 0) {
+      const px = s[i * 3 - 3];
+      const py = s[i * 3 - 2];
+      const pr = s[i * 3 - 1];
+      const dx = x - px;
+      const dy = y - py;
+      const d = Math.hypot(dx, dy);
+      if (d > 1e-3) {
+        const nx = -dy / d;
+        const ny = dx / d;
+        ctx.moveTo(px + nx * pr, py + ny * pr);
+        ctx.lineTo(px - nx * pr, py - ny * pr);
+        ctx.lineTo(x - nx * r, y - ny * r);
+        ctx.lineTo(x + nx * r, y + ny * r);
+        ctx.closePath();
+      }
     }
-    // Perpendicular unit normal
-    const nx = -dy;
-    const ny = dx;
-    const cx = p.x * w;
-    const cy = p.y * h;
-    leftX[i] = cx + nx * r;
-    leftY[i] = cy + ny * r;
-    rightX[i] = cx - nx * r;
-    rightY[i] = cy - ny * r;
+    if (i === 0 || i === count - 1 || i === to - 1) {
+      disc(ctx, x, y, r);
+      continue;
+    }
+    // Bend at this sample: directions in and out.
+    let ax = x - s[i * 3 - 3];
+    let ay = y - s[i * 3 - 2];
+    let bx = s[i * 3 + 3] - x;
+    let by = s[i * 3 + 4] - y;
+    const la = Math.hypot(ax, ay);
+    const lb = Math.hypot(bx, by);
+    if (la < 1e-3 || lb < 1e-3) {
+      disc(ctx, x, y, r);
+      continue;
+    }
+    ax /= la;
+    ay /= la;
+    bx /= lb;
+    by /= lb;
+    const cos = ax * bx + ay * by;
+    if (cos > 0.9998) continue; // straight on: the bands already meet
+    if (cos < 0.82) {
+      disc(ctx, x, y, r); // sharp turn (over ~35°): a round join
+      continue;
+    }
+    // Gentle bend: the gap is a thin wedge on the outside, which a triangle fills (off from a
+    // round join by under a sixth of a pixel at the widest pen).
+    const side = -ay * bx + ax * by < 0 ? 1 : -1; // +1: the gap is on the left normal's side
+    const ux = x + side * -ay * r;
+    const uy = y + side * ax * r;
+    const vx = x + side * -by * r;
+    const vy = y + side * bx * r;
+    // Wind it the same way as the rest.
+    if ((ux - x) * (vy - y) - (uy - y) * (vx - x) > 0) {
+      ctx.moveTo(x, y);
+      ctx.lineTo(ux, uy);
+      ctx.lineTo(vx, vy);
+    } else {
+      ctx.moveTo(x, y);
+      ctx.lineTo(vx, vy);
+      ctx.lineTo(ux, uy);
+    }
+    ctx.closePath();
   }
+}
 
-  ctx.beginPath();
-  ctx.moveTo(leftX[0], leftY[0]);
-  for (let i = 1; i < n - 1; i++) {
-    const mx = (leftX[i] + leftX[i + 1]) * 0.5;
-    const my = (leftY[i] + leftY[i + 1]) * 0.5;
-    ctx.quadraticCurveTo(leftX[i], leftY[i], mx, my);
-  }
-  ctx.lineTo(leftX[n - 1], leftY[n - 1]);
+function disc(ctx: CanvasRenderingContext2D, x: number, y: number, r: number) {
+  ctx.moveTo(x + r, y);
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+}
 
-  // Rounded endcap at tip
-  const endAngle = Math.atan2(leftY[n - 1] - pts[n - 1].y * h, leftX[n - 1] - pts[n - 1].x * w);
-  ctx.arc(pts[n - 1].x * w, pts[n - 1].y * h, radii[n - 1], endAngle, endAngle + Math.PI, true);
+/** Adds samples [from - 1, to) as one polyline (round caps and joins come from the stroke style). */
+export function tracePolyline(ctx: CanvasRenderingContext2D, s: number[], from: number, to: number) {
+  const start = Math.max(0, from - 1);
+  ctx.moveTo(s[start * 3], s[start * 3 + 1]);
+  // A lone point still needs a length for Safari to draw its round cap as a dot.
+  if (to - start === 1) ctx.lineTo(s[start * 3] + 0.01, s[start * 3 + 1]);
+  for (let i = start + 1; i < to; i++) ctx.lineTo(s[i * 3], s[i * 3 + 1]);
+}
 
-  for (let i = n - 2; i >= 1; i--) {
-    const mx = (rightX[i] + rightX[i - 1]) * 0.5;
-    const my = (rightY[i] + rightY[i - 1]) * 0.5;
-    ctx.quadraticCurveTo(rightX[i], rightY[i], mx, my);
-  }
-  ctx.lineTo(rightX[0], rightY[0]);
+/** Highlighters and pressure-free strokes have one width and are drawn as a stroked line. */
+export function isUniformWidth(tool: StrokeTool, s: number[]): boolean {
+  if (tool === 'highlighter') return true;
+  const r0 = s[2];
+  for (let i = 5; i < s.length; i += 3) if (Math.abs(s[i] - r0) > 0.01) return false;
+  return true;
+}
 
-  // Rounded startcap
-  const startAngle = Math.atan2(rightY[0] - pts[0].y * h, rightX[0] - pts[0].x * w);
-  ctx.arc(pts[0].x * w, pts[0].y * h, radii[0], startAngle, startAngle + Math.PI, true);
+export function inkPaint(
+  ctx: CanvasRenderingContext2D,
+  tool: StrokeTool,
+  color: string,
+): string | CanvasPattern {
+  return tool === 'pencil' ? (ctx.createPattern(getGraphiteTile(color), 'repeat') ?? color) : color;
+}
 
-  ctx.closePath();
-  ctx.fill();
+export function inkOpacity(tool: StrokeTool, opacity: number): number {
+  return tool === 'highlighter' ? opacity : Math.max(0.05, Math.min(1, opacity));
 }
 
 export function drawStrokeOnCtx(
@@ -153,99 +260,28 @@ export function drawStrokeOnCtx(
   h: number,
 ) {
   if (stroke.points.length === 0) return;
+  const s = strokeSamples(stroke.points, stroke.tool, stroke.width, w, h);
+  if (stroke.tool === 'pen' && s.length === 3) s[2] = Math.max(0.8, s[2]);
+  const count = s.length / 3;
 
   ctx.save();
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-
-  // 1. Highlighter: smooth single-path Multiply chisel marker
-  if (stroke.tool === 'highlighter') {
-    const pts = stroke.points.length >= 3 ? smoothStroke(stroke.points, 2) : stroke.points;
-    ctx.globalCompositeOperation = 'multiply';
-    ctx.globalAlpha = stroke.opacity;
-    ctx.strokeStyle = stroke.color;
-    ctx.lineWidth = Math.max(3, stroke.width * w);
-    traceSmoothSinglePath(ctx, pts, w, h);
+  const paint = inkPaint(ctx, stroke.tool, stroke.color);
+  ctx.globalAlpha = inkOpacity(stroke.tool, stroke.opacity);
+  // Highlighter: multiply, so the notes underneath stay black.
+  if (stroke.tool === 'highlighter') ctx.globalCompositeOperation = 'multiply';
+  ctx.beginPath();
+  if (isUniformWidth(stroke.tool, s)) {
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = s[2] * 2;
+    ctx.strokeStyle = paint;
+    tracePolyline(ctx, s, 0, count);
     ctx.stroke();
-    ctx.restore();
-    return;
-  }
-
-  // 2. Pencil: SINGLE continuous path with uniform fine graphite paper-tooth pattern.
-  // Zero per-segment alpha overlap -> zero splotches, 100% identical live vs released!
-  if (stroke.tool === 'pencil') {
-    const tile = getGraphiteTile(stroke.color);
-    const pattern = ctx.createPattern(tile, 'repeat');
-    const style = pattern ?? stroke.color;
-
-    // Average stroke pressure gently scales width while keeping opacity 100% uniform
-    let avgP = 0.55;
-    if (stroke.points.length > 0) {
-      let sum = 0;
-      for (const p of stroke.points) sum += p.pressure;
-      avgP = sum / stroke.points.length;
-    }
-    const lineW = Math.max(1.8, stroke.width * w * (0.95 + avgP * 0.45));
-
-    ctx.strokeStyle = style;
-    ctx.fillStyle = style;
-    ctx.globalAlpha = Math.max(0.05, Math.min(1, stroke.opacity));
-    ctx.lineWidth = lineW;
-
-    if (stroke.points.length === 1) {
-      ctx.beginPath();
-      ctx.arc(stroke.points[0].x * w, stroke.points[0].y * h, lineW * 0.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-      return;
-    }
-
-    traceSmoothSinglePath(ctx, stroke.points, w, h);
-    ctx.stroke();
-    ctx.restore();
-    return;
-  }
-
-  // 3. Pen: crisp liquid ink — single-pass smooth Bézier (uniform pressure or thin/zoomed out)
-  //    or single-pass filled tapered ribbon (Apple Pencil pressure variation) -> zero stair-stepping!
-  const pts = stroke.points.length >= 3 ? smoothStroke(stroke.points, 2) : stroke.points;
-  const effOpacity = Math.max(0.05, Math.min(1, stroke.opacity));
-  ctx.strokeStyle = stroke.color;
-  ctx.fillStyle = stroke.color;
-  ctx.globalAlpha = effOpacity;
-
-  const baseW = Math.max(1.2, stroke.width * w);
-  if (pts.length === 1) {
-    const r = Math.max(0.8, baseW * (0.45 + pts[0].pressure * 0.9) * 0.5);
-    ctx.beginPath();
-    ctx.arc(pts[0].x * w, pts[0].y * h, r, 0, Math.PI * 2);
+  } else {
+    ctx.fillStyle = paint;
+    traceRibbon(ctx, s, 0, count);
     ctx.fill();
-    ctx.restore();
-    return;
   }
-
-  let minP = pts[0].pressure;
-  let maxP = pts[0].pressure;
-  let sumP = 0;
-  for (const p of pts) {
-    if (p.pressure < minP) minP = p.pressure;
-    if (p.pressure > maxP) maxP = p.pressure;
-    sumP += p.pressure;
-  }
-  const hasPressureVariation = maxP - minP >= 0.08 && baseW >= 2.2 && pts.length >= 3;
-
-  if (hasPressureVariation) {
-    drawTaperedRibbon(ctx, pts, w, h, baseW);
-    ctx.restore();
-    return;
-  }
-
-  // Uniform pressure (mouse/finger) or thin zoomed-out stroke: 1 single smooth anti-aliased curve
-  const avgP = sumP / pts.length;
-  ctx.lineWidth = Math.max(1.0, baseW * (0.38 + avgP * 1.24));
-  traceSmoothSinglePath(ctx, pts, w, h);
-  ctx.stroke();
-
   ctx.restore();
 }
 
