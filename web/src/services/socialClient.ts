@@ -275,16 +275,29 @@ export async function updateLivePresence(
   await fetch(apiUrl('/api/presence'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ userId, tabId: TAB_ID, currentlyPlaying }),
+    // Only a copy that's on screen counts as open (see onScreenAgain / announceTabClosed).
+    body: JSON.stringify({ userId, tabId: document.hidden ? undefined : TAB_ID, currentlyPlaying }),
   }).catch(() => undefined);
 }
 
-/** Keeps a hidden tab counted as open (visible tabs check in when they poll). */
-export function presenceHeartbeat(userId: string): Promise<void> {
-  return updateLivePresence(userId, lastPlaying);
+/**
+ * A hidden copy (a background tab, or the iPad app behind another app) keeps you online for
+ * friends now and then, but isn't counted as open or as playing anything.
+ */
+export async function presenceHeartbeat(userId: string): Promise<void> {
+  await fetch(apiUrl('/api/presence'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId, currentlyPlaying: null }),
+  }).catch(() => undefined);
 }
 
-/** Tells friends this tab closed. A beacon survives the page going away. */
+/** Back on screen while reading: say which score again (the next check-in only says "open"). */
+export function onScreenAgain(userId: string): void {
+  if (lastPlaying) updateLivePresence(userId, lastPlaying).catch(() => undefined);
+}
+
+/** Tells friends this copy closed or left the screen. A beacon survives the page going away. */
 export function announceTabClosed(userId: string): void {
   const body = JSON.stringify({ userId, tabId: TAB_ID, closed: true });
   try {

@@ -55,17 +55,23 @@ interface SocialModalProps {
   onClose: () => void;
 }
 
-/** What a friend's open copies of Folio are showing, for the line under their name. */
+/**
+ * What a friend's copies of Folio on screen are showing, for the line under their name. Only
+ * copies on screen count; one in the background just keeps them online.
+ */
 function presenceLines(f: FriendView): { playing: PlayingStatus[]; summary: string } {
   const sessions = f.sessions ?? (f.currentlyPlaying ? [f.currentlyPlaying] : []);
   const playing = sessions.filter((p): p is PlayingStatus => p !== null);
-  if (sessions.length <= 1) {
-    return { playing, summary: playing.length ? '' : f.online ? 'In Library' : 'Offline' };
-  }
   const inLibrary = sessions.length - playing.length;
+  if (!f.online) return { playing, summary: 'Offline' };
+  if (sessions.length === 0) return { playing, summary: 'Away' };
+  if (playing.length === 0) {
+    return { playing, summary: inLibrary === 1 ? 'In Library' : `In Library on ${inLibrary} screens` };
+  }
+  if (inLibrary === 0) return { playing, summary: '' };
   return {
     playing,
-    summary: `Open in ${sessions.length} tabs or devices${inLibrary > 0 ? ` · ${inLibrary} in the library` : ''}`,
+    summary: inLibrary === 1 ? 'Also in the library on another screen' : `Also in the library on ${inLibrary} more screens`,
   };
 }
 

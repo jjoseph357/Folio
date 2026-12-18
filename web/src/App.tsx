@@ -46,6 +46,7 @@ import {
   downloadPackage,
   fetchFriendsAndInbox,
   presenceHeartbeat,
+  onScreenAgain,
   fetchSharedScore,
   getLocalIdentity,
   loadFriendNotes,
@@ -395,7 +396,7 @@ export const App: React.FC = () => {
           // With the Cloudflare Worker (no WebSocket) Folio checks in now and then: often while
           // the Friends window is open, less when no friend is online (nothing can arrive then
           // but a new friend's first share), and straight away on coming back to the app.
-          // Hidden, it only says it's still open, about once a minute.
+          // Hidden, it only keeps you online for friends, about once a minute.
           if (!ws) {
             const nextDelay = () =>
               socialOpenRef.current ? 8_000 : onlineFriendsCount() > 0 ? 15_000 : 30_000;
@@ -410,13 +411,19 @@ export const App: React.FC = () => {
               pollTimer = window.setTimeout(tick, document.hidden ? 25_000 : nextDelay());
             };
             pollTimer = window.setTimeout(tick, nextDelay());
-            onVisible = () => {
-              if (!document.hidden && Date.now() - lastBeatAt > 5_000) {
-                pollSocial(synced.userId).catch(() => undefined);
-              }
-            };
-            document.addEventListener('visibilitychange', onVisible);
           }
+          // Only copies on screen count as open for friends: a hidden one says so at once (on
+          // iPad, going to the background is often the last thing a page gets to do), and
+          // checks in again on coming back.
+          onVisible = () => {
+            if (document.hidden) {
+              announceTabClosed(synced.userId);
+              return;
+            }
+            onScreenAgain(synced.userId);
+            pollSocial(synced.userId).catch(() => undefined);
+          };
+          document.addEventListener('visibilitychange', onVisible);
           closeTab = () => announceTabClosed(synced.userId);
           window.addEventListener('pagehide', closeTab);
           // Back from the browser's page cache: say so straight away.
