@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { Copy } from 'lucide-react';
+import { useScoreThumbnail } from '../hooks/useScoreThumbnail';
 import type { ScoreRecord } from '../types/score';
 
 export type DuplicateChoice = 'open' | 'import' | 'skip';
@@ -22,6 +23,7 @@ interface DuplicateDialogProps {
 export const DuplicateDialog: React.FC<DuplicateDialogProps> = ({ ask, onChoose }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const choiceRef = useRef<DuplicateChoice>('skip');
+  const picture = useScoreThumbnail(ask?.existing.id, ask?.existing.thumbnailDataUrl);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -71,9 +73,9 @@ export const DuplicateDialog: React.FC<DuplicateDialogProps> = ({ ask, onChoose 
           </div>
 
           <div className="flex items-center gap-3 rounded-xl bg-[var(--bg-canvas)] p-2.5">
-            {existing.thumbnailDataUrl ? (
+            {picture ? (
               <img
-                src={existing.thumbnailDataUrl}
+                src={picture}
                 alt=""
                 className="h-16 w-12 shrink-0 rounded-md bg-white object-cover"
               />

@@ -1,5 +1,6 @@
 import {
   getScorePdf,
+  getThumbnails,
   listPlaylists,
   listScores,
   loadSettings,
@@ -129,8 +130,10 @@ export async function exportFullLibrary(
       pdfBytes.byteOffset + pdfBytes.byteLength,
     ) as ArrayBuffer;
     pdfParts.push(buf);
+    // The picture is stored apart from the record here, but backups keep it in the record.
+    const picture = (await getThumbnails([score.id])).get(score.id);
     manifestScores.push({
-      record: normalizeScore(score),
+      record: { ...normalizeScore(score), ...(picture ? { thumbnailDataUrl: picture } : {}) },
       pdfByteLength: pdfBytes.byteLength,
     });
   }

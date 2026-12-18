@@ -1,9 +1,13 @@
 import React, { useEffect, useRef } from 'react';
 import { FileMusic } from 'lucide-react';
 import { drawPageAnnotationsOnCtx } from '../engine/inkRenderer';
+import { useScoreThumbnail } from '../hooks/useScoreThumbnail';
 import type { PageAnnotations } from '../types/score';
 
 interface AnnotatedThumbnailProps {
+  /** The score whose saved picture to show (read from the library when first shown). */
+  scoreId?: string;
+  /** A picture already in hand, shown instead of the saved one. */
   src?: string;
   alt: string;
   annotations?: PageAnnotations;
@@ -19,7 +23,8 @@ interface AnnotatedThumbnailProps {
  * overlaid cleanly (zero idle CPU; repaints only when annotations change).
  */
 export const AnnotatedThumbnail: React.FC<AnnotatedThumbnailProps> = ({
-  src,
+  scoreId,
+  src: givenSrc,
   alt,
   annotations,
   annotationsVisible = true,
@@ -27,6 +32,9 @@ export const AnnotatedThumbnail: React.FC<AnnotatedThumbnailProps> = ({
   className = '',
   eager = false,
 }) => {
+  // undefined while the saved picture is being read: the card stays blank paper meanwhile
+  // (a few milliseconds) rather than flashing the no-picture icon.
+  const src = useScoreThumbnail(scoreId, givenSrc);
   const behindCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -93,7 +101,7 @@ export const AnnotatedThumbnail: React.FC<AnnotatedThumbnailProps> = ({
           draggable={false}
           className="h-full w-full object-cover object-top"
         />
-      ) : (
+      ) : src === undefined ? null : (
         <div className="flex h-full w-full items-center justify-center text-neutral-400">
           <FileMusic className="h-8 w-8" />
         </div>

@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { loadThumbnail } from '../storage/db';
 
 /**
  * A scaled-down map of the whole library grid pinned to the right edge (an overview + detail
@@ -11,7 +12,6 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 export interface OverviewItem {
   id: string;
   title: string;
-  thumb?: string;
   selected: boolean;
   favorite: boolean;
   /** Group heading this score starts, such as "B", a composer or a month: a landmark. */
@@ -38,10 +38,48 @@ interface LibraryOverviewProps {
   onVisibleChange?: (visible: boolean) => void;
   /** Whether to draw thumbnails in the tiles yet (not in the library's first frame). */
   thumbsReady?: boolean;
+  /** Changes when the cards move to a different grid element (grouped or not). */
+  gridKey?: string;
 }
 
 const RAIL_WIDTH = 46;
 const GAP = 2;
+/** Room around the tiles on the canvas for selection rings and group lines. */
+const EDGE = 4;
+
+// Each score's picture, shrunk to its tile once: the map keeps a few kilobytes per score,
+// never a full-size decoded picture. null: the score has no picture.
+const tilePictures = new Map<string, { w: number; h: number; image: HTMLCanvasElement } | null>();
+const tilePicturesLoading = new Set<string>();
+
+function requestTilePicture(id: string, w: number, h: number, onReady: () => void): void {
+  if (tilePicturesLoading.has(id)) return;
+  tilePicturesLoading.add(id);
+  void loadThumbnail(id)
+    .then(async (url) => {
+      if (!url) {
+        tilePictures.set(id, null);
+        return;
+      }
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      // Cover the tile, top of the page showing (as the cards do).
+      const scale = Math.max(w / img.naturalWidth, h / img.naturalHeight);
+      const sw = w / scale;
+      const sh = h / scale;
+      canvas.getContext('2d')?.drawImage(img, (img.naturalWidth - sw) / 2, 0, sw, sh, 0, 0, w, h);
+      tilePictures.set(id, { w, h, image: canvas });
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      tilePicturesLoading.delete(id);
+      onReady();
+    });
+}
 
 export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   items,
@@ -50,8 +88,10 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   bottomInset,
   onVisibleChange,
   thumbsReady = true,
+  gridKey,
 }) => {
   const railRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [layout, setLayout] = useState<{
     tiles: Tile[];
     gridTop: number;
@@ -97,10 +137,12 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     setViewH(window.innerHeight);
   }, [gridRef]);
 
-  // Re-measure whenever the grid's size or contents change.
+  // Re-measure whenever the cards or the grid's size change; not for a selection or a
+  // favourite, which leave every card where it was.
+  const order = useMemo(() => items.map((it) => it.id).join('\n'), [items]);
   useLayoutEffect(() => {
     measure();
-  }, [measure, items, topInset, bottomInset]);
+  }, [measure, order, gridKey, topInset, bottomInset]);
 
   useEffect(() => {
     const grid = gridRef.current;
@@ -114,8 +156,8 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       ro.disconnect();
       window.removeEventListener('resize', measure);
     };
-    // `items` too: a change of sort can put the cards in a different grid element.
-  }, [gridRef, measure, items]);
+    // A change of sort can put the cards in a different grid element.
+  }, [gridRef, measure, gridKey]);
 
   useEffect(() => {
     let frame = 0;
@@ -141,6 +183,94 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     onVisibleChange?.(visible);
   }, [visible, onVisibleChange]);
 
+  // Redrawn when the theme's colours change.
+  const [themeTick, setThemeTick] = useState(0);
+  useEffect(() => {
+    const mo = new MutationObserver(() => setThemeTick((t) => t + 1));
+    mo.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['style', 'class', 'data-theme'],
+    });
+    return () => mo.disconnect();
+  }, []);
+  // Redrawn (once a frame at most) as tile pictures arrive.
+  const [pictureTick, setPictureTick] = useState(0);
+  const pictureFrameRef = useRef(0);
+  const pictureArrived = useCallback(() => {
+    if (pictureFrameRef.current) return;
+    pictureFrameRef.current = requestAnimationFrame(() => {
+      pictureFrameRef.current = 0;
+      setPictureTick((t) => t + 1);
+    });
+  }, []);
+  useEffect(() => () => cancelAnimationFrame(pictureFrameRef.current), []);
+
+  const showThumbs =
+    !!layout && thumbsReady && layout.tiles.length > 0 && layout.tiles[0].h >= 12 && layout.tiles[0].w >= 9;
+
+  // Every tile is drawn on one canvas: a map of a thousand scores is one element, and a
+  // selection redraws it in well under a millisecond.
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !layout || !visible) return;
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = RAIL_WIDTH + 2 * EDGE;
+    const cssH = layout.railHeight + 2 * EDGE;
+    const pxW = Math.round(cssW * dpr);
+    const pxH = Math.round(cssH * dpr);
+    if (canvas.width !== pxW) canvas.width = pxW;
+    if (canvas.height !== pxH) canvas.height = pxH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, pxW, pxH);
+    ctx.setTransform(dpr, 0, 0, dpr, EDGE * dpr, EDGE * dpr);
+    const css = getComputedStyle(canvas);
+    const accent = css.getPropertyValue('--accent').trim() || '#6d5efc';
+    const muted = css.getPropertyValue('--text-muted').trim() || '#888';
+    const box = (x: number, y: number, w: number, h: number, r: number) => {
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x, y, w, h, Math.min(r, w / 2, h / 2));
+      else ctx.rect(x, y, w, h);
+      ctx.fill();
+    };
+    const byId = new Map(items.map((it) => [it.id, it]));
+    for (const t of layout.tiles) {
+      const it = byId.get(t.id);
+      if (!it) continue;
+      // A line where a group (letter, composer, month) starts.
+      if (it.landmark && t.x < 1) {
+        ctx.globalAlpha = 0.4;
+        ctx.fillStyle = muted;
+        ctx.fillRect(-EDGE, t.y - 1, RAIL_WIDTH + 2 * EDGE, 1);
+      }
+      ctx.globalAlpha = it.selected ? 1 : 0.8;
+      ctx.fillStyle = it.selected ? accent : '#ece9df';
+      if (it.selected) box(t.x - 2, t.y - 2, t.w + 4, t.h + 4, 4);
+      else box(t.x, t.y, t.w, t.h, 2);
+      if (showThumbs) {
+        const w = Math.max(1, Math.round(t.w * dpr));
+        const h = Math.max(1, Math.round(t.h * dpr));
+        const picture = tilePictures.get(t.id);
+        if (picture) {
+          ctx.globalAlpha = it.selected ? 0.6 : 0.9;
+          ctx.drawImage(picture.image, t.x, t.y, t.w, t.h);
+        }
+        if (picture === undefined || (picture && (picture.w !== w || picture.h !== h))) {
+          requestTilePicture(t.id, w, h, pictureArrived);
+        }
+      }
+      if (it.favorite && !it.selected) {
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = '#fbbf24';
+        ctx.beginPath();
+        ctx.arc(t.x + t.w - 2, t.y + 2, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+  }, [layout, visible, items, showThumbs, pictureTick, themeTick, pictureArrived]);
+
   if (!layout || !visible) {
     return (
       <div
@@ -155,7 +285,6 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   const { tiles, gridTop, railHeight, scale } = layout;
   const winTop = (scrollY + topInset - gridTop) * scale;
   const winH = visibleH * scale;
-  const showThumbs = thumbsReady && tiles.length > 0 && tiles[0].h >= 12 && tiles[0].w >= 9;
   const byId = new Map(items.map((it) => [it.id, it]));
 
   const jumpTo = (railY: number) => {
@@ -228,40 +357,17 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     >
       <div className="absolute -inset-1 rounded-xl bg-[var(--bg-surface)]/70 ring-1 ring-[var(--border-subtle)] backdrop-blur-sm" />
 
-      {tiles.map((t) => {
-        const it = byId.get(t.id);
-        if (!it) return null;
-        return (
-          <React.Fragment key={t.id}>
-            {it.landmark && t.x < 1 && (
-              <div
-                className="absolute -left-1 h-px bg-[var(--text-muted)]/40"
-                style={{ top: t.y - 1, width: RAIL_WIDTH + 8 }}
-              />
-            )}
-            <div
-              className={`absolute overflow-hidden rounded-[2px] ${
-                it.selected
-                  ? 'bg-[var(--accent)] ring-2 ring-[var(--accent)]'
-                  : 'bg-[#ece9df]/80'
-              }`}
-              style={{ left: t.x, top: t.y, width: t.w, height: t.h }}
-            >
-              {showThumbs && it.thumb && (
-                <img
-                  src={it.thumb}
-                  alt=""
-                  draggable={false}
-                  className={`h-full w-full object-cover object-top ${it.selected ? 'opacity-60' : 'opacity-90'}`}
-                />
-              )}
-              {it.favorite && !it.selected && (
-                <span className="absolute top-0 right-0 h-1 w-1 rounded-full bg-amber-400" />
-              )}
-            </div>
-          </React.Fragment>
-        );
-      })}
+      <canvas
+        ref={canvasRef}
+        aria-hidden
+        className="pointer-events-none absolute"
+        style={{
+          left: -EDGE,
+          top: -EDGE,
+          width: RAIL_WIDTH + 2 * EDGE,
+          height: railHeight + 2 * EDGE,
+        }}
+      />
 
       {/* The part of the library on screen right now */}
       <div
@@ -292,3 +398,4 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     </div>
   );
 };
+

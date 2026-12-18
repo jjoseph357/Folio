@@ -38,6 +38,7 @@ import {
   type CloudProvider,
 } from '../services/cloudStorage';
 import { getScorePdf } from '../storage/db';
+import { useScoreThumbnail } from '../hooks/useScoreThumbnail';
 import { exportAnnotatedPdf } from '../wasm/engine';
 import type { AppSettings, ScoreRecord } from '../types/score';
 
@@ -70,6 +71,17 @@ function formatFileSize(bytes?: number): string {
   if (!bytes || bytes <= 0) return '';
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+/** A score's saved first-page picture, read once it's shown. */
+function ScorePicture({ score }: { score: ScoreRecord }) {
+  const picture = useScoreThumbnail(score.id, score.thumbnailDataUrl);
+  if (picture === undefined) return null;
+  return picture ? (
+    <img src={picture} alt={score.title} className="h-full w-full object-cover object-top" />
+  ) : (
+    <FileText className="h-4 w-4 text-[var(--accent)]" />
+  );
 }
 
 export const CloudModal: React.FC<CloudModalProps> = ({
@@ -898,15 +910,7 @@ export const CloudModal: React.FC<CloudModalProps> = ({
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
                             <div className="flex h-11 w-8 shrink-0 items-center justify-center overflow-hidden rounded border border-[var(--border-subtle)] bg-[#fcfbf7]">
-                              {s.thumbnailDataUrl ? (
-                                <img
-                                  src={s.thumbnailDataUrl}
-                                  alt={s.title}
-                                  className="h-full w-full object-cover object-top"
-                                />
-                              ) : (
-                                <FileText className="h-4 w-4 text-[var(--accent)]" />
-                              )}
+                              <ScorePicture score={s} />
                             </div>
                             <div className="min-w-0">
                               <p className="truncate text-xs font-semibold">{s.title}</p>

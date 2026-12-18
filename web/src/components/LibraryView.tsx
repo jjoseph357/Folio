@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   ArrowLeftRight,
   ArrowDownWideNarrow,
@@ -37,6 +38,7 @@ import { AnnotatedThumbnail } from './AnnotatedThumbnail';
 import { InstallAppBanner } from './InstallAppBanner';
 import { LibraryOverview, type OverviewItem } from './LibraryOverview';
 import { groupComposers, UNKNOWN_COMPOSER } from '../utils/composerNames';
+import { loadThumbnail } from '../storage/db';
 import {
   makeSearchMatcher,
   normalizeForSearch,
@@ -163,6 +165,12 @@ function firstScreenCards(): number {
 const FIRST_CARDS = firstScreenCards();
 // Small enough that building a chunk fits in a frame with room to spare.
 const CARD_CHUNK = 16;
+/** Libraries up to this size keep every card built; bigger ones build those near the screen. */
+const KEEP_ALL_CARDS = 240;
+// Longest a chunk of cards waits for the pictures of the cards before it.
+const PICTURE_WAIT = 300;
+/** Cards [from, to) in grid order. */
+type NearRange = readonly [number, number];
 
 function isTypingTarget(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
@@ -468,6 +476,7 @@ const ScoreCard = React.memo(function ScoreCard({
         <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#fbfaf6] p-1.5">
           <div className="h-full w-full overflow-hidden rounded-lg shadow-[0_2px_10px_rgba(0,0,0,0.08)] ring-1 ring-black/5">
             <AnnotatedThumbnail
+              scoreId={score.id}
               src={score.thumbnailDataUrl}
               eager={eager}
               alt={`${score.title} first page preview`}
@@ -900,7 +909,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const searchRef = useRef<HTMLInputElement | null>(null);
   const [topInset, setTopInset] = useState(0);
   const [headerHeight, setHeaderHeight] = useState(0);
-  const [overviewVisible, setOverviewVisible] = useState(false);
+  // Whether the overview map shows: null until it has measured the grid.
+  const [overviewVisible, setOverviewVisible] = useState<boolean | null>(null);
 
   useLayoutEffect(() => {
     const header = headerRef.current;
@@ -1157,13 +1167,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return [...groups.values()];
   }, [filtered, sortBy, composerGroups]);
 
-  // How many cards are drawn so far (see renderScoreCard), and the stretch around the card
-  // we're coming back to, which is drawn from the first frame so it can be lined up.
+  // Room for the overview map from the first frame when the library is plainly long enough
+  // to have one, so the grid doesn't narrow (and every card move) once it appears.
+  const railRoom = overviewVisible ?? filtered.length > FIRST_CARDS * 2;
+
+  // Up to KEEP_ALL_CARDS scores, every card is built (a screenful first, then the rest a
+  // chunk at a time between frames) and stays built. A bigger library builds only the cards
+  // around the screen (see nearRange), so its page, memory and battery use stay those of a
+  // small one however many scores it holds.
+  const keepAll = filtered.length <= KEEP_ALL_CARDS;
   const [mountedCards, setMountedCards] = useState(FIRST_CARDS);
   // The overview map's little thumbnails wait until the cards have painted: the map is
   // for moving around, so it never holds up the first look at the library.
   const [railReady, setRailReady] = useState(false);
-  const allCardsBuilt = mountedCards >= filtered.length;
+  const allCardsBuilt = !keepAll || mountedCards >= filtered.length;
   useEffect(() => {
     if (railReady || !allCardsBuilt) return;
     if (typeof requestIdleCallback === 'function') {
@@ -1184,65 +1201,127 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     for (const s of filtered) if (!builtIdsRef.current.has(s.id)) unbuilt++;
     if (unbuilt > FIRST_CARDS) setMountedCards(FIRST_CARDS);
   }
-  // Cards scrolled to (or jumped to on the overview map) before their chunk comes round
-  // are built straight away, so the bottom of a long library never sits empty.
-  const [wantedIds, setWantedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const placeholderObserver = useMemo(() => {
-    if (typeof IntersectionObserver === 'undefined') return null;
-    return new IntersectionObserver(
-      (entries) => {
-        const ids: string[] = [];
-        for (const e of entries) {
-          const id = e.isIntersecting ? (e.target as HTMLElement).dataset.scoreId : undefined;
-          if (id) ids.push(id);
-        }
-        if (ids.length > 0) {
-          setWantedIds((prev) => {
-            const next = new Set(prev);
-            for (const id of ids) next.add(id);
-            return next;
-          });
-        }
-      },
-      { rootMargin: '0px' },
-    );
-  }, []);
-  useEffect(() => () => placeholderObserver?.disconnect(), [placeholderObserver]);
-  const observePlaceholder = useCallback(
-    (el: HTMLElement | null) => {
-      if (!el || !placeholderObserver) return;
-      placeholderObserver.observe(el);
-      return () => placeholderObserver.unobserve(el);
-    },
-    [placeholderObserver],
-  );
-  const [restoreWindow] = useState<[number, number] | null>(() => {
-    const anchorId = savedLibraryScroll?.anchors[0]?.id;
-    if (!anchorId) return null;
-    const order = sortGroups ? sortGroups.flatMap((g) => g.scores) : filtered;
-    const at = order.findIndex((s) => s.id === anchorId);
-    return at < 0 ? null : [Math.max(0, at - 30), at + 50];
-  });
   useEffect(() => {
-    if (mountedCards >= filtered.length) return;
-    // After the next frame has painted, so each chunk shows before the next begins.
+    if (!keepAll || mountedCards >= filtered.length) return;
+    // Once the cards already built have their pictures (the reads the cards started, joined
+    // here; at most PICTURE_WAIT), and the next frame has painted, so each chunk shows
+    // before the next begins and the first screen's pictures never wait behind the rest.
+    let live = true;
+    let frame = 0;
     let timer = 0;
-    const frame = requestAnimationFrame(() => {
-      timer = window.setTimeout(() => setMountedCards((n) => n + CARD_CHUNK));
-    });
+    const next = () => {
+      if (!live || frame) return;
+      frame = requestAnimationFrame(() => {
+        timer = window.setTimeout(() => setMountedCards((n) => n + CARD_CHUNK));
+      });
+    };
+    void Promise.all(filtered.slice(0, mountedCards).map((s) => loadThumbnail(s.id))).then(next, next);
+    const cap = window.setTimeout(next, PICTURE_WAIT);
     return () => {
+      live = false;
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
+      window.clearTimeout(cap);
     };
     // `filtered` too: a new list can set the count back to the very number last drawn,
     // which alone wouldn't start the next chunk.
-  }, [mountedCards, filtered]);
+  }, [keepAll, mountedCards, filtered]);
 
+  // The cards around the screen, by their place in the grid, are always built: whatever
+  // you scroll or jump to (on the overview map) is filled in before it's painted. Coming
+  // back from a score, it starts as the stretch around the card we return to, so that can
+  // be lined up from the first frame.
+  const [nearRange, setNearRange] = useState<NearRange>(() => {
+    const anchorId = savedLibraryScroll?.anchors[0]?.id;
+    if (!anchorId) return [0, FIRST_CARDS];
+    const order = sortGroups ? sortGroups.flatMap((g) => g.scores) : filtered;
+    const at = order.findIndex((s) => s.id === anchorId);
+    return at < 0 ? [0, FIRST_CARDS] : [Math.max(0, at - 30), at + 50];
+  });
+  const nearRangeRef = useRef(nearRange);
+  nearRangeRef.current = nearRange;
+  /**
+   * Where the near range should be now, or null to keep it: 'visible' only when cards on
+   * screen aren't built (they must be, before this frame paints), 'soon' also when the
+   * built stretch reaches less than half a screen past the edges.
+   */
+  const nextNearRange = useCallback((need: 'visible' | 'soon'): NearRange | null => {
+    const grid = gridRef.current;
+    // Not laid out (hidden): nothing is on screen to fill in.
+    if (!grid || grid.getClientRects().length === 0) return null;
+    const slots = grid.querySelectorAll<HTMLElement>('[data-score-id]');
+    const n = slots.length;
+    if (n === 0) return null;
+    const vh = window.innerHeight;
+    // Cards run top to bottom in page order, so a binary search finds the first card
+    // reaching below a line, and the first starting below one.
+    const firstEndingBelow = (y: number) => {
+      let lo = 0;
+      let hi = n;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (slots[mid].getBoundingClientRect().bottom <= y) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    const firstStartingBelow = (y: number) => {
+      let lo = 0;
+      let hi = n;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (slots[mid].getBoundingClientRect().top < y) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    const [from, to] = nearRangeRef.current;
+    const margin = need === 'visible' ? 0 : vh / 2;
+    if (from <= firstEndingBelow(-margin) && to >= firstStartingBelow(vh + margin)) return null;
+    // A screen and a half each way, so it's redone about once a screen of scrolling.
+    const next: NearRange = [firstEndingBelow(-1.5 * vh), firstStartingBelow(2.5 * vh)];
+    return next[0] === from && next[1] === to ? null : next;
+  }, []);
   // The list can reload just after you come back (a score's "last opened" changes), so
   // line the remembered card up again before that paints.
   useLayoutEffect(() => {
     restoreScrollRef.current?.();
   }, [filtered, sortGroups]);
+
+  // After every change to the page (and after lining it up again, above): cards on screen
+  // are filled in before it paints, the ones around it just after.
+  useLayoutEffect(() => {
+    const next = nextNearRange('visible');
+    if (next) setNearRange(next);
+  });
+  useEffect(() => {
+    const next = nextNearRange('soon');
+    if (next) setNearRange(next);
+  });
+  useEffect(() => {
+    let frame = 0;
+    const onScroll = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const urgent = nextNearRange('visible');
+        if (urgent) {
+          // In this frame, so a fast scroll never shows empty cards.
+          flushSync(() => setNearRange(urgent));
+        } else {
+          const next = nextNearRange('soon');
+          if (next) setNearRange(next);
+        }
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [nextNearRange]);
 
   // Off-screen cards hold the space of a real card, so the page doesn't change height
   // as you scroll and they fill in. Measured from a card that is on screen.
@@ -1405,7 +1484,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       return {
         id: s.id,
         title: s.title,
-        thumb: s.thumbnailDataUrl,
         selected: selectedIds.has(s.id),
         favorite: s.favorite,
         landmark,
@@ -1458,16 +1536,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const renderScoreCard = (score: ScoreRecord) => {
     const i = cardIndex++;
     const drawn =
-      i < mountedCards ||
-      builtIdsRef.current.has(score.id) ||
-      wantedIds.has(score.id) ||
-      (restoreWindow !== null && i >= restoreWindow[0] && i < restoreWindow[1]);
+      (i >= nearRange[0] && i < nearRange[1]) ||
+      (keepAll && (i < mountedCards || builtIdsRef.current.has(score.id)));
     if (drawn) builtNow.add(score.id);
     else {
       return (
         <article
           key={score.id}
-          ref={observePlaceholder}
           data-score-id={score.id}
           aria-hidden
           className="score-card min-h-[var(--score-card-h,280px)] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
@@ -1668,7 +1743,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       <main
         className={`mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 pb-24 sm:px-6 ${
-          overviewVisible ? 'sm:pr-[72px]' : ''
+          railRoom ? 'sm:pr-[72px]' : ''
         }`}
       >
         <InstallAppBanner />
@@ -1738,6 +1813,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     >
                       <div className="relative aspect-[3/4] w-full overflow-hidden">
                         <AnnotatedThumbnail
+                          scoreId={score.id}
                           src={score.thumbnailDataUrl}
                           eager
                           alt=""
@@ -2086,6 +2162,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {filtered.length > 0 && (
         <LibraryOverview
           thumbsReady={railReady}
+          gridKey={sortGroups ? 'grouped' : 'flat'}
           items={overviewItems}
           gridRef={gridRef}
           topInset={topInset}

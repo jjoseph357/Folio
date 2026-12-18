@@ -64,6 +64,7 @@ import {
   type TextLabelItem,
 } from '../types/score';
 import { PageCanvas } from './PageCanvas';
+import { useScoreThumbnail } from '../hooks/useScoreThumbnail';
 import { AnnotationDock, type EraserMode } from './AnnotationDock';
 import { LayoutModal } from './LayoutModal';
 import { JumpMarkerModal } from './JumpMarkerModal';
@@ -135,6 +136,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 }) => {
   // Acquire warm pooled engine synchronously (0ms on revisit or pre-warmed score!)
   const engine = useMemo(() => acquireScoreEngine(score.id), [score.id]);
+  // Shown on page 1 until the page itself is drawn (in memory already when opened from its card).
+  const firstPagePicture = useScoreThumbnail(score.id, score.thumbnailDataUrl) ?? undefined;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const spreadContainerRef = useRef<HTMLDivElement | null>(null);
   const pageStripRef = useRef<HTMLDivElement | null>(null);
@@ -2055,7 +2058,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <PageCanvas
                 key={slotIdx}
                 pageNumber={slot.pageNumber}
-                previewSrc={slot.pageNumber === 1 ? score.thumbnailDataUrl : undefined}
+                previewSrc={slot.pageNumber === 1 ? firstPagePicture : undefined}
                 engine={engine}
                 docReady={docReady}
                 targetCssWidth={pageTargetW}

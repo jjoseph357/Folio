@@ -1,4 +1,4 @@
-import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction } from 'idb';
 import { cleanDetails } from '../services/scoreDetails';
 import {
   clampFlipStep,
@@ -34,6 +34,15 @@ interface FolioDB extends DBSchema {
     key: string;
     value: PlaylistRecord;
   };
+  /**
+   * Each score's first-page picture (a data URL), keyed by score id. Kept out of the score
+   * records so listing the library reads only the small records: at 1,000 scores the
+   * pictures are ~80 MB, the records under 1 MB.
+   */
+  thumbs: {
+    key: string;
+    value: string;
+  };
 }
 
 export interface CachedThumbRecord {
@@ -66,6 +75,9 @@ let dbPromise: Promise<IDBPDatabase<FolioDB>> | null = null;
 let pageCacheDbPromise: Promise<IDBPDatabase<PageCacheDB>> | null = null;
 let thumbCacheDbPromise: Promise<IDBPDatabase<ThumbCacheDB>> | null = null;
 
+const FOLIO_DB_VERSION = 3;
+const FOLIO_STORES = ['scores', 'pdfs', 'playlists', 'thumbs'] as const;
+
 async function openFolioDb(): Promise<IDBPDatabase<FolioDB>> {
   const blocking = (
     _currentVersion: number,
@@ -75,28 +87,52 @@ async function openFolioDb(): Promise<IDBPDatabase<FolioDB>> {
     (event.target as IDBDatabase | null)?.close();
     dbPromise = null;
   };
-  try {
-    return await openDB<FolioDB>('folio-sheet-music-v1', 2, {
-      upgrade(db, oldVersion) {
-        if (oldVersion < 1) {
+  const open = (version?: number) =>
+    openDB<FolioDB>('folio-sheet-music-v1', version, {
+      upgrade(db, _oldVersion, _newVersion, tx) {
+        // Each store is made if it's missing, whatever version the profile is coming from.
+        if (!db.objectStoreNames.contains('scores')) {
           const store = db.createObjectStore('scores', { keyPath: 'id' });
           store.createIndex('by-last-opened', 'lastOpenedAt');
-          db.createObjectStore('pdfs');
         }
-        if (oldVersion < 2) {
-          if (!db.objectStoreNames.contains('playlists')) {
-            db.createObjectStore('playlists', { keyPath: 'id' });
-          }
+        if (!db.objectStoreNames.contains('pdfs')) db.createObjectStore('pdfs');
+        if (!db.objectStoreNames.contains('playlists')) {
+          db.createObjectStore('playlists', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('thumbs')) {
+          db.createObjectStore('thumbs');
+          void moveThumbnailsOut(tx);
         }
       },
       blocking,
     });
+  try {
+    return await open(FOLIO_DB_VERSION);
   } catch (err) {
-    // If a browser profile was already upgraded to v3+, open cleanly at its current version
-    if ((err as DOMException)?.name === 'VersionError') {
-      return openDB<FolioDB>('folio-sheet-music-v1', undefined, { blocking });
+    if ((err as DOMException)?.name !== 'VersionError') throw err;
+    // A profile already past this version (an older build counted higher): open it as it
+    // is, and add whatever store it lacks.
+    const db = await open();
+    if (FOLIO_STORES.every((name) => db.objectStoreNames.contains(name))) return db;
+    const next = db.version + 1;
+    db.close();
+    return open(next);
+  }
+}
+
+/** Moves each score's picture out of its record into the thumbs store (once, on upgrade). */
+async function moveThumbnailsOut(
+  tx: IDBPTransaction<FolioDB, ('scores' | 'pdfs' | 'playlists' | 'thumbs')[], 'versionchange'>,
+): Promise<void> {
+  const thumbs = tx.objectStore('thumbs');
+  let cursor = await tx.objectStore('scores').openCursor();
+  while (cursor) {
+    const { thumbnailDataUrl, ...rest } = cursor.value;
+    if (thumbnailDataUrl !== undefined) {
+      if (thumbnailDataUrl) void thumbs.put(thumbnailDataUrl, cursor.primaryKey);
+      void cursor.update(rest);
     }
-    throw err;
+    cursor = await cursor.continue();
   }
 }
 
@@ -182,16 +218,128 @@ export function normalizeScore(raw: ScoreRecord): ScoreRecord {
   };
 }
 
+/**
+ * Every score, most recently opened first, without their pictures (see getThumbnails and
+ * peekThumbnail): the records alone read in milliseconds even for thousands of scores.
+ */
 export async function listScores(): Promise<ScoreRecord[]> {
   const db = await getDb();
   const items = await db.getAllFromIndex('scores', 'by-last-opened');
-  return items.reverse().map(normalizeScore);
+  // A picture still inside a record (saved by an older version of the app still open in
+  // another tab) moves to the thumbs store now.
+  const stray = items.filter((s) => s.thumbnailDataUrl !== undefined);
+  if (stray.length > 0) {
+    for (const s of stray) rememberThumbnail(s.id, s.thumbnailDataUrl || null);
+    void moveStrayThumbnails(stray);
+  }
+  return items.reverse().map((s) => withoutThumbnail(normalizeScore(s)));
+}
+
+async function moveStrayThumbnails(records: ScoreRecord[]): Promise<void> {
+  try {
+    const db = await getDb();
+    const tx = db.transaction(['scores', 'thumbs'], 'readwrite');
+    for (const r of records) {
+      const current = await tx.objectStore('scores').get(r.id);
+      if (!current || current.thumbnailDataUrl === undefined) continue;
+      if (current.thumbnailDataUrl) await tx.objectStore('thumbs').put(current.thumbnailDataUrl, r.id);
+      await tx.objectStore('scores').put(withoutThumbnail(current));
+    }
+    await tx.done;
+  } catch {
+    // Tidying only: the record still works with its picture inside.
+  }
+}
+
+function withoutThumbnail(score: ScoreRecord): ScoreRecord {
+  if (score.thumbnailDataUrl === undefined) return score;
+  const { thumbnailDataUrl: _picture, ...rest } = score;
+  return rest;
+}
+
+// ── Score pictures ──────────────────────────────────────────────────────────────
+// The most recently used pictures stay in memory, so a card that scrolls back into view,
+// or a score opened from its card, shows its picture in the same frame.
+const THUMB_MEMORY_LIMIT = 300;
+const thumbMemory = new Map<string, string | null>();
+
+function rememberThumbnail(id: string, url: string | null): void {
+  thumbMemory.delete(id);
+  thumbMemory.set(id, url);
+  if (thumbMemory.size > THUMB_MEMORY_LIMIT) {
+    thumbMemory.delete(thumbMemory.keys().next().value!);
+  }
+}
+
+/**
+ * A score's picture if it's in memory: a data URL, null when the score has none, or
+ * undefined when it hasn't been read yet (see loadThumbnail).
+ */
+export function peekThumbnail(id: string): string | null | undefined {
+  const url = thumbMemory.get(id);
+  if (url !== undefined) rememberThumbnail(id, url);
+  return url;
+}
+
+let thumbRequests: Map<string, (url: string | null) => void> | null = null;
+// Reads under way, so a card asking again joins the read instead of starting another.
+const thumbReads = new Map<string, Promise<string | null>>();
+
+/**
+ * Reads a score's picture. Requests made together (every card in a frame) are read in one
+ * go, in a single transaction.
+ */
+export function loadThumbnail(id: string): Promise<string | null> {
+  const known = peekThumbnail(id);
+  if (known !== undefined) return Promise.resolve(known);
+  let read = thumbReads.get(id);
+  if (!read) {
+    read = new Promise<string | null>((resolve) => {
+      if (!thumbRequests) {
+        thumbRequests = new Map();
+        queueMicrotask(readRequestedThumbnails);
+      }
+      thumbRequests.set(id, resolve);
+    });
+    thumbReads.set(id, read);
+  }
+  return read;
+}
+
+async function readRequestedThumbnails(): Promise<void> {
+  const requests = thumbRequests!;
+  thumbRequests = null;
+  const ids = [...requests.keys()];
+  let found: Map<string, string | null> | null = null;
+  try {
+    found = await getThumbnails(ids);
+  } catch {
+    // Not remembered, so it's tried again next time the card is drawn.
+  }
+  for (const [id, resolve] of requests) {
+    thumbReads.delete(id);
+    // A picture saved while this read was under way is newer than what was read.
+    let url = peekThumbnail(id);
+    if (url === undefined && found) {
+      url = found.get(id) ?? null;
+      rememberThumbnail(id, url);
+    }
+    resolve(url ?? null);
+  }
+}
+
+/** Reads the pictures of these scores in one transaction: null for a score without one. */
+export async function getThumbnails(ids: string[]): Promise<Map<string, string | null>> {
+  const db = await getDb();
+  const tx = db.transaction('thumbs');
+  const urls = await Promise.all(ids.map((id) => tx.store.get(id)));
+  return new Map(ids.map((id, i) => [id, urls[i] ?? null]));
 }
 
 export async function getScore(id: string): Promise<ScoreRecord | undefined> {
   const db = await getDb();
   const item = await db.get('scores', id);
-  return item ? normalizeScore(item) : undefined;
+  return item ? withoutThumbnail(normalizeScore(item)) : undefined;
 }
 
 export async function getScorePdf(id: string): Promise<Uint8Array | null> {
@@ -202,18 +350,38 @@ export async function getScorePdf(id: string): Promise<Uint8Array | null> {
 
 export async function saveScoreWithPdf(score: ScoreRecord, pdfBytes: Uint8Array): Promise<void> {
   const db = await getDb();
-  const tx = db.transaction(['scores', 'pdfs'], 'readwrite');
+  const tx = db.transaction(['scores', 'pdfs', 'thumbs'], 'readwrite');
   const copy = pdfBytes.slice().buffer;
+  const picture = score.thumbnailDataUrl || null;
   await Promise.all([
-    tx.objectStore('scores').put(normalizeScore(score)),
+    tx.objectStore('scores').put(withoutThumbnail(normalizeScore(score))),
     tx.objectStore('pdfs').put(copy, score.id),
+    picture
+      ? tx.objectStore('thumbs').put(picture, score.id)
+      : tx.objectStore('thumbs').delete(score.id),
     tx.done,
   ]);
+  rememberThumbnail(score.id, picture);
 }
 
+/**
+ * Saves a score's details. Its picture is saved too when the record carries one; a record
+ * without one (as listScores gives them) leaves the saved picture alone.
+ */
 export async function updateScoreMeta(score: ScoreRecord): Promise<void> {
   const db = await getDb();
-  await db.put('scores', normalizeScore(score));
+  const record = withoutThumbnail(normalizeScore(score));
+  if (!score.thumbnailDataUrl) {
+    await db.put('scores', record);
+    return;
+  }
+  const tx = db.transaction(['scores', 'thumbs'], 'readwrite');
+  await Promise.all([
+    tx.objectStore('scores').put(record),
+    tx.objectStore('thumbs').put(score.thumbnailDataUrl, score.id),
+    tx.done,
+  ]);
+  rememberThumbnail(score.id, score.thumbnailDataUrl);
 }
 
 /** Saves a PDF fingerprint on a score without touching anything else in its record. */
@@ -227,12 +395,14 @@ export async function setScorePdfHash(id: string, pdfHash: string): Promise<void
 
 export async function deleteScore(id: string): Promise<void> {
   const db = await getDb();
-  const tx = db.transaction(['scores', 'pdfs'], 'readwrite');
+  const tx = db.transaction(['scores', 'pdfs', 'thumbs'], 'readwrite');
   await Promise.all([
     tx.objectStore('scores').delete(id),
     tx.objectStore('pdfs').delete(id),
+    tx.objectStore('thumbs').delete(id),
     tx.done,
   ]);
+  thumbMemory.delete(id);
 
   // Clean up cached page bitmaps & overview thumbnails in separate cache DBs
   try {
