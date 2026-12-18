@@ -4,6 +4,7 @@ import {
   Award,
   BarChart3,
   CheckCircle2,
+  ChevronDown,
   Flame,
   Minus,
   Play,
@@ -66,19 +67,28 @@ const SOUND_OPTIONS: { id: MetronomeSound; label: string }[] = [
   { id: 'soft', label: 'Soft Pulse' },
 ];
 
-const TIME_SIG_PRESETS: { label: string; ts: TimeSignature; pattern?: BeatAccent[] }[] = [
+type MeterPreset = { label: string; ts: TimeSignature; pattern?: BeatAccent[] };
+
+/** One tap each, always visible. */
+const MAIN_PRESETS: MeterPreset[] = [
   { label: '2/4', ts: { top: 2, bottom: 4 } },
   { label: '3/4', ts: { top: 3, bottom: 4 } },
   { label: '4/4', ts: { top: 4, bottom: 4 } },
-  { label: '5/4', ts: { top: 5, bottom: 4 } },
-  { label: '2/2', ts: { top: 2, bottom: 2 } },
   { label: '6/8', ts: { top: 6, bottom: 8 } },
   { label: '9/8', ts: { top: 9, bottom: 8 } },
   { label: '12/8', ts: { top: 12, bottom: 8 } },
+];
+
+/** Behind "More", with the controls for any other meter. */
+const MORE_PRESETS: MeterPreset[] = [
+  { label: '5/4', ts: { top: 5, bottom: 4 } },
+  { label: '2/2', ts: { top: 2, bottom: 2 } },
   { label: '5/8', ts: { top: 5, bottom: 8 } },
   { label: '7/8', ts: { top: 7, bottom: 8 } },
   { label: 'Jazz 2&4', ts: { top: 4, bottom: 4 }, pattern: ['muted', 'accent', 'muted', 'accent'] },
 ];
+
+const TIME_SIG_PRESETS = [...MAIN_PRESETS, ...MORE_PRESETS];
 
 const samePattern = (a: BeatAccent[], b: BeatAccent[]) =>
   a.length === b.length && a.every((v, i) => v === b[i]);
@@ -138,6 +148,7 @@ export const MetronomePanel: React.FC<MetronomePanelProps> = ({
   const [troubleMeasure, setTroubleMeasure] = useState('');
   const [celebration, setCelebration] = useState<CelebrationState | null>(null);
   const [selectedAttemptId, setSelectedAttemptId] = useState<string | null>(null);
+  const [showMoreMeters, setShowMoreMeters] = useState(false);
 
   const flashRef = useRef(onVisualBeatFlash);
   flashRef.current = onVisualBeatFlash;
@@ -385,17 +396,21 @@ export const MetronomePanel: React.FC<MetronomePanelProps> = ({
     onConfigChange(configForMeter(safeConfig, { top: ts.top, bottom: ts.bottom, ...keepCount }));
   };
 
-  const applyPreset = (p: (typeof TIME_SIG_PRESETS)[number]) => {
+  const applyPreset = (p: MeterPreset) => {
     const next = configForMeter(safeConfig, p.ts);
     onConfigChange(p.pattern ? { ...next, beatPattern: [...p.pattern] } : next);
   };
 
-  const presetActive = (p: (typeof TIME_SIG_PRESETS)[number]) => {
+  const presetActive = (p: MeterPreset) => {
     if (meter.top !== p.ts.top || meter.bottom !== p.ts.bottom) return false;
     const jazz = TIME_SIG_PRESETS.find((x) => x.pattern && x.ts.top === p.ts.top && x.ts.bottom === p.ts.bottom);
     const isJazz = !!jazz?.pattern && samePattern(safeConfig.beatPattern, jazz.pattern);
     return p.pattern ? isJazz : !isJazz;
   };
+
+  // A meter outside the main row shows on the "More" chip, so the current one is always visible.
+  const otherMeterActive = !MAIN_PRESETS.some(presetActive);
+  const otherMeterLabel = MORE_PRESETS.find(presetActive)?.label ?? `${meter.top}/${meter.bottom}`;
 
   const cycleBeatAccent = (idx: number) => {
     const cur = safeConfig.beatPattern[idx] ?? 'normal';
@@ -641,65 +656,9 @@ export const MetronomePanel: React.FC<MetronomePanelProps> = ({
 
             {/* Interactive Per-Beat Pattern Selector */}
             <div className="flex flex-col gap-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
-              {/* Time signature: top number stepper over a bottom-number picker */}
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-[var(--text-muted)]">
-                  Time signature
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setMeter({ ...meter, top: meter.top - 1 })}
-                      disabled={meter.top <= METER_TOP_MIN}
-                      aria-label="Fewer beats per measure"
-                      className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--bg-elevated)] text-xs font-bold disabled:opacity-35"
-                    >
-                      <Minus className="h-3 w-3" />
-                    </button>
-                    <span
-                      aria-label="Time signature"
-                      className="min-w-10 text-center text-base font-bold tabular-nums"
-                    >
-                      {meter.top}/{meter.bottom}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setMeter({ ...meter, top: meter.top + 1 })}
-                      disabled={meter.top >= METER_TOP_MAX}
-                      aria-label="More beats per measure"
-                      className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--bg-elevated)] text-xs font-bold disabled:opacity-35"
-                    >
-                      <Plus className="h-3 w-3" />
-                    </button>
-                  </div>
-                  <div
-                    role="group"
-                    aria-label="Note that gets the beat"
-                    className="flex items-center gap-0.5 rounded-lg bg-[var(--bg-elevated)] p-0.5"
-                  >
-                    {METER_BOTTOMS.map((b) => (
-                      <button
-                        key={b}
-                        type="button"
-                        onClick={() => setMeter({ top: meter.top, bottom: b })}
-                        aria-pressed={meter.bottom === b}
-                        className={`min-w-6 rounded-md px-1 py-0.5 text-[11px] font-semibold tabular-nums ${
-                          meter.bottom === b
-                            ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        {b}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Quick time signature presets */}
-              <div className="flex flex-wrap justify-center gap-1">
-                {TIME_SIG_PRESETS.map((p) => {
+              {/* Common time signatures, one tap each; "More" opens the rest */}
+              <div className="flex flex-wrap items-center justify-center gap-1">
+                {MAIN_PRESETS.map((p) => {
                   const active = presetActive(p);
                   return (
                     <button
@@ -707,7 +666,7 @@ export const MetronomePanel: React.FC<MetronomePanelProps> = ({
                       type="button"
                       onClick={() => applyPreset(p)}
                       aria-pressed={active}
-                      className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ${
+                      className={`min-w-11 rounded-full px-2.5 py-1.5 text-xs font-bold tabular-nums ring-1 ${
                         active
                           ? 'bg-[var(--accent)] text-[var(--accent-fg)] ring-[var(--accent)]'
                           : 'bg-[var(--bg-surface)] text-[var(--text-muted)] ring-[var(--border-subtle)] hover:text-[var(--text-primary)]'
@@ -717,43 +676,129 @@ export const MetronomePanel: React.FC<MetronomePanelProps> = ({
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => setShowMoreMeters((v) => !v)}
+                  aria-expanded={showMoreMeters}
+                  className={`inline-flex items-center gap-0.5 rounded-full px-2.5 py-1.5 text-xs font-bold tabular-nums ring-1 ${
+                    otherMeterActive
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] ring-[var(--accent)]'
+                      : 'bg-[var(--bg-surface)] text-[var(--text-muted)] ring-[var(--border-subtle)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {otherMeterActive ? otherMeterLabel : 'More'}
+                  <ChevronDown
+                    className={`h-3 w-3 transition-transform ${showMoreMeters ? 'rotate-180' : ''}`}
+                  />
+                </button>
               </div>
 
-              {/* Compound meters: click the dotted beats or every eighth */}
+              {/* Compound meters: feel it in big dotted beats or click every eighth */}
               {compound && (
-                <div className="flex flex-col gap-1">
-                  <span className="text-[11px] font-semibold text-[var(--text-muted)]">Count in</span>
-                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-[var(--bg-elevated)] p-0.5">
-                    {(['grouped', 'each'] as const).map((c) => (
-                      <button
-                        key={c}
-                        type="button"
-                        onClick={() => onConfigChange(withCount(safeConfig, c))}
-                        aria-pressed={count === c}
-                        className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold ${
-                          count === c
-                            ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        {c === 'grouped'
-                          ? `${meter.top / 3} beats (${meter.bottom === 8 ? '♩.' : '♪.'})`
-                          : `${meter.top} ${meter.bottom === 8 ? 'eighths (♪)' : '16ths'}`}
-                      </button>
-                    ))}
-                  </div>
-                  <span className="text-[10px] leading-snug text-[var(--text-muted)]">
-                    {count === 'grouped'
-                      ? `Big clicks on each of the ${meter.top / 3} beats with soft clicks for the notes in between. The tempo is in dotted beats.`
-                      : 'A click on every note, accented at the start of each group of three. The tempo is in single notes.'}
-                  </span>
+                <div className="flex items-center justify-center gap-0.5 self-center rounded-full bg-[var(--bg-elevated)] p-0.5">
+                  {(['grouped', 'each'] as const).map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => onConfigChange(withCount(safeConfig, c))}
+                      aria-pressed={count === c}
+                      title={
+                        c === 'grouped'
+                          ? 'Click the big dotted beats, with soft clicks between. Tempo is in dotted beats.'
+                          : 'Click every note. Tempo is in single notes.'
+                      }
+                      className={`rounded-full px-3 py-1 text-[11px] font-semibold ${
+                        count === c
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {c === 'grouped'
+                        ? `In ${meter.top / 3} (${meter.bottom === 8 ? '♩.' : '♪.'})`
+                        : `In ${meter.top} (${meter.bottom === 8 ? '♪' : '16th'})`}
+                    </button>
+                  ))}
                 </div>
               )}
 
-              <span className="text-[11px] font-semibold text-[var(--text-muted)]">
-                Tap a beat: Accent → Normal → Silent
-              </span>
-              <div className="flex flex-wrap justify-center gap-2 py-1">
+              {/* Other time signatures: build any meter, plus less common presets */}
+              {showMoreMeters && (
+                <div className="flex flex-col gap-2 rounded-xl bg-[var(--bg-surface)] p-2">
+                  <div className="flex items-center justify-center gap-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setMeter({ ...meter, top: meter.top - 1 })}
+                          disabled={meter.top <= METER_TOP_MIN}
+                          aria-label="Fewer beats per measure"
+                          className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--bg-elevated)] text-xs font-bold disabled:opacity-35"
+                        >
+                          <Minus className="h-3 w-3" />
+                        </button>
+                        <span
+                          aria-label="Time signature"
+                          className="min-w-10 text-center text-base font-bold tabular-nums"
+                        >
+                          {meter.top}/{meter.bottom}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setMeter({ ...meter, top: meter.top + 1 })}
+                          disabled={meter.top >= METER_TOP_MAX}
+                          aria-label="More beats per measure"
+                          className="flex h-7 w-7 items-center justify-center rounded-md bg-[var(--bg-elevated)] text-xs font-bold disabled:opacity-35"
+                        >
+                          <Plus className="h-3 w-3" />
+                        </button>
+                      </div>
+                      <div
+                        role="group"
+                        aria-label="Note that gets the beat"
+                        className="flex items-center gap-0.5 rounded-lg bg-[var(--bg-elevated)] p-0.5"
+                      >
+                        {METER_BOTTOMS.map((b) => (
+                          <button
+                            key={b}
+                            type="button"
+                            onClick={() => setMeter({ top: meter.top, bottom: b })}
+                            aria-pressed={meter.bottom === b}
+                            className={`min-w-6 rounded-md px-1 py-0.5 text-[11px] font-semibold tabular-nums ${
+                              meter.bottom === b
+                                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {b}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap justify-center gap-1">
+                    {MORE_PRESETS.map((p) => {
+                      const active = presetActive(p);
+                      return (
+                        <button
+                          key={p.label}
+                          type="button"
+                          onClick={() => applyPreset(p)}
+                          aria-pressed={active}
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ${
+                            active
+                              ? 'bg-[var(--accent)] text-[var(--accent-fg)] ring-[var(--accent)]'
+                              : 'bg-[var(--bg-canvas)] text-[var(--text-muted)] ring-[var(--border-subtle)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap justify-center gap-2 pt-1">
                 {safeConfig.beatPattern.map((accent, idx) => {
                   const lit = running && activeBeat === idx;
                   return (
@@ -780,6 +825,9 @@ export const MetronomePanel: React.FC<MetronomePanelProps> = ({
                   );
                 })}
               </div>
+              <p className="text-center text-[10px] text-[var(--text-muted)]">
+                Tap a beat to accent or silence it
+              </p>
             </div>
 
             {/* Sound, Subdivisions, Volume & Visual Flash */}
