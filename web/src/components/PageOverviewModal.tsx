@@ -92,6 +92,9 @@ export const PageOverviewModal: React.FC<PageOverviewModalProps> = ({
     if (!dialog) return;
     if (open && !dialog.open) {
       dialog.showModal();
+      // showModal() focuses the first control, the "Scroll to page" box, which pops up the
+      // iPad keyboard over half the pages. Focus the window itself; the box takes a tap.
+      dialog.focus({ preventScroll: true });
       setJumpDraft('');
       requestAnimationFrame(() => {
         const scroller = scrollRef.current;
@@ -288,8 +291,9 @@ export const PageOverviewModal: React.FC<PageOverviewModalProps> = ({
       ref={dialogRef}
       {...({ closedby: 'any' } as Record<string, string>)}
       aria-labelledby="page-overview-title"
+      tabIndex={-1}
       onClose={onClose}
-      className="folio-dialog !max-h-[94vh] !max-w-[min(96vw,1240px)]"
+      className="folio-dialog !max-h-[94vh] !max-w-[min(96vw,1240px)] outline-none"
     >
       {open && (
         <div
