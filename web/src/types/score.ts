@@ -203,6 +203,16 @@ export interface PlaylistRecord {
 export type MetronomeSound = 'woodblock' | 'mechanical' | 'click' | 'rimshot' | 'soft';
 export type BeatAccent = 'accent' | 'normal' | 'muted';
 
+/** 'grouped' clicks the dotted beats of a compound meter (12/8 in 4); 'each' clicks every note. */
+export type MeterCount = 'grouped' | 'each';
+
+export interface TimeSignature {
+  top: number;
+  bottom: number;
+  /** Only for compound meters such as 6/8, 9/8 and 12/8. */
+  count?: MeterCount;
+}
+
 export interface MetronomeConfig {
   bpm: number;
   beatsPerMeasure: number;
@@ -211,6 +221,8 @@ export interface MetronomeConfig {
   sound: MetronomeSound;
   volume: number;
   visualFlash: boolean;
+  /** Missing in configs saved before time signatures; see meterOf(). */
+  timeSignature?: TimeSignature;
 }
 
 export interface PracticeAttempt {
