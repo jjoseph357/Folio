@@ -10,6 +10,13 @@ import {
   METRONOME_MARK_MIN,
 } from '../services/scoreDetails';
 import { rememberUserTags, removeSavedTag } from '../storage/tagLibrary';
+import {
+  formatFileSize,
+  formatPageSize,
+  formatResolution,
+  getPdfFileInfo,
+  type PdfFileInfo,
+} from '../engine/pdfFileInfo';
 
 interface ScoreInfoModalProps {
   open: boolean;
@@ -55,6 +62,25 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
   // Shown in the footer when you try to close with changes that aren't saved yet.
   const [confirmClose, setConfirmClose] = useState(false);
   const filledCount = countDetails(cleanDetails(details));
+  // About the PDF itself, read in the background: null when it can't be read.
+  // Kept with the score it describes, so another score's never shows for a moment.
+  const [readFile, setReadFile] = useState<{ key: string; info: PdfFileInfo | null } | null>(
+    null,
+  );
+  const scoreId = open ? score?.id : undefined;
+  const pdfHash = score?.pdfHash;
+  const fileKey = `${scoreId}:${pdfHash ?? ''}`;
+  const fileInfo = readFile?.key === fileKey ? readFile.info : 'loading';
+  useEffect(() => {
+    if (!scoreId) return;
+    let current = true;
+    getPdfFileInfo(scoreId, pdfHash).then((info) => {
+      if (current) setReadFile({ key: `${scoreId}:${pdfHash ?? ''}`, info });
+    });
+    return () => {
+      current = false;
+    };
+  }, [scoreId, pdfHash]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -466,10 +492,25 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
           </div>
 
           {/* Read-only dates & page stats */}
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-xl bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[11px] text-[var(--text-muted)]">
-            <span>Added: {formatDate(score.addedAt)}</span>
-            <span>Last opened: {formatDate(score.lastOpenedAt)}</span>
-            <span>{score.pageCount === 1 ? '1 page' : `${score.pageCount} pages`}</span>
+          <div className="flex flex-col gap-1 rounded-xl bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[11px] text-[var(--text-muted)]">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+              <span>Added: {formatDate(score.addedAt)}</span>
+              <span>Last opened: {formatDate(score.lastOpenedAt)}</span>
+              <span>{score.pageCount === 1 ? '1 page' : `${score.pageCount} pages`}</span>
+            </div>
+            {fileInfo === 'loading' ? (
+              <span aria-live="polite">Reading the file…</span>
+            ) : (
+              fileInfo && (
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+                  <span>File: {formatFileSize(fileInfo.bytes)}</span>
+                  <span>
+                    Page: {formatPageSize(fileInfo.pageWidthPt, fileInfo.pageHeightPt)}
+                  </span>
+                  <span>Resolution: {formatResolution(fileInfo)}</span>
+                </div>
+              )
+            )}
           </div>
           </div>
 
