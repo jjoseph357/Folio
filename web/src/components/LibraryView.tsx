@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Check,
@@ -31,6 +31,7 @@ import type {
 import { getThemeLabel, type ThemeId } from '../themes/themes';
 import { AnnotatedThumbnail } from './AnnotatedThumbnail';
 import { InstallAppBanner } from './InstallAppBanner';
+import { LibraryOverview, type OverviewItem } from './LibraryOverview';
 
 type SortKey = 'lastOpened' | 'dateAdded' | 'title' | 'composer';
 
@@ -68,6 +69,19 @@ interface LibraryViewProps {
 }
 
 const RECENT_OPTIONS = [0, 4, 6, 8, 12, 20];
+
+// Where the library was scrolled to, so coming back from a score lands you where you left.
+let savedLibraryScrollY = 0;
+
+function isTypingTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  return el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+}
+
+function monthLabel(ts: number): string {
+  if (!ts) return 'Never';
+  return new Date(ts).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+}
 
 function bestBpmFor(score: ScoreRecord): number | null {
   let best = 0;
@@ -176,15 +190,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   };
 
-  const cardTouchLongPressProps = (score: ScoreRecord) => ({
+  const longPressProps = (onLongPress: () => void) => ({
     onTouchStart: () => {
-      if (selectMode) return;
       cardLongPressFiredRef.current = false;
       clearCardLongPress();
       cardLongPressRef.current = window.setTimeout(() => {
         cardLongPressFiredRef.current = true;
-        setActionSheetScoreId(score.id);
+        onLongPress();
       }, 450);
+    },
+    // iPadOS shows its own callout menu on a long press; ours replaces it.
+    onContextMenu: (e: React.MouseEvent) => {
+      if (cardLongPressFiredRef.current) e.preventDefault();
     },
     onTouchEnd: clearCardLongPress,
     onTouchMove: clearCardLongPress,
@@ -195,6 +212,44 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkPlaylistMenuOpen, setBulkPlaylistMenuOpen] = useState(false);
+  // The card a range starts from: the last one tapped in Select mode.
+  const selectAnchorRef = useRef<string | null>(null);
+
+  // Layout bits the sticky bars and the overview map need.
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const stickyBarRef = useRef<HTMLDivElement | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const [topInset, setTopInset] = useState(0);
+  const [headerHeight, setHeaderHeight] = useState(0);
+  const [overviewVisible, setOverviewVisible] = useState(false);
+
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    const bar = stickyBarRef.current;
+    if (!header) return;
+    const update = () => {
+      const h = header.offsetHeight;
+      setHeaderHeight(h);
+      setTopInset(h + (bar?.offsetHeight ?? 0));
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(header);
+    if (bar) ro.observe(bar);
+    return () => ro.disconnect();
+  }, [scores.length > 0]);
+
+  // Come back to the same spot in the library after reading a score.
+  useLayoutEffect(() => {
+    if (savedLibraryScrollY > 0) window.scrollTo(0, savedLibraryScrollY);
+    const onScroll = () => {
+      if (rootRef.current?.isConnected) savedLibraryScrollY = window.scrollY;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   const recentScores = useMemo(() => {
     if (settings.recentLimit <= 0) return [];
@@ -286,6 +341,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   );
 
   const toggleSelected = (id: string) => {
+    selectAnchorRef.current = id;
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -294,11 +350,105 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     });
   };
 
-  const exitSelectMode = () => {
+  /** Selects every score between the last one tapped and this one, in on-screen order. */
+  const selectRangeTo = (id: string) => {
+    const anchor = selectAnchorRef.current;
+    const from = anchor ? filtered.findIndex((s) => s.id === anchor) : -1;
+    const to = filtered.findIndex((s) => s.id === id);
+    if (from < 0 || to < 0) {
+      toggleSelected(id);
+      return;
+    }
+    const [a, b] = from < to ? [from, to] : [to, from];
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (let i = a; i <= b; i++) next.add(filtered[i].id);
+      return next;
+    });
+    selectAnchorRef.current = id;
+  };
+
+  /** Starts Select mode right where you are, with this score already picked. */
+  const startSelecting = (id?: string) => {
+    setSelectMode(true);
+    setPlaylistPickerScoreId(null);
+    if (id) {
+      selectAnchorRef.current = id;
+      setSelectedIds(new Set([id]));
+    }
+  };
+
+  const exitSelectMode = useCallback(() => {
     setSelectMode(false);
     setSelectedIds(new Set());
     setBulkPlaylistMenuOpen(false);
-  };
+    selectAnchorRef.current = null;
+  }, []);
+
+  // Keyboard shortcuts: / to search, Esc to stop selecting, Cmd/Ctrl+A to select all.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return;
+      const typing = isTypingTarget(e.target);
+      if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      } else if (e.key === 'Escape' && selectMode) {
+        e.preventDefault();
+        exitSelectMode();
+      } else if (
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === 'a' &&
+        selectMode &&
+        !typing
+      ) {
+        e.preventDefault();
+        setSelectedIds(new Set(filtered.map((s) => s.id)));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectMode, filtered, exitSelectMode]);
+
+  // Scores that drop out of view (search, filters) drop out of the selection too, so an
+  // action never touches something you can't see.
+  useEffect(() => {
+    if (!selectMode) return;
+    const visible = new Set(filtered.map((s) => s.id));
+    setSelectedIds((prev) => {
+      const kept = [...prev].filter((id) => visible.has(id));
+      return kept.length === prev.size ? prev : new Set(kept);
+    });
+  }, [filtered, selectMode]);
+
+  // Group headings for the overview map: letters, composers or months, by sort.
+  const overviewItems = useMemo<OverviewItem[]>(() => {
+    let prev = '';
+    return filtered.map((s) => {
+      let group: string;
+      if (sortBy === 'title') {
+        const ch = s.title.trim().charAt(0).toUpperCase();
+        group = /[A-Z]/.test(ch) ? ch : '#';
+      } else if (sortBy === 'composer') {
+        group = s.composer.trim() || 'Unknown Composer';
+      } else if (sortBy === 'dateAdded') {
+        group = monthLabel(s.addedAt);
+      } else {
+        group = monthLabel(s.lastOpenedAt);
+      }
+      const landmark = group !== prev ? group : undefined;
+      prev = group;
+      return {
+        id: s.id,
+        title: s.title,
+        thumb: s.thumbnailDataUrl,
+        selected: selectedIds.has(s.id),
+        favorite: s.favorite,
+        landmark,
+      };
+    });
+  }, [filtered, sortBy, selectedIds]);
 
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
@@ -323,6 +473,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return (
       <article
         key={score.id}
+        data-score-id={score.id}
         className={`score-card group relative flex flex-col overflow-hidden rounded-2xl border bg-[var(--bg-surface)] shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:shadow-lg ${
           isSelected
             ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
@@ -331,20 +482,34 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       >
         <button
           type="button"
-          {...cardTouchLongPressProps(score)}
+          {...longPressProps(() => {
+            // Press and hold: start selecting with this score, or, already selecting,
+            // pick everything from the last score you tapped up to this one.
+            if (selectMode) selectRangeTo(score.id);
+            else startSelecting(score.id);
+          })}
           onPointerEnter={() => {
             if (!selectMode) onWarmScore(score);
           }}
           onPointerDown={() => {
             if (!selectMode) onWarmScore(score);
           }}
-          onClick={() => {
+          onClick={(e) => {
             if (cardLongPressFiredRef.current) {
               cardLongPressFiredRef.current = false;
               return;
             }
-            if (selectMode) toggleSelected(score.id);
-            else onOpenScore(score.id);
+            if (e.shiftKey) {
+              if (selectMode) selectRangeTo(score.id);
+              else startSelecting(score.id);
+            } else if (e.metaKey || e.ctrlKey) {
+              if (selectMode) toggleSelected(score.id);
+              else startSelecting(score.id);
+            } else if (selectMode) {
+              toggleSelected(score.id);
+            } else {
+              onOpenScore(score.id);
+            }
           }}
           className="flex flex-1 flex-col text-left"
         >
@@ -582,10 +747,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         if (playlistPickerScoreId) setPlaylistPickerScoreId(null);
         if (bulkPlaylistMenuOpen) setBulkPlaylistMenuOpen(false);
       }}
+      ref={rootRef}
       className="relative flex min-h-full flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
     >
       {/* Compact single-row header */}
-      <header className="safe-pt sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+      <header ref={headerRef} className="safe-pt sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
         <div className="flex h-15 items-center justify-between gap-3 px-4 sm:px-6">
         <div className="flex shrink-0 items-center gap-2">
           <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm">
@@ -597,10 +763,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         <div className="relative flex-1 max-w-md">
           <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
+            ref={searchRef}
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search title, composer, arranger, tag…"
+            placeholder="Search title, composer, arranger, tag…  ( / )"
             aria-label="Search library"
             className="w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 pr-4 pl-10 text-sm outline-none transition-colors focus:border-[var(--accent)]"
           />
@@ -689,7 +856,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
       )}
 
-      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 pb-24 sm:px-6">
+      <main
+        className={`mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 pb-24 sm:px-6 ${
+          overviewVisible ? 'sm:pr-[72px]' : ''
+        }`}
+      >
         <InstallAppBanner />
 
         {/* Recently Played Shelf with Friendly "Show" Size Control */}
@@ -731,7 +902,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   >
                     <button
                       type="button"
-                      {...cardTouchLongPressProps(score)}
+                      {...longPressProps(() => setActionSheetScoreId(score.id))}
                       onPointerEnter={() => onWarmScore(score)}
                       onPointerDown={() => onWarmScore(score)}
                       onClick={() => {
@@ -786,14 +957,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </section>
         )}
 
-        {/* Collections (All / Favorites / Playlists) + Select + Sort Bar */}
-        <section className="flex flex-col gap-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
+        {/* Collections (All / Favorites / Playlists) + Select + Sort Bar. It sticks under the
+            header so Select, filters and sort stay in reach wherever you've scrolled to. */}
+          <div
+            ref={stickyBarRef}
+            className="sticky z-20 -mx-4 flex items-center justify-between gap-2 bg-[var(--bg-canvas)]/95 px-4 py-2 backdrop-blur-md sm:-mx-6 sm:px-6"
+            style={{ top: headerHeight }}
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]">
               <button
                 type="button"
                 onClick={() => setCollection('all')}
-                className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
                   collection === 'all'
                     ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                     : 'bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
@@ -805,7 +980,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <button
                 type="button"
                 onClick={() => setCollection('favorites')}
-                className={`inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
                   collection === 'favorites'
                     ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                     : 'bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
@@ -821,7 +996,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 return (
                   <span
                     key={pl.id}
-                    className={`inline-flex items-center rounded-full text-xs font-semibold transition-colors ${
+                    className={`inline-flex shrink-0 items-center rounded-full text-xs font-semibold transition-colors ${
                       active
                         ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                         : 'bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
@@ -854,7 +1029,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {creatingPlaylist ? (
                 <form
                   onSubmit={handleAddPlaylist}
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-surface)] px-2 py-0.5 ring-1 ring-[var(--accent)]"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--bg-surface)] px-2 py-0.5 ring-1 ring-[var(--accent)]"
                 >
                   <input
                     type="text"
@@ -885,21 +1060,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setCreatingPlaylist(true)}
-                  className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-dashed border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
                 >
                   <Plus className="h-3.5 w-3.5" /> Playlist
                 </button>
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               {filtered.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
                     if (selectMode) exitSelectMode();
-                    else setSelectMode(true);
+                    else startSelecting();
                   }}
+                  title={selectMode ? 'Done selecting (Esc)' : 'Select scores (or press and hold one)'}
                   className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
                     selectMode
                       ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
@@ -926,7 +1102,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
 
           {allTags.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <div className="-mt-4 flex items-center gap-1.5 overflow-x-auto pb-0.5">
               <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
               {selectedTag && (
                 <button
@@ -951,7 +1127,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 ))}
             </div>
           )}
-        </section>
 
         {/* Thumbnail-First Sheet Music Grid */}
         {filtered.length === 0 ? (
@@ -990,7 +1165,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
           </div>
         ) : composerGroups ? (
-          <div className="flex flex-col gap-7">
+          <div ref={gridRef} className="flex flex-col gap-7">
             {composerGroups.map((group) => (
               <section key={group.label} className="flex flex-col gap-3">
                 <div className="flex items-center gap-3">
@@ -1009,7 +1184,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+          <div
+            ref={gridRef}
+            className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5"
+          >
             {filtered.map(renderScoreCard)}
           </div>
         )}
@@ -1025,16 +1203,40 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </footer>
       </main>
 
+      {filtered.length > 0 && (
+        <LibraryOverview
+          items={overviewItems}
+          gridRef={gridRef}
+          topInset={topInset}
+          bottomInset={selectMode ? 64 : 0}
+          onVisibleChange={setOverviewVisible}
+        />
+      )}
+
       {/* Floating Multi-Select Bulk Action Bar */}
       {selectMode && (
         <div
           onClick={(e) => e.stopPropagation()}
           className="fixed inset-x-0 bottom-4 z-40 flex justify-center px-3"
         >
-          <div className="relative flex flex-wrap items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 py-2 shadow-[0_14px_40px_rgba(0,0,0,0.34)] backdrop-blur-md">
-            <span className="text-xs font-semibold">
+          <div className="relative flex flex-wrap items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 py-2 pr-4 pl-2 shadow-[0_14px_40px_rgba(0,0,0,0.34)] backdrop-blur-md">
+            <button
+              type="button"
+              onClick={exitSelectMode}
+              title="Done selecting (Esc)"
+              aria-label="Done selecting"
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--bg-elevated)] hover:opacity-85"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+            <span className="text-xs font-semibold" aria-live="polite">
               {selectedScores.length} selected
             </span>
+            {selectedScores.length <= 1 && filtered.length > 2 && (
+              <span className="hidden text-[11px] text-[var(--text-muted)] lg:inline">
+                Hold or Shift-click another to select a range
+              </span>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -1155,6 +1357,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
 
             <div className="mt-2 flex flex-col gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionSheetScore;
+                  setActionSheetScoreId(null);
+                  if (filtered.some((s) => s.id === target.id)) startSelecting(target.id);
+                  else startSelecting();
+                }}
+                className="flex h-11 items-center gap-3 rounded-xl px-3 text-left text-sm font-medium transition-colors hover:bg-[var(--bg-elevated)] active:scale-[0.99]"
+              >
+                <CheckSquare className="h-4 w-4 text-[var(--text-muted)]" />
+                <span>Select</span>
+                <span className="ml-auto text-[11px] text-[var(--text-muted)]">or press and hold a score</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => onToggleFavorite(actionSheetScore)}
