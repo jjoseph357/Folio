@@ -238,7 +238,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
           ref={fileInputRef}
           type="file"
           multiple
-          accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,.folio,application/json"
+          accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,.folio,.foliolib,.folio-backup,application/json"
           onChange={(e) => handleFilesSelected(e.target.files)}
           className="hidden"
         />
@@ -251,7 +251,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
           <Upload className="h-6 w-6 text-[var(--accent)]" />
           <span className="text-sm font-medium">
             {files.length === 0
-              ? 'Select Multiple PDFs, Images, or .folio Files'
+              ? 'Select PDFs, Images, .folio Files, or a .foliolib Backup'
               : `${files.length} file${files.length === 1 ? '' : 's'} queued · Click to add more`}
           </span>
           <span className="text-xs text-[var(--text-muted)]">
@@ -264,7 +264,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
             {files.map((f, idx) => {
               const lower = f.name.toLowerCase();
               const isImg = f.type.startsWith('image/');
-              const isFolio = lower.endsWith('.folio');
+              const isFolio = /\.(folio|foliolib|folio-backup)$/.test(lower);
               return (
                 <div
                   key={`${f.name}-${idx}`}

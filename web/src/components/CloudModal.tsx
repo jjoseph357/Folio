@@ -488,7 +488,7 @@ export const CloudModal: React.FC<CloudModalProps> = ({
                 ref={filePickerRef}
                 type="file"
                 multiple
-                accept=".pdf,image/*,.folio"
+                accept=".pdf,image/*,.folio,.foliolib,.folio-backup"
                 className="hidden"
                 onChange={async (e) => {
                   if (e.target.files && e.target.files.length > 0) {
