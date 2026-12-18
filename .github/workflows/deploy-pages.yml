@@ -29,12 +29,40 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
 
+      # Pinned so a new wasm-pack release can't change the build unannounced.
       - name: Install wasm-pack
         uses: jetli/wasm-pack-action@v0.4.0
+        with:
+          version: v0.15.2
 
+      # wasm-pack downloads wasm-bindgen and wasm-opt from GitHub releases on
+      # every run; cache them so most builds don't need the network at all.
+      - name: Cache wasm-pack tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/.wasm-pack
+          key: wasm-pack-tools-${{ runner.os }}-v0.15.2-${{ hashFiles('Cargo.lock') }}
+          restore-keys: wasm-pack-tools-${{ runner.os }}-v0.15.2-
+
+      # Retry because those downloads occasionally fail, and surface the real
+      # error as an annotation (run logs need a GitHub sign-in; annotations don't).
       - name: Build Rust WASM engine
         working-directory: crates/folio-wasm
-        run: wasm-pack build --target web --release --out-dir ../../web/src/wasm-pkg
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if wasm-pack build --target web --release --out-dir ../../web/src/wasm-pkg 2>&1 | tee "$RUNNER_TEMP/wasm-pack.log"; then
+              exit 0
+            fi
+            msg=$(tail -n 8 "$RUNNER_TEMP/wasm-pack.log" | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning title=wasm-pack attempt $attempt failed, retrying::$msg"
+              sleep $((attempt * 15))
+            else
+              echo "::error title=wasm-pack failed 3 times::$msg"
+            fi
+          done
+          exit 1
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
