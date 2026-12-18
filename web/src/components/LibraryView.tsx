@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  ArrowUpDown,
   Check,
   CheckSquare,
   Clock,
@@ -124,6 +125,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onQuickDropFiles,
 }) => {
   const [query, setQuery] = useState('');
+  // Phones: search opens as a full-width field over the header instead of a cramped box.
+  const [phoneSearchOpen, setPhoneSearchOpen] = useState(false);
   const [collection, setCollection] = useState<'all' | 'favorites' | string>('all');
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<SortKey>(() => {
@@ -752,16 +755,68 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     >
       {/* Compact single-row header */}
       <header ref={headerRef} className="safe-pt sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-        <div className="flex h-15 items-center justify-between gap-3 px-4 sm:px-6">
+        <div className="relative flex h-15 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
         <div className="flex shrink-0 items-center gap-2">
           <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm">
             <FileMusic className="h-4 w-4" />
           </div>
-          <span className="text-base font-semibold tracking-tight">Folio</span>
+          <span className="hidden text-base font-semibold tracking-tight sm:inline">Folio</span>
         </div>
 
-        <div className="relative flex-1 max-w-md">
-          <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+        <div className="flex flex-1 justify-end sm:hidden">
+          <button
+            type="button"
+            onClick={() => setPhoneSearchOpen(true)}
+            aria-label="Search library"
+            className={`relative flex h-8 w-8 items-center justify-center rounded-full border bg-[var(--bg-surface)] ${
+              query ? 'border-[var(--accent)] text-[var(--accent)]' : 'border-[var(--border-subtle)]'
+            }`}
+          >
+            <Search className="h-4 w-4" />
+          </button>
+        </div>
+
+        {phoneSearchOpen && (
+          <div className="absolute inset-0 z-10 flex items-center gap-2 bg-[var(--bg-canvas)] px-3 sm:hidden">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+              <input
+                type="search"
+                autoFocus
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                }}
+                placeholder="Search title, composer, tag…"
+                aria-label="Search library"
+                className="w-full rounded-full border border-[var(--accent)] bg-[var(--bg-surface)] py-1.5 pr-3 pl-9 text-base outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
+                setPhoneSearchOpen(false);
+              }}
+              className="shrink-0 px-1 text-sm font-medium text-[var(--accent)]"
+            >
+              Cancel
+            </button>
+            {query && (
+              <button
+                type="button"
+                onClick={() => setPhoneSearchOpen(false)}
+                className="shrink-0 rounded-full bg-[var(--accent)] px-3 py-1 text-sm font-semibold text-[var(--accent-fg)]"
+              >
+                Done
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="relative hidden min-w-0 max-w-md flex-1 sm:block">
+          <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 sm:left-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
             ref={searchRef}
             type="search"
@@ -769,17 +824,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search title, composer, arranger, tag…  ( / )"
             aria-label="Search library"
-            className="w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 pr-4 pl-10 text-sm outline-none transition-colors focus:border-[var(--accent)]"
+            className="w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 pr-3 pl-9 text-sm outline-none sm:pr-4 sm:pl-10 transition-colors focus:border-[var(--accent)]"
           />
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           <button
             type="button"
             onClick={onOpenImslp}
             title="Search IMSLP Public Domain Catalog"
             aria-label="IMSLP Catalog"
-            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium hover:bg-[var(--bg-elevated)]"
+            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs sm:h-9 sm:px-3 font-medium hover:bg-[var(--bg-elevated)]"
           >
             <Library className="h-3.5 w-3.5 text-[var(--accent)]" />
             <span className="hidden md:inline">IMSLP</span>
@@ -790,7 +845,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onClick={onOpenCloud}
             title="Google Drive & Dropbox"
             aria-label="Cloud Sources"
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]"
+            className="flex h-8 w-8 items-center justify-center rounded-full sm:h-9 sm:w-9 border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]"
           >
             <Cloud className="h-4 w-4" />
           </button>
@@ -800,7 +855,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onClick={onOpenBackup}
             title="Transfer & Backup Entire Library"
             aria-label="Transfer and Backup Library"
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]"
+            className="flex h-8 w-8 items-center justify-center rounded-full sm:h-9 sm:w-9 border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]"
           >
             <ArrowLeftRight className="h-4 w-4" />
           </button>
@@ -810,7 +865,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onClick={onOpenSocial}
             title="Friends & Shared Scores"
             aria-label="Friends & Shared Scores"
-            className="relative flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]"
+            className="relative flex h-8 w-8 items-center justify-center rounded-full sm:h-9 sm:w-9 border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]"
           >
             <Users className="h-4 w-4" />
             {(inboxCount > 0 || onlineFriendsCount > 0 || serverOnline) && (
@@ -831,7 +886,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onClick={onOpenThemes}
             title={`Theme: ${getThemeLabel(theme)}`}
             aria-label="Browse & choose color theme"
-            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium hover:bg-[var(--bg-elevated)]"
+            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs sm:h-9 sm:px-3 font-medium hover:bg-[var(--bg-elevated)]"
           >
             <Palette className="h-3.5 w-3.5 text-[var(--accent)]" />
             <span className="hidden lg:inline">{getThemeLabel(theme)}</span>
@@ -840,7 +895,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <button
             type="button"
             onClick={onOpenImport}
-            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-fg)] shadow-xs transition-opacity hover:opacity-90"
+            className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--accent)] px-2.5 sm:h-9 sm:px-3.5 text-xs font-semibold text-[var(--accent-fg)] shadow-xs transition-opacity hover:opacity-90"
           >
             <Plus className="h-4 w-4" />
             <span className="hidden sm:inline">Import</span>
@@ -1067,7 +1122,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               )}
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               {filtered.length > 0 && (
                 <button
                   type="button"
@@ -1076,28 +1131,37 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     else startSelecting();
                   }}
                   title={selectMode ? 'Done selecting (Esc)' : 'Select scores (or press and hold one)'}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  aria-label={selectMode ? 'Done selecting' : 'Select scores'}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold transition-colors sm:px-3 ${
                     selectMode
                       ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                       : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]'
                   }`}
                 >
                   <CheckSquare className="h-3.5 w-3.5" />
-                  {selectMode ? 'Done' : 'Select'}
+                  {/* Icon only on phones, so the collection chips keep their room */}
+                  <span className={selectMode ? '' : 'hidden sm:inline'}>
+                    {selectMode ? 'Done' : 'Select'}
+                  </span>
                 </button>
               )}
 
+              <span className="relative inline-flex">
+              {/* On phones the menu shrinks to an icon; tapping it still opens the native picker */}
+              <ArrowUpDown className="pointer-events-none absolute top-1/2 left-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 sm:hidden" />
               <select
                 aria-label="Sort scores"
+                title="Sort scores"
                 value={sortBy}
                 onChange={(e) => handleSortChange(e.target.value as SortKey)}
-                className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium outline-none"
+                className="h-8 w-8 appearance-none rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-transparent outline-none sm:w-auto sm:appearance-auto sm:px-3 sm:text-[var(--text-primary)] [&>option]:text-[var(--text-primary)]"
               >
                 <option value="lastOpened">Sort: Last Opened</option>
                 <option value="dateAdded">Sort: Date Added</option>
                 <option value="title">Sort: Title (A–Z)</option>
                 <option value="composer">Sort: Composer</option>
               </select>
+              </span>
             </div>
           </div>
 
@@ -1217,9 +1281,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {selectMode && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="fixed inset-x-0 bottom-4 z-40 flex justify-center px-3"
+          className="fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-40 flex justify-center px-3"
         >
-          <div className="relative flex flex-wrap items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 py-2 pr-4 pl-2 shadow-[0_14px_40px_rgba(0,0,0,0.34)] backdrop-blur-md">
+          <div className="relative flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1.5 rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 py-2 shadow-[0_14px_40px_rgba(0,0,0,0.34)] backdrop-blur-md sm:rounded-full sm:pr-4 sm:pl-2">
             <button
               type="button"
               onClick={exitSelectMode}
