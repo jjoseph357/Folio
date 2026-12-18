@@ -264,6 +264,19 @@ export async function addFriendByCode(
   return data.friend as FriendView;
 }
 
+/** Ends a friendship for both of you. Scores already sent stay where they are. */
+export async function removeFriend(userId: string, friendId: string): Promise<void> {
+  const res = await fetch(apiUrl('/api/friends/remove'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId, friendId }),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || 'Could not remove friend');
+  }
+}
+
 // What this tab last said it was showing, so a hidden tab's check-in can repeat it.
 let lastPlaying: PlayingStatus | null = null;
 

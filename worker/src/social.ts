@@ -319,6 +319,28 @@ export async function handleAddFriend(req: Request, db: D1Database): Promise<Res
 }
 
 /**
+ * POST /api/friends/remove: ends a friendship for both people, as adding one starts it for
+ * both. Neither sees the other any more or can send to them. Scores already sent are kept.
+ */
+export async function handleRemoveFriend(req: Request, db: D1Database): Promise<Response> {
+  const body = (await req.json().catch(() => ({}))) as { userId?: string; friendId?: string };
+  const userId = (body.userId ?? '').trim();
+  const friendId = (body.friendId ?? '').trim();
+  if (!userId || !friendId) {
+    return Response.json({ error: 'Missing userId or friendId' }, { status: 400 });
+  }
+  await db.batch([
+    db
+      .prepare('DELETE FROM friendships WHERE user_id = ? AND friend_id = ?')
+      .bind(userId, friendId),
+    db
+      .prepare('DELETE FROM friendships WHERE user_id = ? AND friend_id = ?')
+      .bind(friendId, userId),
+  ]);
+  return Response.json({ ok: true });
+}
+
+/**
  * POST /api/presence: what one open copy of Folio is showing. `closed` (sent as the page goes
  * away, possibly as a text/plain beacon) removes that copy.
  */

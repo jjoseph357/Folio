@@ -8,6 +8,7 @@ import {
 } from './imslp';
 import {
   handleAddFriend,
+  handleRemoveFriend,
   handleCreateShare,
   handleDismissShare,
   handleGetShareMeta,
@@ -96,6 +97,9 @@ export default {
       }
       if (method === 'POST' && path === '/api/friends/add') {
         return withCors(await handleAddFriend(request, env.DB));
+      }
+      if (method === 'POST' && path === '/api/friends/remove') {
+        return withCors(await handleRemoveFriend(request, env.DB));
       }
       if (method === 'POST' && path === '/api/presence') {
         return withCors(await handleUpdatePresence(request, env.DB, ctx));

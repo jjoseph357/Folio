@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import type { ImportStatus } from '../services/duplicates';
 import {
   Camera,
@@ -12,6 +12,7 @@ import {
   Music2,
   Pencil,
   StickyNote,
+  UserMinus,
   UserPlus,
   Users,
   Wifi,
@@ -23,6 +24,7 @@ import {
   dismissSharedScore,
   fetchSharedScore,
   loadFriendNotes,
+  removeFriend,
   saveFriendNote,
   syncProfile,
   type FriendView,
@@ -105,7 +107,22 @@ export const SocialModal: React.FC<SocialModalProps> = ({
   const [dismissingId, setDismissingId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const list = useFriendList(friends, open, friendNotes);
+  // Friends just removed, hidden at once while the list catches up.
+  const [removedIds, setRemovedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const shownFriends = useMemo(
+    () => (removedIds.size === 0 ? friends : friends.filter((f) => !removedIds.has(f.userId))),
+    [friends, removedIds],
+  );
+  // Once the list no longer has them, forget them, so adding them again later shows them.
+  useEffect(() => {
+    if (removedIds.size === 0) return;
+    const still = [...removedIds].filter((id) => friends.some((f) => f.userId === id));
+    if (still.length !== removedIds.size) setRemovedIds(new Set(still));
+  }, [friends, removedIds]);
+  const list = useFriendList(shownFriends, open, friendNotes);
   const [showQr, setShowQr] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -131,6 +148,7 @@ export const SocialModal: React.FC<SocialModalProps> = ({
       setError(null);
       setStatusMsg(null);
       setShowQr(false);
+      setConfirmRemoveId(null);
       dialog.showModal();
     } else if (!open && dialog.open) {
       dialog.close();
@@ -187,6 +205,23 @@ export const SocialModal: React.FC<SocialModalProps> = ({
     setNoteDraft('');
   };
 
+  const handleRemoveFriend = async (friend: FriendView) => {
+    const name = friend.displayName.trim() || friend.friendCode;
+    setRemoveError(null);
+    setRemovingId(friend.userId);
+    try {
+      await removeFriend(identity.userId, friend.userId);
+      setRemovedIds((prev) => new Set(prev).add(friend.userId));
+      setConfirmRemoveId(null);
+      flashStatus(`Removed ${name} from your friends`);
+      onRefreshSocial().catch(() => undefined);
+    } catch {
+      setRemoveError(`Couldn't remove ${name}. Check your connection and try again.`);
+    } finally {
+      setRemovingId(null);
+    }
+  };
+
   /** Adds a friend from a typed, pasted or scanned code or invite link. */
   const addFriend = async (text: string): Promise<boolean> => {
     setError(null);
@@ -199,7 +234,7 @@ export const SocialModal: React.FC<SocialModalProps> = ({
       setError("That's your own friend code. Send it to a friend so they can add you.");
       return false;
     }
-    const existing = friends.find((f) => f.friendCode.toUpperCase() === code);
+    const existing = shownFriends.find((f) => f.friendCode.toUpperCase() === code);
     if (existing) {
       setFriendCodeInput('');
       flashStatus(`You're already friends with ${existing.displayName.trim() || code}`);
@@ -208,6 +243,12 @@ export const SocialModal: React.FC<SocialModalProps> = ({
     setAdding(true);
     try {
       const friend = await addFriendByCode(identity.userId, code);
+      setRemovedIds((prev) => {
+        if (!prev.has(friend.userId)) return prev;
+        const next = new Set(prev);
+        next.delete(friend.userId);
+        return next;
+      });
       setFriendCodeInput('');
       flashStatus(`Added ${friend.displayName.trim() || code} as a friend`);
       await onRefreshSocial();
@@ -661,11 +702,11 @@ export const SocialModal: React.FC<SocialModalProps> = ({
         {/* Friends List & Live "Currently Playing" */}
         <section className="flex flex-col gap-2">
           <h2 className="text-xs font-semibold text-[var(--text-muted)]">
-            Friends ({friends.length}
+            Friends ({shownFriends.length}
             {list.onlineCount > 0 ? ` · ${list.onlineCount} online` : ''})
           </h2>
           <FriendSearchBox list={list} />
-          {friends.length === 0 ? (
+          {shownFriends.length === 0 ? (
             <p className="rounded-xl bg-[var(--bg-canvas)] px-4 py-4 text-center text-xs text-[var(--text-muted)]">
               Share your friend code above to see what friends are playing live and swap annotated scores.
             </p>
@@ -674,6 +715,8 @@ export const SocialModal: React.FC<SocialModalProps> = ({
               {list.shown.map((f) => {
                 const note = friendNotes[f.userId] ?? '';
                 const isEditingNote = editingNoteId === f.userId;
+                const isConfirmingRemove = confirmRemoveId === f.userId;
+                const friendName = f.displayName.trim() || f.friendCode;
                 return (
                   <div
                     key={f.userId}
@@ -745,8 +788,64 @@ export const SocialModal: React.FC<SocialModalProps> = ({
                             <span>{note ? 'Edit note' : 'Add note'}</span>
                           </button>
                         )}
+                        {!isEditingNote && !isConfirmingRemove && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRemoveError(null);
+                              setConfirmRemoveId(f.userId);
+                            }}
+                            aria-label={`Remove ${friendName} from friends`}
+                            className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] font-medium text-[var(--text-muted)] transition-colors hover:bg-red-500/10 hover:text-red-500"
+                          >
+                            <UserMinus className="h-2.5 w-2.5" />
+                            <span>Remove</span>
+                          </button>
+                        )}
                       </div>
                     </div>
+
+                    {isConfirmingRemove && !isEditingNote && (
+                      <div
+                        role="group"
+                        aria-label={`Remove ${friendName}?`}
+                        className="flex flex-col gap-2 border-t border-[var(--border-subtle)] pt-2"
+                      >
+                        <p className="text-[11px] text-[var(--text-muted)]">
+                          Remove <span className="font-semibold text-[var(--text-primary)]">{friendName}</span>?
+                          You'll leave each other's friends lists and can't send each other scores. Scores
+                          already sent stay. You can add each other again with a friend code.
+                        </p>
+                        {removeError && (
+                          <p role="alert" className="text-[11px] font-medium text-red-500">
+                            {removeError}
+                          </p>
+                        )}
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={removingId === f.userId}
+                            onClick={() => handleRemoveFriend(f)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white active:scale-95 disabled:opacity-60"
+                          >
+                            {removingId === f.userId ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <UserMinus className="h-3 w-3" />
+                            )}
+                            Remove
+                          </button>
+                          <button
+                            type="button"
+                            autoFocus
+                            onClick={() => setConfirmRemoveId(null)}
+                            className="rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {isEditingNote && (
                       <form
