@@ -10,6 +10,8 @@ interface AnnotatedThumbnailProps {
   annotationsVisible?: boolean;
   pageNumber?: number;
   className?: string;
+  /** On screen from the start: load and draw it straight away rather than lazily. */
+  eager?: boolean;
 }
 
 /**
@@ -23,6 +25,7 @@ export const AnnotatedThumbnail: React.FC<AnnotatedThumbnailProps> = ({
   annotationsVisible = true,
   pageNumber = 1,
   className = '',
+  eager = false,
 }) => {
   const behindCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -84,8 +87,9 @@ export const AnnotatedThumbnail: React.FC<AnnotatedThumbnailProps> = ({
         <img
           src={src}
           alt={alt}
-          loading="lazy"
-          decoding="async"
+          loading={eager ? 'eager' : 'lazy'}
+          fetchPriority={eager ? 'high' : 'auto'}
+          decoding={eager ? 'sync' : 'async'}
           draggable={false}
           className="h-full w-full object-cover object-top"
         />

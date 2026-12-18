@@ -36,6 +36,8 @@ interface LibraryOverviewProps {
   bottomInset: number;
   /** Told whether the map is showing, so the grid can make room for it. */
   onVisibleChange?: (visible: boolean) => void;
+  /** Whether to draw thumbnails in the tiles yet (not in the library's first frame). */
+  thumbsReady?: boolean;
 }
 
 const RAIL_WIDTH = 46;
@@ -47,6 +49,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   topInset,
   bottomInset,
   onVisibleChange,
+  thumbsReady = true,
 }) => {
   const railRef = useRef<HTMLDivElement | null>(null);
   const [layout, setLayout] = useState<{
@@ -151,7 +154,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   const { tiles, gridTop, railHeight, scale } = layout;
   const winTop = (scrollY + topInset - gridTop) * scale;
   const winH = visibleH * scale;
-  const showThumbs = tiles.length > 0 && tiles[0].h >= 12 && tiles[0].w >= 9;
+  const showThumbs = thumbsReady && tiles.length > 0 && tiles[0].h >= 12 && tiles[0].w >= 9;
   const byId = new Map(items.map((it) => [it.id, it]));
 
   const jumpTo = (railY: number) => {

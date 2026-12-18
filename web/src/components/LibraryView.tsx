@@ -148,9 +148,21 @@ const savedLibraryView = {
 // The score last opened from the library. With "Last Opened" it jumps to the front once
 // you come back, so it's the one card not to line up on.
 let lastOpenedFromLibrary: string | null = null;
-// Cards drawn in the first frame (more than any screen shows), then per chunk after that.
-const FIRST_CARDS = 40;
-const CARD_CHUNK = 60;
+// Cards drawn in the first frame: a screenful (columns as the grid lays them out, rows
+// as tall as the smallest card), then a chunk per frame after that.
+function firstScreenCards(): number {
+  if (typeof window === 'undefined') return 24;
+  const w = window.innerWidth;
+  const cols = w >= 1280 ? 5 : w >= 1024 ? 4 : w >= 640 ? 3 : 2;
+  // A card is about its column width tall plus ~90px of text. Rounding the row count
+  // up covers a grid that starts near the top; the rest is built in the next frames.
+  const colW = (w - (w >= 640 ? 120 : 32) - 20 * (cols - 1)) / cols;
+  const rows = Math.max(2, Math.ceil(window.innerHeight / (colW + 90 + 20)));
+  return cols * rows;
+}
+const FIRST_CARDS = firstScreenCards();
+// Small enough that building a chunk fits in a frame with room to spare.
+const CARD_CHUNK = 16;
 
 function isTypingTarget(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
@@ -386,6 +398,8 @@ interface ScoreCardProps {
   hasPlaylists: boolean;
   /** The playlists, only while this card's playlist picker is open. */
   pickerPlaylists: PlaylistRecord[] | null;
+  /** In the first screenful: its thumbnail is drawn with the card, not after. */
+  eager: boolean;
   actions: React.RefObject<CardActions>;
 }
 
@@ -400,6 +414,7 @@ const ScoreCard = React.memo(function ScoreCard({
   selectMode,
   hasPlaylists,
   pickerPlaylists,
+  eager,
   actions: a,
 }: ScoreCardProps) {
   const pbBpm = bestBpmFor(score);
@@ -454,6 +469,7 @@ const ScoreCard = React.memo(function ScoreCard({
           <div className="h-full w-full overflow-hidden rounded-lg shadow-[0_2px_10px_rgba(0,0,0,0.08)] ring-1 ring-black/5">
             <AnnotatedThumbnail
               src={score.thumbnailDataUrl}
+              eager={eager}
               alt={`${score.title} first page preview`}
               annotations={score.annotations}
               annotationsVisible={score.annotationsVisible}
@@ -1038,12 +1054,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (selectedTag && !activeTag) setSelectedTag(null);
   }, [selectedTag, activeTag]);
 
-  // Searchable text per score, worked out once rather than on every keystroke.
-  const searchText = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const s of scores) map.set(s.id, scoreSearchText(s));
-    return map;
-  }, [scores]);
+  // Searchable text per score, worked out on the first search rather than on every
+  // keystroke (and not at all while the library opens).
+  const searchTextRef = useRef<{ scores: ScoreRecord[]; map: Map<string, string> } | null>(null);
+  const getSearchText = (all: ScoreRecord[]) => {
+    if (searchTextRef.current?.scores !== all) {
+      const map = new Map<string, string>();
+      for (const s of all) map.set(s.id, scoreSearchText(s));
+      searchTextRef.current = { scores: all, map };
+    }
+    return searchTextRef.current.map;
+  };
 
   // Who wrote each score, for the Composer sort: by surname, with "J.S. Bach" and
   // "Johann Sebastian Bach" as one person. Worked out over the whole library so a
@@ -1057,6 +1078,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const q = normalizeForSearch(query.trim());
     const pages = pageCountQuery(q);
     const matches = makeSearchMatcher(q);
+    const searchText = q && pages === null ? getSearchText(scores) : null;
     const list = scores.filter((s) => {
       if (collection === 'favorites' && !s.favorite) return false;
       if (
@@ -1071,7 +1093,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       }
       if (!q) return true;
       if (pages !== null) return s.pageCount === pages;
-      const text = searchText.get(s.id) ?? '';
+      const text = searchText?.get(s.id) ?? '';
       return matches(text);
     });
 
@@ -1119,7 +1141,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           return dir * (b.lastOpenedAt - a.lastOpenedAt) || byTitle(a, b);
       }
     });
-  }, [scores, collection, activeTag, query, sortBy, reversed, searchText, composerGroups]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- getSearchText is a cache over `scores`
+  }, [scores, collection, activeTag, query, sortBy, reversed, composerGroups]);
 
   // Sorted by composer, the grid is split into a section per composer.
   const sortGroups = useMemo(() => {
@@ -1137,6 +1160,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   // How many cards are drawn so far (see renderScoreCard), and the stretch around the card
   // we're coming back to, which is drawn from the first frame so it can be lined up.
   const [mountedCards, setMountedCards] = useState(FIRST_CARDS);
+  // The overview map's little thumbnails wait until the cards have painted: the map is
+  // for moving around, so it never holds up the first look at the library.
+  const [railReady, setRailReady] = useState(false);
+  const allCardsBuilt = mountedCards >= filtered.length;
+  useEffect(() => {
+    if (railReady || !allCardsBuilt) return;
+    if (typeof requestIdleCallback === 'function') {
+      const id = requestIdleCallback(() => setRailReady(true), { timeout: 1000 });
+      return () => cancelIdleCallback(id);
+    }
+    const timer = window.setTimeout(() => setRailReady(true), 50);
+    return () => window.clearTimeout(timer);
+  }, [railReady, allCardsBuilt]);
   // Cards built in the last frame stay built; when a search or filter brings back many
   // that aren't, they fill in the same way as at the start (clearing a search over a
   // big library would otherwise build hundreds of cards in one go).
@@ -1409,6 +1445,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         selectMode={selectMode}
         hasPlaylists={playlists.length > 0}
         pickerPlaylists={playlistPickerScoreId === score.id ? playlists : null}
+        eager={i < FIRST_CARDS}
         actions={cardActions}
       />
     );
@@ -1658,13 +1695,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           return;
                         }
                         lastOpenedFromLibrary = score.id;
-              onOpenScore(score.id);
+                        onOpenScore(score.id);
                       }}
                       className="flex flex-1 touch-manipulation flex-col text-left select-none [-webkit-touch-callout:none]"
                     >
                       <div className="relative aspect-[3/4] w-full overflow-hidden">
                         <AnnotatedThumbnail
                           src={score.thumbnailDataUrl}
+                          eager
                           alt=""
                           annotations={score.annotations}
                           annotationsVisible={score.annotationsVisible}
@@ -2010,6 +2048,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       {filtered.length > 0 && (
         <LibraryOverview
+          thumbsReady={railReady}
           items={overviewItems}
           gridRef={gridRef}
           topInset={topInset}

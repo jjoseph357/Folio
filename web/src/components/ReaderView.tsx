@@ -2055,6 +2055,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <PageCanvas
                 key={slotIdx}
                 pageNumber={slot.pageNumber}
+                previewSrc={slot.pageNumber === 1 ? score.thumbnailDataUrl : undefined}
                 engine={engine}
                 docReady={docReady}
                 targetCssWidth={pageTargetW}

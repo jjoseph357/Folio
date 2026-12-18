@@ -68,10 +68,13 @@ interface PageCanvasProps {
   onRequestPlaceJump: (pageNumber: number, x: number, y: number) => void;
   onEditJump: (marker: JumpMarker) => void;
   onMoveJump: (id: string, x: number, y: number) => void;
+  /** Shown until the page's own bitmap arrives, so a score never opens on a blank page. */
+  previewSrc?: string;
 }
 
 export const PageCanvas: React.FC<PageCanvasProps> = ({
   pageNumber,
+  previewSrc,
   engine,
   docReady,
   targetCssWidth,
@@ -696,6 +699,15 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         ref={pdfCanvasRef}
         className="pointer-events-none absolute inset-0 h-full w-full"
       />
+      {!displayPage && previewSrc && (
+        <img
+          src={previewSrc}
+          alt=""
+          draggable={false}
+          decoding="sync"
+          className="pointer-events-none absolute inset-0 h-full w-full object-contain"
+        />
+      )}
 
       {/* Layer 2a: Committed Vector Ink (Behind Notes — mounted ONLY on pages with behind-notes strokes) */}
       {hasBehindStrokes && (
