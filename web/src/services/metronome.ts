@@ -52,18 +52,47 @@ export class MetronomeEngine {
   private ctx: AudioContext | null = null;
   private schedulerId: number | null = null;
   private nextNoteTime = 0;
-  private currentStep = 0;
   private running = false;
+  /** The latest settings from the panel. Sound and volume apply at once. */
   private config: MetronomeConfig;
+  /**
+   * The beats, subdivision, accents and tempo being played. They change only on a beat, so the
+   * measure never loses its place when settings change mid-play.
+   */
+  private active: MetronomeConfig;
+  /** Where the next click falls: beat in the measure, and click within that beat. */
+  private beat = 0;
+  private sub = 0;
   private onTick: (info: MetronomeTickInfo) => void;
 
   constructor(config: MetronomeConfig, onTick: (info: MetronomeTickInfo) => void) {
     this.config = config;
+    this.active = config;
     this.onTick = onTick;
   }
 
   updateConfig(config: MetronomeConfig): void {
     this.config = config;
+    if (!this.running) this.active = config;
+  }
+
+  /**
+   * At a beat, takes up the latest settings and works out where the next beat falls in them.
+   * Switching a compound meter between dotted beats and every note (4 ↔ 12 beats) keeps the
+   * place in the measure; going back to dotted beats waits for the start of a group of three.
+   */
+  private adoptAtBeat(): void {
+    const oldBeats = Math.max(1, this.active.beatsPerMeasure);
+    const newBeats = Math.max(1, this.config.beatsPerMeasure);
+    let beat = this.beat;
+    if (newBeats === oldBeats * 3) {
+      beat *= 3;
+    } else if (oldBeats === newBeats * 3) {
+      if (beat % 3 !== 0) return; // mid-group: keep the old count for now
+      beat = Math.floor(beat / 3);
+    }
+    this.active = this.config;
+    this.beat = beat >= newBeats ? 0 : beat;
   }
 
   isRunning(): boolean {
@@ -74,7 +103,9 @@ export class MetronomeEngine {
     if (this.running) return;
     this.ctx = ensurePlaybackAudioContext(this.ctx);
     this.running = true;
-    this.currentStep = 0;
+    this.active = this.config;
+    this.beat = 0;
+    this.sub = 0;
     this.nextNoteTime = this.ctx.currentTime + 0.04;
     this.schedulerId = window.setInterval(() => this.schedule(), 25);
     this.schedule();
@@ -107,14 +138,11 @@ export class MetronomeEngine {
     }
     const lookaheadSec = 0.1;
     while (this.nextNoteTime < this.ctx.currentTime + lookaheadSec) {
-      const sub = Math.max(1, this.config.subdivision);
-      const beats = Math.max(1, this.config.beatsPerMeasure);
-      const totalSteps = beats * sub;
-      const stepInMeasure = this.currentStep % totalSteps;
-      const beatIndex = Math.floor(stepInMeasure / sub);
-      const subdivisionIndex = stepInMeasure % sub;
+      const sub = Math.max(1, this.active.subdivision);
+      const beatIndex = this.beat;
+      const subdivisionIndex = this.sub;
       const isSubdivision = subdivisionIndex > 0;
-      const accent: BeatAccent = this.config.beatPattern[beatIndex] ?? 'normal';
+      const accent: BeatAccent = this.active.beatPattern[beatIndex] ?? 'normal';
 
       if (accent !== 'muted' && this.config.volume > 0.01) {
         this.playClick(this.nextNoteTime, accent, isSubdivision, this.config.sound, this.config.volume);
@@ -131,9 +159,16 @@ export class MetronomeEngine {
         if (this.running) this.onTick(info);
       }, delayMs);
 
-      const secondsPerBeat = 60 / Math.max(25, Math.min(300, this.config.bpm));
+      const secondsPerBeat = 60 / Math.max(25, Math.min(300, this.active.bpm));
       this.nextNoteTime += secondsPerBeat / sub;
-      this.currentStep++;
+
+      this.sub++;
+      if (this.sub >= sub) {
+        this.sub = 0;
+        this.beat++;
+        if (this.beat >= Math.max(1, this.active.beatsPerMeasure)) this.beat = 0;
+        this.adoptAtBeat();
+      }
     }
   }
 
