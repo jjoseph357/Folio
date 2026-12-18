@@ -148,15 +148,21 @@ const savedLibraryView = {
 // The score last opened from the library. With "Last Opened" it jumps to the front once
 // you come back, so it's the one card not to line up on.
 let lastOpenedFromLibrary: string | null = null;
+// Cards drawn in the first frame (more than any screen shows), then per chunk after that.
+const FIRST_CARDS = 40;
+const CARD_CHUNK = 60;
 
 function isTypingTarget(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
   return el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
 }
 
+// One formatter for every card: building one per call is slow across a large library.
+let monthFormat: Intl.DateTimeFormat | null = null;
 function monthLabel(ts: number): string {
   if (!ts) return 'Never';
-  return new Date(ts).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+  monthFormat ??= new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric' });
+  return monthFormat.format(ts);
 }
 
 function pagesLabel(n: number): string {
@@ -349,6 +355,329 @@ function BulkMenu({
     </div>
   );
 }
+
+/** What a card's buttons reach in the library. Read when they're used, so it's always current. */
+interface CardActions {
+  longPressProps: (opts: {
+    onLongPress: () => void;
+    onOptions: () => void;
+    onDown?: () => void;
+  }) => Record<string, unknown>;
+  cardLongPressFiredRef: React.MutableRefObject<boolean>;
+  selectRangeTo: (id: string) => void;
+  startSelecting: (id?: string) => void;
+  toggleSelected: (id: string) => void;
+  togglePicker: (id: string) => void;
+  setActionSheetScoreId: (id: string | null) => void;
+  onOpenScore: (id: string) => void;
+  onWarmScore: (score: ScoreRecord) => void;
+  onToggleFavorite: (score: ScoreRecord) => void;
+  onEditScoreInfo: (score: ScoreRecord) => void;
+  onShareScore: (score: ScoreRecord) => void;
+  onExportScore: (score: ScoreRecord) => void;
+  onRequestDeleteScores: (scores: ScoreRecord[]) => void;
+  onToggleScoreInPlaylist: (score: ScoreRecord, playlistId: string) => void;
+}
+
+interface ScoreCardProps {
+  score: ScoreRecord;
+  isSelected: boolean;
+  selectMode: boolean;
+  hasPlaylists: boolean;
+  /** The playlists, only while this card's playlist picker is open. */
+  pickerPlaylists: PlaylistRecord[] | null;
+  actions: React.RefObject<CardActions>;
+}
+
+/**
+ * One score in the grid. Memoised: the library re-renders for many reasons (the header
+ * resizing, the overview appearing, a selection elsewhere) and a large library shouldn't
+ * rebuild hundreds of unchanged cards each time.
+ */
+const ScoreCard = React.memo(function ScoreCard({
+  score,
+  isSelected,
+  selectMode,
+  hasPlaylists,
+  pickerPlaylists,
+  actions: a,
+}: ScoreCardProps) {
+  const pbBpm = bestBpmFor(score);
+  return (
+    <article
+      key={score.id}
+      data-score-id={score.id}
+      className={`score-card group @container relative flex flex-col overflow-hidden rounded-2xl border bg-[var(--bg-surface)] shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:shadow-lg ${
+        isSelected
+          ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
+          : 'border-[var(--border-subtle)]'
+      }`}
+    >
+      <button
+        type="button"
+        {...a.current.longPressProps({
+          // Press and hold: start selecting with this score, or, already selecting,
+          // pick everything from the last score you tapped up to this one.
+          onLongPress: () => {
+            if (selectMode) a.current.selectRangeTo(score.id);
+            else a.current.startSelecting(score.id);
+          },
+          onOptions: () => a.current.setActionSheetScoreId(score.id),
+          onDown: () => {
+            if (!selectMode) a.current.onWarmScore(score);
+          },
+        })}
+        onPointerEnter={() => {
+          if (!selectMode) a.current.onWarmScore(score);
+        }}
+        onClick={(e) => {
+          if (a.current.cardLongPressFiredRef.current) {
+            a.current.cardLongPressFiredRef.current = false;
+            return;
+          }
+          if (e.shiftKey) {
+            if (selectMode) a.current.selectRangeTo(score.id);
+            else a.current.startSelecting(score.id);
+          } else if (e.metaKey || e.ctrlKey) {
+            if (selectMode) a.current.toggleSelected(score.id);
+            else a.current.startSelecting(score.id);
+          } else if (selectMode) {
+            a.current.toggleSelected(score.id);
+          } else {
+            lastOpenedFromLibrary = score.id;
+            a.current.onOpenScore(score.id);
+          }
+        }}
+        className="flex flex-1 touch-manipulation flex-col text-left select-none [-webkit-touch-callout:none]"
+      >
+        <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#fbfaf6] p-1.5">
+          <div className="h-full w-full overflow-hidden rounded-lg shadow-[0_2px_10px_rgba(0,0,0,0.08)] ring-1 ring-black/5">
+            <AnnotatedThumbnail
+              src={score.thumbnailDataUrl}
+              alt={`${score.title} first page preview`}
+              annotations={score.annotations}
+              annotationsVisible={score.annotationsVisible}
+              pageNumber={1}
+            />
+          </div>
+
+          <div className="absolute right-2.5 bottom-2.5 flex items-center gap-1">
+            {pbBpm && (
+              <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-600/90 px-1.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                <Trophy className="h-2.5 w-2.5" />
+                {pbBpm}
+              </span>
+            )}
+            {score.pageCount > 0 && (
+              <span className="rounded-full bg-black/75 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                {pagesLabel(score.pageCount)}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className={`flex flex-col gap-1 py-2.5 pl-3 ${selectMode ? 'pr-3' : 'pr-10'}`}>
+          <h2 className="truncate text-sm font-semibold leading-snug">
+            {score.title}
+          </h2>
+          {(score.composer || score.artist || score.arranger) && (
+            <p className="truncate text-xs text-[var(--text-muted)]">
+              {[
+                score.composer,
+                score.artist,
+                score.arranger ? `arr. ${score.arranger}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+          )}
+          {(score.instrumentation || score.tags.length > 0) && (
+            <div className="mt-0.5 flex flex-wrap gap-1">
+              {score.instrumentation && (
+                <span className="rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+                  {score.instrumentation}
+                </span>
+              )}
+              {score.tags.slice(0, 2).map((t) => (
+                <span
+                  key={t}
+                  className="rounded-md bg-[var(--accent)]/12 px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]"
+                >
+                  {t}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </button>
+
+      {/* Always-reachable iPad/Touch & Desktop "..." actions button in card footer */}
+      {!selectMode && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            a.current.setActionSheetScoreId(score.id);
+          }}
+          title={`Options for ${score.title}`}
+          aria-label={`More actions for ${score.title}`}
+          className="absolute right-2 bottom-2.5 flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] active:scale-95"
+        >
+          <MoreHorizontal className="h-4 w-4" />
+        </button>
+      )}
+
+      {selectMode ? (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            a.current.toggleSelected(score.id);
+          }}
+          aria-label={isSelected ? `Deselect ${score.title}` : `Select ${score.title}`}
+          className={`absolute top-2.5 left-2.5 flex h-7 w-7 items-center justify-center rounded-full shadow-md transition-colors ${
+            isSelected
+              ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+              : 'bg-black/60 text-white ring-2 ring-white/80'
+          }`}
+        >
+          {isSelected && <Check className="h-4 w-4" />}
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            a.current.onToggleFavorite(score);
+          }}
+          title={score.favorite ? 'Unfavorite' : 'Favorite'}
+          aria-label={
+            score.favorite
+              ? `Unfavorite ${score.title}`
+              : `Favorite ${score.title}`
+          }
+          className={`absolute top-2.5 left-2.5 flex h-7 w-7 items-center justify-center rounded-full backdrop-blur-xs transition-opacity ${
+            score.favorite
+              ? 'bg-black/65 text-amber-400 opacity-100'
+              : 'bg-black/55 text-white/85 opacity-0 group-hover:opacity-100 focus:opacity-100'
+          }`}
+        >
+          <Star className={`h-3.5 w-3.5 ${score.favorite ? 'fill-current' : ''}`} />
+        </button>
+      )}
+
+      {!selectMode && (
+        // Narrow cards show fewer of these (Share, Download, Playlist go first); every one is
+        // also in the card's "…" menu.
+        <div className="absolute top-2.5 right-2.5 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              a.current.startSelecting(score.id);
+            }}
+            title="Select (or hold the score)"
+            aria-label={`Select ${score.title}`}
+            className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+          >
+            <CheckSquare className="h-3.5 w-3.5" />
+          </button>
+          {hasPlaylists && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                a.current.togglePicker(score.id);
+              }}
+              title="Add to Playlist"
+              aria-label={`Add ${score.title} to playlist`}
+              className="hidden @min-[242px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+            >
+              <ListMusic className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              a.current.onEditScoreInfo(score);
+            }}
+            title="Details & Tags"
+            aria-label={`Edit details for ${score.title}`}
+            className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              a.current.onShareScore(score);
+            }}
+            title="Share Score"
+            aria-label={`Share ${score.title}`}
+            className="hidden @min-[178px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              a.current.onExportScore(score);
+            }}
+            title="Download PDF"
+            aria-label={`Download ${score.title} as PDF`}
+            className="hidden @min-[210px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+          >
+            <Download className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              a.current.onRequestDeleteScores([score]);
+            }}
+            title="Delete score"
+            aria-label={`Delete ${score.title}`}
+            className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-red-600"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {pickerPlaylists && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute top-11 right-2.5 z-20 flex min-w-36 flex-col gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 shadow-xl"
+        >
+          <span className="px-1.5 text-[10px] font-semibold text-[var(--text-muted)]">
+            Playlists
+          </span>
+          {pickerPlaylists.map((pl) => {
+            const inList = score.playlistIds.includes(pl.id);
+            return (
+              <button
+                key={pl.id}
+                type="button"
+                onClick={() => a.current.onToggleScoreInPlaylist(score, pl.id)}
+                className={`flex items-center justify-between rounded-lg px-2 py-1 text-left text-xs ${
+                  inList
+                    ? 'bg-[var(--accent)]/15 font-semibold text-[var(--accent)]'
+                    : 'hover:bg-[var(--bg-elevated)]'
+                }`}
+              >
+                <span className="truncate">{pl.name}</span>
+                {inList && <span>✓</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </article>
+  );
+});
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
   scores,
@@ -805,6 +1134,40 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return [...groups.values()];
   }, [filtered, sortBy, composerGroups]);
 
+  // How many cards are drawn so far (see renderScoreCard), and the stretch around the card
+  // we're coming back to, which is drawn from the first frame so it can be lined up.
+  const [mountedCards, setMountedCards] = useState(FIRST_CARDS);
+  // Cards built in the last frame stay built; when a search or filter brings back many
+  // that aren't, they fill in the same way as at the start (clearing a search over a
+  // big library would otherwise build hundreds of cards in one go).
+  const builtIdsRef = useRef<Set<string>>(new Set());
+  const [mountedFor, setMountedFor] = useState(filtered);
+  if (mountedFor !== filtered) {
+    setMountedFor(filtered);
+    let unbuilt = 0;
+    for (const s of filtered) if (!builtIdsRef.current.has(s.id)) unbuilt++;
+    if (unbuilt > FIRST_CARDS) setMountedCards(FIRST_CARDS);
+  }
+  const [restoreWindow] = useState<[number, number] | null>(() => {
+    const anchorId = savedLibraryScroll?.anchors[0]?.id;
+    if (!anchorId) return null;
+    const order = sortGroups ? sortGroups.flatMap((g) => g.scores) : filtered;
+    const at = order.findIndex((s) => s.id === anchorId);
+    return at < 0 ? null : [Math.max(0, at - 30), at + 50];
+  });
+  useEffect(() => {
+    if (mountedCards >= filtered.length) return;
+    // After the next frame has painted, so each chunk shows before the next begins.
+    let timer = 0;
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => setMountedCards((n) => n + CARD_CHUNK));
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [mountedCards, filtered.length]);
+
   // The list can reload just after you come back (a score's "last opened" changes), so
   // line the remembered card up again before that paints.
   useLayoutEffect(() => {
@@ -824,7 +1187,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         if (rect.top >= window.innerHeight) break;
         // Not drawn yet: it's still standing in at the guessed height.
         const inner = card.firstElementChild as HTMLElement | null;
-        if (inner?.checkVisibility && !inner.checkVisibility({ contentVisibilityAuto: true })) {
+        if (!inner) continue; // a card that isn't built yet
+        if (inner.checkVisibility && !inner.checkVisibility({ contentVisibilityAuto: true })) {
           continue;
         }
         // The placeholder height is inside the border, so measure inside it too.
@@ -995,284 +1359,58 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setCreatingPlaylist(false);
   };
 
+  // Cards are drawn a screenful first, then the rest a chunk at a time between frames, so
+  // a big library shows at once. Cards not drawn yet hold their place at a card's height.
+  const cardActions = useRef<CardActions>(null!);
+  cardActions.current = {
+    longPressProps,
+    cardLongPressFiredRef,
+    selectRangeTo,
+    startSelecting,
+    toggleSelected,
+    togglePicker: (id) => setPlaylistPickerScoreId((open) => (open === id ? null : id)),
+    setActionSheetScoreId,
+    onOpenScore,
+    onWarmScore,
+    onToggleFavorite,
+    onEditScoreInfo,
+    onShareScore,
+    onExportScore,
+    onRequestDeleteScores,
+    onToggleScoreInPlaylist,
+  };
+  let cardIndex = 0;
+  const builtNow = new Set<string>();
+  useLayoutEffect(() => {
+    builtIdsRef.current = builtNow;
+  });
   const renderScoreCard = (score: ScoreRecord) => {
-    const isSelected = selectedIds.has(score.id);
-    const pbBpm = bestBpmFor(score);
+    const i = cardIndex++;
+    const drawn =
+      i < mountedCards ||
+      builtIdsRef.current.has(score.id) ||
+      (restoreWindow !== null && i >= restoreWindow[0] && i < restoreWindow[1]);
+    if (drawn) builtNow.add(score.id);
+    else {
+      return (
+        <article
+          key={score.id}
+          data-score-id={score.id}
+          aria-hidden
+          className="score-card min-h-[var(--score-card-h,280px)] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+        />
+      );
+    }
     return (
-      <article
+      <ScoreCard
         key={score.id}
-        data-score-id={score.id}
-        className={`score-card group @container relative flex flex-col overflow-hidden rounded-2xl border bg-[var(--bg-surface)] shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:shadow-lg ${
-          isSelected
-            ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
-            : 'border-[var(--border-subtle)]'
-        }`}
-      >
-        <button
-          type="button"
-          {...longPressProps({
-            // Press and hold: start selecting with this score, or, already selecting,
-            // pick everything from the last score you tapped up to this one.
-            onLongPress: () => {
-              if (selectMode) selectRangeTo(score.id);
-              else startSelecting(score.id);
-            },
-            onOptions: () => setActionSheetScoreId(score.id),
-            onDown: () => {
-              if (!selectMode) onWarmScore(score);
-            },
-          })}
-          onPointerEnter={() => {
-            if (!selectMode) onWarmScore(score);
-          }}
-          onClick={(e) => {
-            if (cardLongPressFiredRef.current) {
-              cardLongPressFiredRef.current = false;
-              return;
-            }
-            if (e.shiftKey) {
-              if (selectMode) selectRangeTo(score.id);
-              else startSelecting(score.id);
-            } else if (e.metaKey || e.ctrlKey) {
-              if (selectMode) toggleSelected(score.id);
-              else startSelecting(score.id);
-            } else if (selectMode) {
-              toggleSelected(score.id);
-            } else {
-              lastOpenedFromLibrary = score.id;
-              onOpenScore(score.id);
-            }
-          }}
-          className="flex flex-1 touch-manipulation flex-col text-left select-none [-webkit-touch-callout:none]"
-        >
-          <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#fbfaf6] p-1.5">
-            <div className="h-full w-full overflow-hidden rounded-lg shadow-[0_2px_10px_rgba(0,0,0,0.08)] ring-1 ring-black/5">
-              <AnnotatedThumbnail
-                src={score.thumbnailDataUrl}
-                alt={`${score.title} first page preview`}
-                annotations={score.annotations}
-                annotationsVisible={score.annotationsVisible}
-                pageNumber={1}
-              />
-            </div>
-
-            <div className="absolute right-2.5 bottom-2.5 flex items-center gap-1">
-              {pbBpm && (
-                <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-600/90 px-1.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
-                  <Trophy className="h-2.5 w-2.5" />
-                  {pbBpm}
-                </span>
-              )}
-              {score.pageCount > 0 && (
-                <span className="rounded-full bg-black/75 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
-                  {pagesLabel(score.pageCount)}
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className={`flex flex-col gap-1 py-2.5 pl-3 ${selectMode ? 'pr-3' : 'pr-10'}`}>
-            <h2 className="truncate text-sm font-semibold leading-snug">
-              {score.title}
-            </h2>
-            {(score.composer || score.artist || score.arranger) && (
-              <p className="truncate text-xs text-[var(--text-muted)]">
-                {[
-                  score.composer,
-                  score.artist,
-                  score.arranger ? `arr. ${score.arranger}` : '',
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </p>
-            )}
-            {(score.instrumentation || score.tags.length > 0) && (
-              <div className="mt-0.5 flex flex-wrap gap-1">
-                {score.instrumentation && (
-                  <span className="rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
-                    {score.instrumentation}
-                  </span>
-                )}
-                {score.tags.slice(0, 2).map((t) => (
-                  <span
-                    key={t}
-                    className="rounded-md bg-[var(--accent)]/12 px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]"
-                  >
-                    {t}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-        </button>
-
-        {/* Always-reachable iPad/Touch & Desktop "..." actions button in card footer */}
-        {!selectMode && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setActionSheetScoreId(score.id);
-            }}
-            title={`Options for ${score.title}`}
-            aria-label={`More actions for ${score.title}`}
-            className="absolute right-2 bottom-2.5 flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] active:scale-95"
-          >
-            <MoreHorizontal className="h-4 w-4" />
-          </button>
-        )}
-
-        {selectMode ? (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleSelected(score.id);
-            }}
-            aria-label={isSelected ? `Deselect ${score.title}` : `Select ${score.title}`}
-            className={`absolute top-2.5 left-2.5 flex h-7 w-7 items-center justify-center rounded-full shadow-md transition-colors ${
-              isSelected
-                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                : 'bg-black/60 text-white ring-2 ring-white/80'
-            }`}
-          >
-            {isSelected && <Check className="h-4 w-4" />}
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleFavorite(score);
-            }}
-            title={score.favorite ? 'Unfavorite' : 'Favorite'}
-            aria-label={
-              score.favorite
-                ? `Unfavorite ${score.title}`
-                : `Favorite ${score.title}`
-            }
-            className={`absolute top-2.5 left-2.5 flex h-7 w-7 items-center justify-center rounded-full backdrop-blur-xs transition-opacity ${
-              score.favorite
-                ? 'bg-black/65 text-amber-400 opacity-100'
-                : 'bg-black/55 text-white/85 opacity-0 group-hover:opacity-100 focus:opacity-100'
-            }`}
-          >
-            <Star className={`h-3.5 w-3.5 ${score.favorite ? 'fill-current' : ''}`} />
-          </button>
-        )}
-
-        {!selectMode && (
-          // Narrow cards show fewer of these (Share, Download, Playlist go first); every one is
-          // also in the card's "…" menu.
-          <div className="absolute top-2.5 right-2.5 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                startSelecting(score.id);
-              }}
-              title="Select (or hold the score)"
-              aria-label={`Select ${score.title}`}
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
-            >
-              <CheckSquare className="h-3.5 w-3.5" />
-            </button>
-            {playlists.length > 0 && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setPlaylistPickerScoreId(
-                    playlistPickerScoreId === score.id ? null : score.id,
-                  );
-                }}
-                title="Add to Playlist"
-                aria-label={`Add ${score.title} to playlist`}
-                className="hidden @min-[242px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
-              >
-                <ListMusic className="h-3.5 w-3.5" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onEditScoreInfo(score);
-              }}
-              title="Details & Tags"
-              aria-label={`Edit details for ${score.title}`}
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onShareScore(score);
-              }}
-              title="Share Score"
-              aria-label={`Share ${score.title}`}
-              className="hidden @min-[178px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
-            >
-              <Share2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onExportScore(score);
-              }}
-              title="Download PDF"
-              aria-label={`Download ${score.title} as PDF`}
-              className="hidden @min-[210px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
-            >
-              <Download className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onRequestDeleteScores([score]);
-              }}
-              title="Delete score"
-              aria-label={`Delete ${score.title}`}
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-red-600"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
-
-        {playlistPickerScoreId === score.id && (
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="absolute top-11 right-2.5 z-20 flex min-w-36 flex-col gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 shadow-xl"
-          >
-            <span className="px-1.5 text-[10px] font-semibold text-[var(--text-muted)]">
-              Playlists
-            </span>
-            {playlists.map((pl) => {
-              const inList = score.playlistIds.includes(pl.id);
-              return (
-                <button
-                  key={pl.id}
-                  type="button"
-                  onClick={() => onToggleScoreInPlaylist(score, pl.id)}
-                  className={`flex items-center justify-between rounded-lg px-2 py-1 text-left text-xs ${
-                    inList
-                      ? 'bg-[var(--accent)]/15 font-semibold text-[var(--accent)]'
-                      : 'hover:bg-[var(--bg-elevated)]'
-                  }`}
-                >
-                  <span className="truncate">{pl.name}</span>
-                  {inList && <span>✓</span>}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </article>
+        score={score}
+        isSelected={selectedIds.has(score.id)}
+        selectMode={selectMode}
+        hasPlaylists={playlists.length > 0}
+        pickerPlaylists={playlistPickerScoreId === score.id ? playlists : null}
+        actions={cardActions}
+      />
     );
   };
 

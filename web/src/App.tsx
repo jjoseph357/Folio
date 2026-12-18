@@ -261,8 +261,9 @@ export const App: React.FC = () => {
     let cancelled = false;
     (async () => {
       try {
-        await ensureFolioEngine();
-        const [existingScores, existingPlaylists] = await Promise.all([
+        // The engine and the library load side by side.
+        const [, existingScores, existingPlaylists] = await Promise.all([
+          ensureFolioEngine(),
           listScores(),
           listPlaylists(),
         ]);
