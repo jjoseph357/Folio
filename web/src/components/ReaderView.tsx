@@ -44,9 +44,9 @@ import {
   type CameraMetrics,
   type MicTriggerMode,
 } from '../services/handsFree';
+import { startingMetronome } from '../services/scoreDetails';
 import {
   clampFlipStep,
-  DEFAULT_METRONOME,
   STICKER_PRESETS,
   type AnnotationMode,
   type BeatAccent,
@@ -1823,7 +1823,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             >
               <Timer className="h-3.5 w-3.5" />
               <span className="hidden md:inline">
-                {(score.metronome ?? DEFAULT_METRONOME).bpm} BPM
+                {startingMetronome(score).bpm} BPM
               </span>
             </button>
 
@@ -2488,7 +2488,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       <MetronomePanel
         open={metronomeOpen}
         scoreTitle={score.title}
-        config={score.metronome ?? DEFAULT_METRONOME}
+        config={startingMetronome(score)}
         practiceLog={score.practiceLog}
         sessionId={sessionId}
         onConfigChange={handleMetronomeConfigChange}

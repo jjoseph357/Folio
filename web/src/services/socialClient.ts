@@ -1,6 +1,13 @@
 import { safeUuid } from '../utils/uuid';
 import { apiUrl, isRemoteEdgeBackend } from './apiBase';
-import type { JumpMarker, LayoutConfig, PageAnnotations, ScoreRecord } from '../types/score';
+import type {
+  JumpMarker,
+  LayoutConfig,
+  PageAnnotations,
+  ScoreDetails,
+  ScoreRecord,
+} from '../types/score';
+import { cleanDetails } from './scoreDetails';
 
 export interface PlayingStatus {
   scoreTitle: string;
@@ -281,6 +288,7 @@ export interface FolioBundle {
   arranger: string;
   artist: string;
   instrumentation: string;
+  details?: ScoreDetails;
   tags: string[];
   layout: LayoutConfig;
   annotations: PageAnnotations;
@@ -301,6 +309,7 @@ export function encodeFolioBundle(score: ScoreRecord, pdfBytes: Uint8Array): Blo
     arranger: score.arranger,
     artist: score.artist,
     instrumentation: score.instrumentation,
+    details: score.details,
     tags: score.tags,
     layout: score.layout,
     annotations: score.annotations,
@@ -330,6 +339,7 @@ export function decodeFolioBundle(text: string): {
       arranger: parsed.arranger || '',
       artist: parsed.artist || '',
       instrumentation: parsed.instrumentation || '',
+      details: cleanDetails(parsed.details),
       tags: Array.isArray(parsed.tags) ? parsed.tags : [],
       layout: parsed.layout,
       annotations: parsed.annotations,

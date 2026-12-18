@@ -244,6 +244,22 @@ export const DEFAULT_METRONOME: MetronomeConfig = {
   visualFlash: false,
 };
 
+/** Optional, less common details about a score ("More details" in the editor). */
+export interface ScoreDetails {
+  key?: string;
+  /** Opus or catalog number, e.g. "Op. 28 No. 4", "BWV 846". */
+  catalog?: string;
+  /** Printed tempo marking, e.g. "Allegro moderato". */
+  tempo?: string;
+  /** Printed metronome mark in beats per minute; the metronome starts here. */
+  metronomeMark?: number;
+  /** Voicing or forces, e.g. "SATB", "Piano 4 hands". */
+  scoring?: string;
+  year?: string;
+  publisher?: string;
+  editor?: string;
+}
+
 export interface ScoreRecord {
   id: string;
   title: string;
@@ -251,6 +267,7 @@ export interface ScoreRecord {
   arranger: string;
   artist: string;
   instrumentation: string;
+  details?: ScoreDetails;
   tags: string[];
   favorite: boolean;
   playlistIds: string[];

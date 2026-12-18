@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { cleanDetails } from '../services/scoreDetails';
 import {
   clampFlipStep,
   DEFAULT_SETTINGS,
@@ -159,6 +160,7 @@ export function normalizeScore(raw: ScoreRecord): ScoreRecord {
     arranger: raw.arranger ?? '',
     artist: raw.artist ?? '',
     instrumentation: raw.instrumentation ?? '',
+    details: cleanDetails(raw.details),
     tags: Array.isArray(raw.tags) ? raw.tags : [],
     favorite: Boolean(raw.favorite),
     playlistIds: Array.isArray(raw.playlistIds) ? raw.playlistIds : [],

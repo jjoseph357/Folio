@@ -58,7 +58,7 @@ import { ExportDialog } from './components/ExportDialog';
 import { ScoreInfoModal } from './components/ScoreInfoModal';
 import { ImslpModal } from './components/ImslpModal';
 import { PreviewBar } from './components/imslp/PreviewBar';
-import type { ImslpPlayRequest } from './components/imslp/preview';
+import type { ImslpPlayRequest, ImslpScoreMeta } from './components/imslp/preview';
 import { CloudModal } from './components/CloudModal';
 import { SocialModal } from './components/SocialModal';
 import { ShareModal } from './components/ShareModal';
@@ -79,6 +79,7 @@ import {
   uniqueTitle,
   type ImportStatus,
 } from './services/duplicates';
+import { cleanDetails } from './services/scoreDetails';
 import {
   DuplicateDialog,
   type DuplicateAsk,
@@ -91,6 +92,7 @@ interface ScoreRecordMeta {
   arranger?: string;
   artist?: string;
   instrumentation?: string;
+  details?: ScoreRecord['details'];
   tags?: string[];
   layout?: ScoreRecord['layout'];
   annotations?: ScoreRecord['annotations'];
@@ -116,6 +118,7 @@ async function buildScoreRecord(pdfBytes: Uint8Array, meta: ScoreRecordMeta): Pr
     arranger: meta.arranger ?? '',
     artist: meta.artist ?? '',
     instrumentation: meta.instrumentation ?? '',
+    details: cleanDetails(meta.details),
     tags: meta.tags ?? [],
     favorite: false,
     playlistIds: [],
@@ -838,8 +841,14 @@ export const App: React.FC = () => {
   }, []);
 
   const handleImportImslp = useCallback(
-    async (pdfBytes: Uint8Array, title: string, composer: string): Promise<ImportStatus> => {
+    async (
+      pdfBytes: Uint8Array,
+      title: string,
+      composer: string,
+      meta?: ImslpScoreMeta,
+    ): Promise<ImportStatus> => {
       const { status, record } = await importScore(pdfBytes, {
+        ...meta,
         title,
         composer,
         tags: ['IMSLP'],
@@ -857,6 +866,7 @@ export const App: React.FC = () => {
   // ── IMSLP preview: play a score in the reader before importing it ───────────
   const handlePlayImslp = useCallback(async (req: ImslpPlayRequest) => {
     const score = await buildScoreRecord(req.bytes, {
+      ...req.meta,
       title: req.title,
       composer: req.composer,
       tags: ['IMSLP'],
@@ -898,6 +908,12 @@ export const App: React.FC = () => {
           title: imslpPreview.score.title,
           composer: imslpPreview.score.composer,
           edition: imslpPreview.edition,
+          // Keeps IMSLP's details and anything edited while previewing.
+          meta: {
+            instrumentation: imslpPreview.score.instrumentation,
+            arranger: imslpPreview.score.arranger,
+            details: imslpPreview.score.details,
+          },
         });
       } catch {
         setPreviewError('This file could not be opened as a PDF.');

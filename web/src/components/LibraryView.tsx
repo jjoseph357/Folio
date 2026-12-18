@@ -33,6 +33,12 @@ import { getThemeLabel, type ThemeId } from '../themes/themes';
 import { AnnotatedThumbnail } from './AnnotatedThumbnail';
 import { InstallAppBanner } from './InstallAppBanner';
 import { LibraryOverview, type OverviewItem } from './LibraryOverview';
+import {
+  makeSearchMatcher,
+  normalizeForSearch,
+  pageCountQuery,
+  scoreSearchText,
+} from '../services/scoreDetails';
 
 type SortKey = 'lastOpened' | 'dateAdded' | 'title' | 'composer';
 
@@ -273,8 +279,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       .map(([tag]) => tag);
   }, [scores]);
 
+  // Searchable text per score, worked out once rather than on every keystroke.
+  const searchText = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of scores) map.set(s.id, scoreSearchText(s));
+    return map;
+  }, [scores]);
+
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = normalizeForSearch(query.trim());
+    const pages = pageCountQuery(q);
+    const matches = makeSearchMatcher(q);
     const list = scores.filter((s) => {
       if (collection === 'favorites' && !s.favorite) return false;
       if (
@@ -291,14 +306,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         return false;
       }
       if (!q) return true;
-      return (
-        s.title.toLowerCase().includes(q) ||
-        s.composer.toLowerCase().includes(q) ||
-        s.arranger.toLowerCase().includes(q) ||
-        s.artist.toLowerCase().includes(q) ||
-        s.instrumentation.toLowerCase().includes(q) ||
-        s.tags.some((t) => t.toLowerCase().includes(q))
-      );
+      if (pages !== null) return s.pageCount === pages;
+      const text = searchText.get(s.id) ?? '';
+      return matches(text);
     });
 
     return [...list].sort((a, b) => {
@@ -317,7 +327,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           return b.lastOpenedAt - a.lastOpenedAt;
       }
     });
-  }, [scores, collection, selectedTag, query, sortBy]);
+  }, [scores, collection, selectedTag, query, sortBy, searchText]);
 
   const composerGroups = useMemo(() => {
     if (sortBy !== 'composer') return null;
@@ -822,7 +832,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search title, composer, arranger, tag…  ( / )"
+            placeholder="Search title, composer, key, tag…  ( / )"
             aria-label="Search library"
             className="w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 pr-3 pl-9 text-sm outline-none sm:pr-4 sm:pl-10 transition-colors focus:border-[var(--accent)]"
           />

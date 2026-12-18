@@ -9,7 +9,13 @@ import {
 import { SearchView } from './imslp/SearchView';
 import { WorkView } from './imslp/WorkView';
 import { ImportPreview } from './imslp/ImportPreview';
-import { buildSamplePdf, pickPlayableEdition, type ImslpPlayRequest } from './imslp/preview';
+import {
+  buildSamplePdf,
+  imslpScoreMeta,
+  pickPlayableEdition,
+  type ImslpPlayRequest,
+  type ImslpScoreMeta,
+} from './imslp/preview';
 
 interface ImslpModalProps {
   open: boolean;
@@ -20,6 +26,7 @@ interface ImslpModalProps {
     pdfBytes: Uint8Array,
     title: string,
     composer: string,
+    meta?: ImslpScoreMeta,
   ) => Promise<ImportStatus>;
   /** Open a score in Folio's reader without importing it. */
   onPlay: (request: ImslpPlayRequest) => Promise<void>;
@@ -102,6 +109,7 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
         title,
         composer,
         edition,
+        meta: imslpScoreMeta(work, edition),
         samplePages: sample.pages,
       };
     });
@@ -118,6 +126,7 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
         title: detail.work?.workTitle ?? w.workTitle,
         composer: detail.work?.composer ?? w.composer,
         edition,
+        meta: imslpScoreMeta(detail.work ?? w, edition),
         samplePages: sample.pages,
       };
     });
@@ -142,7 +151,8 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
   const handleImport = async (title: string, composer: string) => {
     if (!pending) return;
     // Cancelled as a duplicate: stay on the import screen.
-    if ((await onImportImslpPdf(pending.bytes, title, composer)) === 'skipped') return;
+    const meta = imslpScoreMeta(work, pending.edition);
+    if ((await onImportImslpPdf(pending.bytes, title, composer, meta)) === 'skipped') return;
     setPending(null);
     onClose();
   };
@@ -242,6 +252,7 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
                 title,
                 composer,
                 edition: pending.edition,
+                meta: imslpScoreMeta(work, pending.edition),
               }))
             }
           />

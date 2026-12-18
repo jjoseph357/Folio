@@ -1,6 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Plus, Star, Tag, X } from 'lucide-react';
-import type { PlaylistRecord, ScoreRecord } from '../types/score';
+import { ChevronDown, Plus, Star, Tag, X } from 'lucide-react';
+import type { PlaylistRecord, ScoreDetails, ScoreRecord } from '../types/score';
+import {
+  cleanDetails,
+  countDetails,
+  DETAIL_FIELDS,
+  KEY_SUGGESTIONS,
+  METRONOME_MARK_MAX,
+  METRONOME_MARK_MIN,
+} from '../services/scoreDetails';
 import { rememberUserTags, removeSavedTag } from '../storage/tagLibrary';
 
 interface ScoreInfoModalProps {
@@ -41,6 +49,10 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
   const [tagInput, setTagInput] = useState('');
   const [favorite, setFavorite] = useState(false);
   const [playlistIds, setPlaylistIds] = useState<string[]>([]);
+  // "More details": typed as text, the metronome mark included, and cleaned on save.
+  const [details, setDetails] = useState<Record<string, string>>({});
+  const [moreOpen, setMoreOpen] = useState(false);
+  const filledCount = countDetails(cleanDetails(details));
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -55,6 +67,12 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
       setTagInput('');
       setFavorite(score.favorite);
       setPlaylistIds(score.playlistIds);
+      const d: ScoreDetails = score.details ?? {};
+      setDetails({
+        ...Object.fromEntries(DETAIL_FIELDS.map((f) => [f.key, d[f.key] ?? ''])),
+        metronomeMark: d.metronomeMark ? String(d.metronomeMark) : '',
+      });
+      setMoreOpen(countDetails(score.details) > 0);
       dialog.showModal();
     } else if ((!open || !score) && dialog.open) {
       dialog.close();
@@ -101,6 +119,7 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
       arranger: arranger.trim(),
       artist: artist.trim(),
       instrumentation: instrumentation.trim(),
+      details: cleanDetails(details),
       tags: finalTags,
       favorite,
       playlistIds,
@@ -331,6 +350,80 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
               </div>
             </div>
           )}
+
+          {/* Less common details, tucked away until wanted. All of them are searchable. */}
+          <div className="rounded-xl border border-[var(--border-subtle)]">
+            <button
+              type="button"
+              onClick={() => setMoreOpen((v) => !v)}
+              aria-expanded={moreOpen}
+              className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            >
+              <span>
+                More details
+                <span className="ml-1.5 font-normal opacity-75">
+                  {filledCount > 0
+                    ? `· ${filledCount} filled in`
+                    : '· key, opus, tempo, publisher…'}
+                </span>
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 transition-transform ${moreOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+            {moreOpen && (
+              <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-subtle)] p-3.5 sm:grid-cols-2">
+                {DETAIL_FIELDS.map((f) => (
+                  <React.Fragment key={f.key}>
+                    <label className="flex flex-col gap-1 text-xs font-medium text-[var(--text-muted)]">
+                      {f.label}
+                      <input
+                        type="text"
+                        value={details[f.key] ?? ''}
+                        onChange={(e) => setDetails((d) => ({ ...d, [f.key]: e.target.value }))}
+                        placeholder={f.placeholder}
+                        list={f.key === 'key' ? 'score-key-suggestions' : undefined}
+                        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                      />
+                    </label>
+                    {f.key === 'tempo' && (
+                      <label className="flex flex-col gap-1 text-xs font-medium text-[var(--text-muted)]">
+                        Metronome mark
+                        <span className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 focus-within:border-[var(--accent)]">
+                          <span className="text-sm text-[var(--text-primary)]" aria-hidden>
+                            ♩ =
+                          </span>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={METRONOME_MARK_MIN}
+                            max={METRONOME_MARK_MAX}
+                            value={details.metronomeMark ?? ''}
+                            onChange={(e) =>
+                              setDetails((d) => ({ ...d, metronomeMark: e.target.value }))
+                            }
+                            placeholder="e.g. 120"
+                            aria-label="Metronome mark in beats per minute"
+                            className="min-w-0 flex-1 bg-transparent py-2 text-sm text-[var(--text-primary)] outline-none"
+                          />
+                        </span>
+                        <span className="text-[10px] font-normal">
+                          {score.metronome
+                            ? 'Your saved metronome setup for this score is kept.'
+                            : "The metronome starts here until you change it."}
+                        </span>
+                      </label>
+                    )}
+                  </React.Fragment>
+                ))}
+                <datalist id="score-key-suggestions">
+                  {KEY_SUGGESTIONS.map((k) => (
+                    <option key={k} value={k} />
+                  ))}
+                </datalist>
+              </div>
+            )}
+          </div>
 
           {/* Read-only dates & page stats */}
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-xl bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[11px] text-[var(--text-muted)]">

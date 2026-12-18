@@ -1,5 +1,38 @@
 import { imagesToPdf } from '../../wasm/engine';
-import { fetchImslpPageImage, type ImslpFileItem } from '../../services/imslpClient';
+import {
+  fetchImslpPageImage,
+  type ImslpFileItem,
+  type ImslpWorkSummary,
+} from '../../services/imslpClient';
+import { cleanDetails } from '../../services/scoreDetails';
+import type { ScoreDetails } from '../../types/score';
+
+/** What IMSLP knows about a work and edition, kept on the score when it's imported. */
+export interface ImslpScoreMeta {
+  instrumentation?: string;
+  arranger?: string;
+  details?: ScoreDetails;
+}
+
+export function imslpScoreMeta(
+  work: ImslpWorkSummary | null,
+  edition: ImslpFileItem | null,
+): ImslpScoreMeta {
+  const publisher = [edition?.publisher, edition?.publishedYear]
+    .filter((v): v is string => !!v && !!v.trim())
+    .join(', ');
+  return {
+    instrumentation: work?.instrumentation?.trim() || undefined,
+    arranger: edition?.arranger?.trim() || undefined,
+    details: cleanDetails({
+      key: work?.key,
+      catalog: work?.opus,
+      year: work?.year,
+      publisher,
+      editor: edition?.editor,
+    }),
+  };
+}
 
 /** A score to open in Folio's reader before (or instead of) importing it. */
 export interface ImslpPlayRequest {
@@ -9,6 +42,8 @@ export interface ImslpPlayRequest {
   title: string;
   composer: string;
   edition: ImslpFileItem | null;
+  /** Instrumentation, key, opus, publisher… from IMSLP, kept if the score is imported. */
+  meta?: ImslpScoreMeta;
   /** Pages in a sample preview (first page, plus IMSLP's sample page when there is one). */
   samplePages?: number;
 }
