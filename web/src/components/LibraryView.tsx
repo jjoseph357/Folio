@@ -10,6 +10,7 @@ import {
   FileMusic,
   Library,
   ListMusic,
+  Minus,
   MoreHorizontal,
   Palette,
   Plus,
@@ -40,7 +41,43 @@ import {
   scoreSearchText,
 } from '../services/scoreDetails';
 
-type SortKey = 'lastOpened' | 'dateAdded' | 'title' | 'composer';
+type SortKey = 'lastOpened' | 'dateAdded' | 'title' | 'composer' | 'year' | 'pages';
+const SORT_KEYS: SortKey[] = ['lastOpened', 'dateAdded', 'title', 'composer', 'year', 'pages'];
+
+/** Section heading for a score when sorted by composer. */
+function composerLabel(score: ScoreRecord): string {
+  return score.composer.trim() || 'Unknown Composer';
+}
+
+/**
+ * The year a score was written, as a number for sorting: "1838–39" and "c. 1720" give
+ * their first year, "18th century" its middle. Null when there's no year to go by.
+ */
+function yearOf(score: ScoreRecord): number | null {
+  const text = score.details?.year?.trim();
+  if (!text) return null;
+  const year = text.match(/(?:^|\D)(1\d{3}|20\d{2})(?!\d)/);
+  if (year) return Number(year[1]);
+  const century = text.match(/\b(\d{1,2})(?:st|nd|rd|th)\s+century\b/i);
+  if (century) return (Number(century[1]) - 1) * 100 + 50;
+  return null;
+}
+
+/** Overview landmark for a year: its decade. */
+function decadeLabel(year: number | null): string {
+  return year === null ? 'No year' : `${Math.floor(year / 10) * 10}s`;
+}
+
+/** Overview landmark for a page count: short pieces first, in a few plain ranges. */
+function lengthBucket(pages: number): string {
+  if (pages <= 0) return 'Unknown length';
+  if (pages === 1) return '1 page';
+  if (pages <= 3) return '2–3 pages';
+  if (pages <= 6) return '4–6 pages';
+  if (pages <= 12) return '7–12 pages';
+  if (pages <= 25) return '13–25 pages';
+  return '26+ pages';
+}
 
 interface LibraryViewProps {
   scores: ScoreRecord[];
@@ -63,8 +100,13 @@ interface LibraryViewProps {
   onBulkDownload: (targets: ScoreRecord[]) => Promise<void>;
   onBulkShareBundles: (targets: ScoreRecord[]) => Promise<void>;
   onBulkFavorite: (targets: ScoreRecord[]) => void;
-  onBulkAddToPlaylist: (targets: ScoreRecord[], playlistId: string) => void;
-  onCreatePlaylist: (name: string) => Promise<void>;
+  /** add=false takes every target out of the playlist instead. */
+  onBulkAddToPlaylist: (targets: ScoreRecord[], playlistId: string, add?: boolean) => void;
+  /** Adds the tag to every target, or (add=false) removes it from every target. */
+  onBulkTag: (targets: ScoreRecord[], tag: string, add: boolean) => void;
+  /** Every tag the user has made, for the bulk Tag menu. */
+  availableTags: string[];
+  onCreatePlaylist: (name: string) => Promise<string>;
   onDeletePlaylist: (id: string) => Promise<void>;
   onToggleScoreInPlaylist: (score: ScoreRecord, playlistId: string) => void;
   onOpenImport: () => void;
@@ -90,12 +132,195 @@ function monthLabel(ts: number): string {
   return new Date(ts).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
 }
 
+function pagesLabel(n: number): string {
+  return n === 1 ? '1 page' : `${n} pages`;
+}
+
 function bestBpmFor(score: ScoreRecord): number | null {
   let best = 0;
   for (const a of score.practiceLog) {
     if (a.success && a.bpm > best) best = a.bpm;
   }
   return best > 0 ? best : null;
+}
+
+interface BulkMenuProps {
+  kind: 'tag' | 'playlist';
+  targets: ScoreRecord[];
+  input: string;
+  onInput: (value: string) => void;
+  availableTags: string[];
+  playlists: PlaylistRecord[];
+  onTag: (tag: string, add: boolean) => void;
+  onPlaylist: (playlistId: string, add: boolean) => void;
+  onCreatePlaylist: (name: string) => Promise<void>;
+}
+
+/**
+ * The Tag / Playlist menu above the selection bar. Each row shows whether all, some or
+ * none of the selected scores have it; tapping adds it to all of them (or, when they all
+ * have it already, takes it off all of them). Typing finds a tag or playlist, or makes one.
+ */
+function BulkMenu({
+  kind,
+  targets,
+  input,
+  onInput,
+  availableTags,
+  playlists,
+  onTag,
+  onPlaylist,
+  onCreatePlaylist,
+}: BulkMenuProps) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // Type straight away with a keyboard; on touch, don't throw the on-screen keyboard up.
+  useEffect(() => {
+    if (window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+      inputRef.current?.focus();
+    }
+  }, [kind]);
+
+  const total = targets.length;
+  const typed = input.trim().replace(/\s+/g, ' ');
+  const typedKey = typed.toLowerCase();
+
+  const rows = useMemo(() => {
+    if (kind === 'tag') {
+      return availableTags.map((tag) => {
+        const k = tag.toLowerCase();
+        return {
+          id: tag,
+          label: tag,
+          have: targets.filter((s) => s.tags.some((t) => t.trim().toLowerCase() === k)).length,
+        };
+      });
+    }
+    return playlists.map((pl) => ({
+      id: pl.id,
+      label: pl.name,
+      have: targets.filter((s) => s.playlistIds.includes(pl.id)).length,
+    }));
+  }, [kind, availableTags, playlists, targets]);
+
+  const shown = typedKey ? rows.filter((r) => r.label.toLowerCase().includes(typedKey)) : rows;
+  const exact = typedKey ? rows.find((r) => r.label.trim().toLowerCase() === typedKey) : undefined;
+
+  const apply = (id: string, add: boolean) => {
+    if (kind === 'tag') onTag(id, add);
+    else onPlaylist(id, add);
+  };
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!typed || busy) return;
+    if (exact) {
+      apply(exact.id, true);
+    } else if (kind === 'tag') {
+      onTag(typed, true);
+    } else {
+      setBusy(true);
+      try {
+        await onCreatePlaylist(typed);
+      } finally {
+        setBusy(false);
+      }
+    }
+    onInput('');
+  };
+
+  const noun = total === 1 ? '1 score' : `${total} scores`;
+  return (
+    <div
+      role="dialog"
+      aria-label={kind === 'tag' ? `Tag ${noun}` : `Add ${noun} to a playlist`}
+      onClick={(e) => e.stopPropagation()}
+      className="absolute bottom-full left-1/2 mb-2 flex w-[min(18rem,calc(100vw-1.5rem))] -translate-x-1/2 flex-col gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-[var(--text-primary)] shadow-xl"
+    >
+      <p className="px-1 pt-0.5 text-[11px] font-semibold text-[var(--text-muted)]">
+        {kind === 'tag' ? `Tag ${noun}` : `Add ${noun} to a playlist`}
+      </p>
+      <form onSubmit={submit} className="flex items-center gap-1">
+        <input
+          ref={inputRef}
+          type="text"
+          value={input}
+          onChange={(e) => onInput(e.target.value)}
+          maxLength={kind === 'tag' ? 40 : 60}
+          placeholder={kind === 'tag' ? 'New tag, or find one…' : 'New playlist, or find one…'}
+          aria-label={kind === 'tag' ? 'Tag name' : 'Playlist name'}
+          enterKeyHint="done"
+          className="min-w-0 flex-1 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-[var(--accent)]"
+        />
+        <button
+          type="submit"
+          disabled={!typed || busy}
+          className="shrink-0 rounded-lg bg-[var(--accent)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-35"
+        >
+          {exact || kind === 'tag' ? 'Add' : 'Create'}
+        </button>
+      </form>
+
+      <div className="flex max-h-56 flex-col overflow-y-auto overscroll-contain">
+        {shown.map((r) => {
+          const all = r.have === total;
+          const some = r.have > 0 && !all;
+          return (
+            <button
+              key={r.id}
+              type="button"
+              role="checkbox"
+              aria-checked={all ? true : some ? 'mixed' : false}
+              onClick={() => apply(r.id, !all)}
+              title={
+                all
+                  ? `All selected scores have it. Click to remove it from them.`
+                  : `Add to all selected scores`
+              }
+              className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-[var(--bg-elevated)]"
+            >
+              <span
+                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                  all || some
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'border-[var(--border-subtle)]'
+                }`}
+              >
+                {all ? <Check className="h-3 w-3" /> : some ? <Minus className="h-3 w-3" /> : null}
+              </span>
+              <span className="min-w-0 flex-1 truncate">{r.label}</span>
+              {some && (
+                <span className="shrink-0 text-[10px] tabular-nums text-[var(--text-muted)]">
+                  {r.have} of {total}
+                </span>
+              )}
+            </button>
+          );
+        })}
+        {typed && !exact && (
+          <button
+            type="button"
+            onClick={submit}
+            disabled={busy}
+            className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium hover:bg-[var(--bg-elevated)]"
+          >
+            <Plus className="h-4 w-4 shrink-0" />
+            <span className="min-w-0 flex-1 truncate">
+              {kind === 'tag' ? `New tag “${typed}”` : `New playlist “${typed}”`}
+            </span>
+          </button>
+        )}
+        {rows.length === 0 && !typed && (
+          <p className="px-2 py-1.5 text-[11px] text-[var(--text-muted)]">
+            {kind === 'tag'
+              ? 'No tags yet. Type one, like Recital or Sight-reading.'
+              : 'No playlists yet. Type a name to make one.'}
+          </p>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
@@ -120,6 +345,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onBulkShareBundles,
   onBulkFavorite,
   onBulkAddToPlaylist,
+  onBulkTag,
+  availableTags,
   onCreatePlaylist,
   onDeletePlaylist,
   onToggleScoreInPlaylist,
@@ -138,14 +365,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [sortBy, setSortBy] = useState<SortKey>(() => {
     try {
       const saved = localStorage.getItem('folio-library-sort-v1');
-      if (
-        saved === 'lastOpened' ||
-        saved === 'dateAdded' ||
-        saved === 'title' ||
-        saved === 'composer'
-      ) {
-        return saved;
-      }
+      if (SORT_KEYS.includes(saved as SortKey)) return saved as SortKey;
     } catch {
       // Ignore storage errors
     }
@@ -249,7 +469,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   // Multi-select state
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [bulkPlaylistMenuOpen, setBulkPlaylistMenuOpen] = useState(false);
+  // The Tag or Playlist menu above the selection bar, and what's typed in it.
+  const [bulkMenu, setBulkMenu] = useState<'tag' | 'playlist' | null>(null);
+  const [bulkMenuInput, setBulkMenuInput] = useState('');
   // The card a range starts from: the last one tapped in Select mode.
   const selectAnchorRef = useRef<string | null>(null);
 
@@ -318,17 +540,36 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return Math.ceil(n / rows);
   }, [recentScores.length, recentRowWidth]);
 
+  // Tags in use, most used first. "Baroque" and "baroque" count as one tag, shown as
+  // it was first written.
   const allTags = useMemo(() => {
-    const counts = new Map<string, number>();
+    const byKey = new Map<string, { tag: string; count: number }>();
     for (const s of scores) {
-      for (const t of s.tags) {
-        counts.set(t, (counts.get(t) ?? 0) + 1);
+      const seen = new Set<string>();
+      for (const raw of s.tags) {
+        const tag = raw.trim();
+        const key = tag.toLowerCase();
+        if (!tag || seen.has(key)) continue;
+        seen.add(key);
+        const entry = byKey.get(key);
+        if (entry) entry.count++;
+        else byKey.set(key, { tag, count: 1 });
       }
     }
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .map(([tag]) => tag);
+    return [...byKey.values()].sort(
+      (a, b) => b.count - a.count || a.tag.localeCompare(b.tag),
+    );
   }, [scores]);
+
+  // A tag that no score carries any more (untagged, deleted) stops filtering, in the same
+  // render: an empty view even for a moment would also empty the selection.
+  const activeTag =
+    selectedTag && allTags.some((t) => t.tag.toLowerCase() === selectedTag.toLowerCase())
+      ? selectedTag
+      : null;
+  useEffect(() => {
+    if (selectedTag && !activeTag) setSelectedTag(null);
+  }, [selectedTag, activeTag]);
 
   // Searchable text per score, worked out once rather than on every keystroke.
   const searchText = useMemo(() => {
@@ -350,10 +591,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       ) {
         return false;
       }
-      if (
-        selectedTag &&
-        !s.tags.some((t) => t.toLowerCase() === selectedTag.toLowerCase())
-      ) {
+      if (activeTag && !s.tags.some((t) => t.trim().toLowerCase() === activeTag.toLowerCase())) {
         return false;
       }
       if (!q) return true;
@@ -362,6 +600,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       return matches(text);
     });
 
+    // Worked out once per score, not on every comparison
+    const years =
+      sortBy === 'year' ? new Map(list.map((s) => [s.id, yearOf(s) ?? Number.MAX_SAFE_INTEGER])) : null;
+
     return [...list].sort((a, b) => {
       switch (sortBy) {
         case 'dateAdded':
@@ -369,32 +611,38 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         case 'title':
           return a.title.localeCompare(b.title);
         case 'composer': {
-          const ca = a.composer.trim() || '\uffff';
-          const cb = b.composer.trim() || '\uffff';
+          // Unknown sorts last; the same name in any letter case is one group
+          const ca = a.composer.trim().toLowerCase() || '\uffff';
+          const cb = b.composer.trim().toLowerCase() || '\uffff';
           const cmp = ca.localeCompare(cb);
           return cmp !== 0 ? cmp : a.title.localeCompare(b.title);
+        }
+        case 'year': {
+          // Oldest first; scores without a year last
+          return years!.get(a.id)! - years!.get(b.id)! || a.title.localeCompare(b.title);
+        }
+        case 'pages': {
+          // Shortest first; unknown page counts last
+          const pa = a.pageCount > 0 ? a.pageCount : Number.MAX_SAFE_INTEGER;
+          const pb = b.pageCount > 0 ? b.pageCount : Number.MAX_SAFE_INTEGER;
+          return pa - pb || a.title.localeCompare(b.title);
         }
         default:
           return b.lastOpenedAt - a.lastOpenedAt;
       }
     });
-  }, [scores, collection, selectedTag, query, sortBy, searchText]);
+  }, [scores, collection, activeTag, query, sortBy, searchText]);
 
-  const composerGroups = useMemo(() => {
+  // Sorted by composer, the grid is split into a section per composer.
+  const sortGroups = useMemo(() => {
     if (sortBy !== 'composer') return null;
     const groups = new Map<string, { label: string; scores: ScoreRecord[] }>();
     for (const s of filtered) {
-      const clean = s.composer.trim();
-      const key = clean ? clean.toLowerCase() : '__unknown__';
+      const label = composerLabel(s);
+      const key = label.toLowerCase();
       const existing = groups.get(key);
-      if (existing) {
-        existing.scores.push(s);
-      } else {
-        groups.set(key, {
-          label: clean || 'Unknown Composer',
-          scores: [s],
-        });
-      }
+      if (existing) existing.scores.push(s);
+      else groups.set(key, { label, scores: [s] });
     }
     return [...groups.values()];
   }, [filtered, sortBy]);
@@ -458,7 +706,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const exitSelectMode = useCallback(() => {
     setSelectMode(false);
     setSelectedIds(new Set());
-    setBulkPlaylistMenuOpen(false);
+    setBulkMenu(null);
     selectAnchorRef.current = null;
   }, []);
 
@@ -471,6 +719,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         e.preventDefault();
         searchRef.current?.focus();
         searchRef.current?.select();
+      } else if (e.key === 'Escape' && bulkMenu) {
+        // Esc closes an open Tag/Playlist menu before it ends Select mode
+        e.preventDefault();
+        setBulkMenu(null);
       } else if (e.key === 'Escape' && selectMode) {
         e.preventDefault();
         exitSelectMode();
@@ -486,7 +738,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectMode, filtered, exitSelectMode]);
+  }, [selectMode, filtered, exitSelectMode, bulkMenu]);
 
   // Scores that drop out of view (search, filters) drop out of the selection too, so an
   // action never touches something you can't see.
@@ -508,13 +760,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         const ch = s.title.trim().charAt(0).toUpperCase();
         group = /[A-Z]/.test(ch) ? ch : '#';
       } else if (sortBy === 'composer') {
-        group = s.composer.trim() || 'Unknown Composer';
+        group = composerLabel(s);
+      } else if (sortBy === 'year') {
+        group = decadeLabel(yearOf(s));
+      } else if (sortBy === 'pages') {
+        group = lengthBucket(s.pageCount);
       } else if (sortBy === 'dateAdded') {
         group = monthLabel(s.addedAt);
       } else {
         group = monthLabel(s.lastOpenedAt);
       }
-      const landmark = group !== prev ? group : undefined;
+      const landmark = group.toLowerCase() !== prev.toLowerCase() ? group : undefined;
       prev = group;
       return {
         id: s.id,
@@ -611,14 +867,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   {pbBpm}
                 </span>
               )}
-              <span className="flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
-                <span>{score.pageCount}p</span>
-                {score.layout.pagesPerView > 1 && (
-                  <span className="text-amber-300">
-                    · {score.layout.pagesPerView}-up
-                  </span>
-                )}
-              </span>
+              {score.pageCount > 0 && (
+                <span className="rounded-full bg-black/75 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                  {pagesLabel(score.pageCount)}
+                </span>
+              )}
             </div>
           </div>
 
@@ -839,7 +1092,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       onDrop={handleDrop}
       onClick={() => {
         if (playlistPickerScoreId) setPlaylistPickerScoreId(null);
-        if (bulkPlaylistMenuOpen) setBulkPlaylistMenuOpen(false);
+        if (bulkMenu) setBulkMenu(null);
       }}
       ref={rootRef}
       className="relative flex min-h-full flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
@@ -1082,9 +1335,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         {score.favorite && (
                           <Star className="absolute top-1.5 left-1.5 h-3.5 w-3.5 fill-amber-400 text-amber-400 drop-shadow" />
                         )}
-                        <span className="absolute right-1.5 bottom-1.5 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                          {score.pageCount}p
-                        </span>
+                        {score.pageCount > 0 && (
+                          <span className="absolute right-1.5 bottom-1.5 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                            {pagesLabel(score.pageCount)}
+                          </span>
+                        )}
                       </div>
                       <div className="py-2 pr-7 pl-2.5">
                         <p className="truncate text-xs font-semibold">{score.title}</p>
@@ -1262,36 +1517,62 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <option value="dateAdded">Sort: Date Added</option>
                 <option value="title">Sort: Title (A–Z)</option>
                 <option value="composer">Sort: Composer</option>
+                <option value="year">Sort: Year (oldest first)</option>
+                <option value="pages">Sort: Length (shortest first)</option>
               </select>
               </span>
             </div>
           </div>
 
-          {allTags.length > 0 && (
-            <div className="-mt-4 flex items-center gap-1.5 overflow-x-auto pb-0.5">
-              <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-              {selectedTag && (
+          {allTags.length > 0 ? (
+            <div
+              role="group"
+              aria-label="Filter by tag"
+              className="-mt-4 flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin]"
+            >
+              <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden />
+              {activeTag && (
                 <button
                   type="button"
                   onClick={() => setSelectedTag(null)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-fg)]"
+                  title="Show all tags again"
+                  aria-pressed
+                  className="inline-flex max-w-48 shrink-0 items-center gap-1 rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-fg)]"
                 >
-                  {selectedTag} <X className="h-3 w-3" />
+                  <span className="truncate">{activeTag}</span> <X className="h-3 w-3 shrink-0" />
                 </button>
               )}
               {allTags
-                .filter((t) => t !== selectedTag)
-                .map((tag) => (
+                .filter((t) => t.tag !== activeTag)
+                .map(({ tag, count }) => (
                   <button
                     key={tag}
                     type="button"
                     onClick={() => setSelectedTag(tag)}
-                    className="shrink-0 rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]"
+                    title={`Show the ${count} ${count === 1 ? 'score' : 'scores'} tagged ${tag}`}
+                    className="inline-flex max-w-48 shrink-0 items-center gap-1 rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]"
                   >
-                    {tag}
+                    <span className="truncate">{tag}</span>
+                    <span className="tabular-nums opacity-60">{count}</span>
                   </button>
                 ))}
             </div>
+          ) : (
+            // No tags yet: say where tags come from instead of hiding the row (iPad and up;
+            // phones keep the room for scores).
+            filtered.length > 0 && (
+              <div className="-mt-4 hidden items-center gap-1.5 text-[11px] text-[var(--text-muted)] sm:flex">
+                <Tag className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                <span>No tags yet.</span>
+                <button
+                  type="button"
+                  onClick={() => startSelecting()}
+                  className="font-medium underline decoration-dotted underline-offset-2 hover:text-[var(--text-primary)]"
+                >
+                  Select scores to tag them
+                </button>
+              </div>
+            )
           )}
 
         {/* Thumbnail-First Sheet Music Grid */}
@@ -1330,10 +1611,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </button>
             </div>
           </div>
-        ) : composerGroups ? (
+        ) : sortGroups ? (
           <div ref={gridRef} className="flex flex-col gap-7">
-            {composerGroups.map((group) => (
-              <section key={group.label} className="flex flex-col gap-3">
+            {sortGroups.map((group) => (
+              <section key={group.label.toLowerCase()} className="flex flex-col gap-3">
                 <div className="flex items-center gap-3">
                   <h2 className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
                     {group.label}
@@ -1385,7 +1666,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           onClick={(e) => e.stopPropagation()}
           className="fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-40 flex flex-col items-center gap-2 px-3"
         >
-          {selectedScores.length <= 1 && filtered.length > 2 && (
+          {selectedScores.length <= 1 && filtered.length > 2 && !bulkMenu && (
             // Feedforward: tells you how to pick a range before you need it, in the
             // words that match your device (Shift-click needs a keyboard).
             <p
@@ -1397,7 +1678,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 : 'Tip: hold another score to select everything between'}
             </p>
           )}
-          <div className="relative flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1.5 rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 py-2 shadow-[0_14px_40px_rgba(0,0,0,0.34)] backdrop-blur-md sm:rounded-full sm:pr-4 sm:pl-2">
+          <div
+            onClick={() => setBulkMenu(null)}
+            className="relative flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1.5 rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 py-2 shadow-[0_14px_40px_rgba(0,0,0,0.34)] backdrop-blur-md sm:rounded-full sm:pr-4 sm:pl-2">
+            {bulkMenu && selectedScores.length > 0 && (
+              <BulkMenu
+                kind={bulkMenu}
+                targets={selectedScores}
+                input={bulkMenuInput}
+                onInput={setBulkMenuInput}
+                availableTags={availableTags}
+                playlists={playlists}
+                onTag={(tag, add) => onBulkTag(selectedScores, tag, add)}
+                onPlaylist={(id, add) => onBulkAddToPlaylist(selectedScores, id, add)}
+                onCreatePlaylist={async (name) => {
+                  const id = await onCreatePlaylist(name);
+                  onBulkAddToPlaylist(selectedScores, id, true);
+                }}
+              />
+            )}
             <button
               type="button"
               onClick={exitSelectMode}
@@ -1435,35 +1734,39 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <Star className="h-3.5 w-3.5 text-amber-500" /> Favorite
             </button>
 
-            {playlists.length > 0 && (
-              <div className="relative">
-                <button
-                  type="button"
-                  disabled={selectedScores.length === 0}
-                  onClick={() => setBulkPlaylistMenuOpen((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35"
-                >
-                  <ListMusic className="h-3.5 w-3.5" /> Playlist
-                </button>
-                {bulkPlaylistMenuOpen && (
-                  <div className="absolute bottom-10 left-0 flex min-w-36 flex-col gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 shadow-xl">
-                    {playlists.map((pl) => (
-                      <button
-                        key={pl.id}
-                        type="button"
-                        onClick={() => {
-                          onBulkAddToPlaylist(selectedScores, pl.id);
-                          setBulkPlaylistMenuOpen(false);
-                        }}
-                        className="rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--bg-elevated)]"
-                      >
-                        {pl.name}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+            <button
+              type="button"
+              disabled={selectedScores.length === 0}
+              aria-expanded={bulkMenu === 'tag'}
+              aria-haspopup="dialog"
+              onClick={(e) => {
+                e.stopPropagation();
+                setBulkMenuInput('');
+                setBulkMenu((m) => (m === 'tag' ? null : 'tag'));
+              }}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35 ${
+                bulkMenu === 'tag' ? 'bg-[var(--bg-elevated)]' : ''
+              }`}
+            >
+              <Tag className="h-3.5 w-3.5" /> Tag
+            </button>
+
+            <button
+              type="button"
+              disabled={selectedScores.length === 0}
+              aria-expanded={bulkMenu === 'playlist'}
+              aria-haspopup="dialog"
+              onClick={(e) => {
+                e.stopPropagation();
+                setBulkMenuInput('');
+                setBulkMenu((m) => (m === 'playlist' ? null : 'playlist'));
+              }}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35 ${
+                bulkMenu === 'playlist' ? 'bg-[var(--bg-elevated)]' : ''
+              }`}
+            >
+              <ListMusic className="h-3.5 w-3.5" /> Playlist
+            </button>
 
             <button
               type="button"
@@ -1514,7 +1817,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   {actionSheetScore.title}
                 </h2>
                 <p className="truncate text-xs text-[var(--text-muted)]">
-                  {[actionSheetScore.composer, `${actionSheetScore.pageCount} pages`]
+                  {[actionSheetScore.composer, pagesLabel(actionSheetScore.pageCount)]
                     .filter(Boolean)
                     .join(' · ')}
                 </p>

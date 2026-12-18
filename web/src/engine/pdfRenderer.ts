@@ -33,6 +33,13 @@ function encodeCanvasThumbnail(canvas: HTMLCanvasElement, quality = 0.9): string
   return canvas.toDataURL('image/jpeg', quality);
 }
 
+/** Same name PDF.js gives its own cancellations, so callers treat both alike. */
+function renderCancelled(): Error {
+  const err = new Error('Rendering cancelled: a newer resolution replaced it');
+  err.name = 'RenderingCancelledException';
+  return err;
+}
+
 function canvasToBlobAsync(canvas: HTMLCanvasElement, quality = 0.88): Promise<Blob | null> {
   return new Promise((resolve) => {
     canvas.toBlob(
@@ -284,6 +291,7 @@ export class PdfRenderEngine {
   private diskPersistedWidths = new Map<number, number>();
   private activeRenderTasks = new Map<string, RenderTask>();
   private prefetchTaskKeys = new Set<string>();
+  private renderWaiters = new Map<string, number>();
   private activeThumbTasks = new Set<RenderTask>();
   private prefetchGeneration = 0;
   private pageAspects = new Map<number, number>();
@@ -493,6 +501,7 @@ export class PdfRenderEngine {
     pageNumber: number,
     targetCssWidth: number,
     priority: 'urgent' | 'prefetch' = 'urgent',
+    signal?: AbortSignal,
   ): Promise<RenderedPage> {
     if (this.destroyed) {
       throw new Error('PDF engine destroyed');
@@ -535,12 +544,45 @@ export class PdfRenderEngine {
       }
     }
 
+    if (signal?.aborted) throw renderCancelled();
+
+    // Every caller waiting on this key counts as one waiter. When the last waiter's
+    // signal aborts (e.g. a zoom moved on to a newer resolution of the same page),
+    // the PDF.js task is cancelled so it never delays the render that replaced it.
+    this.renderWaiters.set(key, (this.renderWaiters.get(key) ?? 0) + 1);
+    let waiting = true;
+    const leave = (): number => {
+      if (!waiting) return this.renderWaiters.get(key) ?? 0;
+      waiting = false;
+      const left = (this.renderWaiters.get(key) ?? 1) - 1;
+      if (left > 0) this.renderWaiters.set(key, left);
+      else this.renderWaiters.delete(key);
+      return left;
+    };
+    const onAbort = () => {
+      if (leave() > 0) return;
+      const task = this.activeRenderTasks.get(key);
+      if (task) {
+        try {
+          task.cancel();
+        } catch {
+          // Already finished or cancelled
+        }
+      }
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
     const pending = this.inFlight.get(key);
     if (pending) {
       if (priority === 'urgent') {
         this.prefetchTaskKeys.delete(key);
       }
-      return pending;
+      try {
+        return await pending;
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
+        leave();
+      }
     }
 
     if (priority === 'prefetch') {
@@ -553,6 +595,8 @@ export class PdfRenderEngine {
     try {
       return await promise;
     } finally {
+      signal?.removeEventListener('abort', onAbort);
+      leave();
       if (priority === 'urgent') {
         this.activeMainRenders = Math.max(0, this.activeMainRenders - 1);
       }
@@ -985,6 +1029,8 @@ export class PdfRenderEngine {
   ): Promise<RenderedPage> {
     if (!this.doc) throw new Error('PDF document not loaded');
     const page = await this.doc.getPage(pageNumber);
+    // Everyone who wanted this resolution gave up while the page was loading
+    if (!this.renderWaiters.has(key)) throw renderCancelled();
     const baseVp = page.getViewport({ scale: 1 });
     const aspectRatio = baseVp.width / Math.max(1, baseVp.height);
     this.pageAspects.set(pageNumber, aspectRatio);

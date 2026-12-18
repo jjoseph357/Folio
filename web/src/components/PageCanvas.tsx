@@ -144,6 +144,12 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     moved: boolean;
   } | null>(null);
   const suppressNextClickRef = useRef(false);
+  const renderRequestRef = useRef<{
+    engine: PdfRenderEngine;
+    page: number;
+    width: number;
+    controller: AbortController;
+  } | null>(null);
 
   // Synchronous 0ms RAM cache lookup on Render 1 (no extra React render cycle or white flash!)
   const zoomFactor = Math.max(1, settledZoom);
@@ -213,9 +219,21 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
     setRenderError(null);
 
+    // A zoom that settles on a new size makes this page's earlier, unfinished
+    // render useless: drop it so the PDF.js worker starts on the new size at once.
+    // (A render for a page we flipped away from is left to finish and stay cached.)
+    const prev = renderRequestRef.current;
+    if (prev && prev.engine === engine && prev.page === pageNumber && prev.width !== effectiveRenderWidth) {
+      prev.controller.abort();
+    }
+    renderRequestRef.current = null;
+
     if (cached && cached.width >= desiredPx * 0.9) {
       return;
     }
+    const controller = new AbortController();
+    const request = { engine, page: pageNumber, width: effectiveRenderWidth, controller };
+    renderRequestRef.current = request;
 
     (async () => {
       // Fast path: hydrate pre-rendered bitmap from IndexedDB (~3-8ms) even BEFORE PDF.js loads
@@ -230,7 +248,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       if (cancelled || (!docReady && !engine.isLoaded)) return;
 
       try {
-        const page = await engine.renderPage(pageNumber, effectiveRenderWidth, 'urgent');
+        const page = await engine.renderPage(
+          pageNumber,
+          effectiveRenderWidth,
+          'urgent',
+          controller.signal,
+        );
+        if (renderRequestRef.current === request) renderRequestRef.current = null;
         if (!cancelled) {
           setRendered(page);
           setRenderError(null);

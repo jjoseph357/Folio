@@ -165,6 +165,8 @@ export const App: React.FC = () => {
   const [bootError, setBootError] = useState<string | null>(null);
   const [scores, setScores] = useState<ScoreRecord[]>([]);
   const [playlists, setPlaylists] = useState<PlaylistRecord[]>([]);
+  const playlistsRef = useRef(playlists);
+  playlistsRef.current = playlists;
   const [tagVersion, setTagVersion] = useState(0);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
 
@@ -794,20 +796,72 @@ export const App: React.FC = () => {
     [handleUpdateScore, showToast],
   );
 
+  /** Puts every target in the playlist (add) or takes every target out of it. */
   const handleBulkAddToPlaylist = useCallback(
-    (targets: ScoreRecord[], playlistId: string) => {
+    (targets: ScoreRecord[], playlistId: string, add = true) => {
+      // From a ref: a playlist made a moment ago isn't in this render's list yet.
+      const name = playlistsRef.current.find((p) => p.id === playlistId)?.name ?? 'playlist';
+      let changed = 0;
       for (const s of targets) {
-        if (!s.playlistIds.includes(playlistId)) {
+        const has = s.playlistIds.includes(playlistId);
+        if (add && !has) {
           handleUpdateScore({ ...s, playlistIds: [...s.playlistIds, playlistId] });
+          changed++;
+        } else if (!add && has) {
+          handleUpdateScore({ ...s, playlistIds: s.playlistIds.filter((id) => id !== playlistId) });
+          changed++;
         }
       }
-      showToast(`Added ${targets.length} score${targets.length === 1 ? '' : 's'} to playlist`);
+      const n = (k: number) => `${k} score${k === 1 ? '' : 's'}`;
+      const already = targets.length - changed;
+      showToast(
+        add
+          ? changed === 0
+            ? `Already in “${name}”`
+            : `Added ${n(changed)} to “${name}”${already > 0 ? ` (${already} already there)` : ''}`
+          : `Removed ${n(changed)} from “${name}”`,
+      );
     },
     [handleUpdateScore, showToast],
   );
 
+  /** Adds a tag to every target (add) or removes it from every target. */
+  const handleBulkTag = useCallback(
+    (targets: ScoreRecord[], rawTag: string, add: boolean) => {
+      const typed = rawTag.trim().replace(/\s+/g, ' ');
+      if (!typed || targets.length === 0) return;
+      const key = typed.toLowerCase();
+      // Reuse the spelling the library already has ("Baroque", not a new "baroque").
+      const tag = availableTags.find((t) => t.toLowerCase() === key) ?? typed;
+      let changed = 0;
+      for (const s of targets) {
+        const has = s.tags.some((t) => t.trim().toLowerCase() === key);
+        if (add && !has) {
+          handleUpdateScore({ ...s, tags: [...s.tags, tag] });
+          changed++;
+        } else if (!add && has) {
+          handleUpdateScore({ ...s, tags: s.tags.filter((t) => t.trim().toLowerCase() !== key) });
+          changed++;
+        }
+      }
+      if (add) {
+        rememberUserTags([tag]);
+        bumpTags();
+      }
+      const n = (k: number) => `${k} score${k === 1 ? '' : 's'}`;
+      showToast(
+        add
+          ? changed === 0
+            ? `Already tagged “${tag}”`
+            : `Tagged ${n(changed)} “${tag}”`
+          : `Removed “${tag}” from ${n(changed)}`,
+      );
+    },
+    [availableTags, bumpTags, handleUpdateScore, showToast],
+  );
+
   const handleCreatePlaylist = useCallback(
-    async (name: string) => {
+    async (name: string): Promise<string> => {
       const pl: PlaylistRecord = {
         id: safeUuid(),
         name,
@@ -816,6 +870,11 @@ export const App: React.FC = () => {
       };
       await savePlaylist(pl);
       await refreshLibrary();
+      // Known right away to bulk actions that run before the next render
+      if (!playlistsRef.current.some((p) => p.id === pl.id)) {
+        playlistsRef.current = [...playlistsRef.current, pl];
+      }
+      return pl.id;
     },
     [refreshLibrary],
   );
@@ -1180,6 +1239,8 @@ export const App: React.FC = () => {
           onBulkShareBundles={handleBulkShareBundles}
           onBulkFavorite={handleBulkFavorite}
           onBulkAddToPlaylist={handleBulkAddToPlaylist}
+          onBulkTag={handleBulkTag}
+          availableTags={availableTags}
           onCreatePlaylist={handleCreatePlaylist}
           onDeletePlaylist={handleDeletePlaylist}
           onToggleScoreInPlaylist={handleToggleScoreInPlaylist}

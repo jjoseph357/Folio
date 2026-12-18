@@ -252,7 +252,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       return;
     }
     if (Math.abs(zoom - settledZoom) < 0.02) return;
-    const t = window.setTimeout(() => setSettledZoom(zoom), 100);
+    const t = window.setTimeout(() => setSettledZoom(zoom), 80);
     return () => window.clearTimeout(t);
   }, [zoom, settledZoom, isPinching]);
 
@@ -1430,7 +1430,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       scheduleGpuTransformRaf();
 
       // If user holds steady zoom and pans around with 2 fingers without letting go,
-      // sharpen to 1:1 Retina once zoom hasn't actively changed (>8%) for 240ms
+      // sharpen to 1:1 Retina once zoom hasn't actively changed (>8%) for 160ms
       const diffFromSettled =
         Math.abs(nextZoom - settledZoomRef.current) / Math.max(1, settledZoomRef.current);
       if (diffFromSettled >= 0.08) {
@@ -1449,7 +1449,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             setZoom(latestZ);
             setPan(latestP);
             setSettledZoom(latestZ);
-          }, 240);
+          }, 160);
         }
       }
     } else if (
