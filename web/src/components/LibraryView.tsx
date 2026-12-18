@@ -36,6 +36,7 @@ import { getThemeLabel, type ThemeId } from '../themes/themes';
 import { AnnotatedThumbnail } from './AnnotatedThumbnail';
 import { InstallAppBanner } from './InstallAppBanner';
 import { LibraryOverview, type OverviewItem } from './LibraryOverview';
+import { groupComposers, UNKNOWN_COMPOSER } from '../utils/composerNames';
 import {
   makeSearchMatcher,
   normalizeForSearch,
@@ -56,11 +57,6 @@ const SORT_DIRECTIONS: Record<SortKey, [string, string]> = {
   pages: ['Shortest first', 'Longest first'],
 };
 const SORT_REVERSED_KEY = 'folio-library-sort-reversed-v1';
-
-/** Section heading for a score when sorted by composer. */
-function composerLabel(score: ScoreRecord): string {
-  return score.composer.trim() || 'Unknown Composer';
-}
 
 /**
  * The year a score was written, as a number for sorting: "1838–39" and "c. 1720" give
@@ -133,7 +129,25 @@ interface LibraryViewProps {
 const RECENT_OPTIONS = [0, 4, 6, 8, 12, 20];
 
 // Where the library was scrolled to, so coming back from a score lands you where you left.
-let savedLibraryScrollY = 0;
+// Cards off screen are drawn as placeholders until they're near the view, so a bare
+// scrollY lands somewhere else once the page is rebuilt. Instead we remember which cards
+// were on screen and how far down the window each one sat, and put one of them back.
+interface LibraryScrollMemory {
+  y: number;
+  anchors: { id: string; top: number }[];
+}
+let savedLibraryScroll: LibraryScrollMemory | null = null;
+// A card's measured height, so the rebuilt page is the right height from its first frame.
+let savedCardHeight = '';
+// The search, tab and tag you were looking through, kept while you read a score.
+const savedLibraryView = {
+  query: '',
+  collection: 'all' as 'all' | 'favorites' | string,
+  tag: null as string | null,
+};
+// The score last opened from the library. With "Last Opened" it jumps to the front once
+// you come back, so it's the one card not to line up on.
+let lastOpenedFromLibrary: string | null = null;
 
 function isTypingTarget(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
@@ -370,11 +384,28 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onOpenSocial,
   onQuickDropFiles,
 }) => {
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(() => savedLibraryView.query);
   // Phones: search opens as a full-width field over the header instead of a cramped box.
   const [phoneSearchOpen, setPhoneSearchOpen] = useState(false);
-  const [collection, setCollection] = useState<'all' | 'favorites' | string>('all');
-  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [collection, setCollection] = useState<'all' | 'favorites' | string>(
+    () => savedLibraryView.collection,
+  );
+  const [selectedTag, setSelectedTag] = useState<string | null>(() => savedLibraryView.tag);
+  useEffect(() => {
+    savedLibraryView.query = query;
+    savedLibraryView.collection = collection;
+    savedLibraryView.tag = selectedTag;
+  }, [query, collection, selectedTag]);
+  // A remembered playlist that has since been deleted (here or on another device)
+  useEffect(() => {
+    if (
+      collection !== 'all' &&
+      collection !== 'favorites' &&
+      !playlists.some((p) => p.id === collection)
+    ) {
+      setCollection('all');
+    }
+  }, [collection, playlists]);
   const [sortBy, setSortBy] = useState<SortKey>(() => {
     try {
       const saved = localStorage.getItem('folio-library-sort-v1');
@@ -543,13 +574,79 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, [scores.length > 0]);
 
   // Come back to the same spot in the library after reading a score.
+  const restoreScrollRef = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
-    if (savedLibraryScrollY > 0) window.scrollTo(0, savedLibraryScrollY);
-    const onScroll = () => {
-      if (rootRef.current?.isConnected) savedLibraryScrollY = window.scrollY;
+    const root = rootRef.current;
+    const memory = savedLibraryScroll;
+    let stop = () => {};
+    // Until the page has settled, leaving keeps the spot we were putting back.
+    let settling = false;
+    if (root && memory && memory.y > 0) {
+      settling = true;
+      const candidates = memory.anchors.filter((a) => a.id !== lastOpenedFromLibrary);
+      if (candidates.length === 0) candidates.push(...memory.anchors);
+      const findAnchor = () => {
+        for (const a of candidates) {
+          const el = root.querySelector<HTMLElement>(`[data-score-id="${CSS.escape(a.id)}"]`);
+          if (el) return { el, top: a.top };
+        }
+        return null;
+      };
+      // Where this put the page, to tell its own scrolling from the person's.
+      let placedY = window.scrollY;
+      // Line the card up again whenever the page around it settles: cards above it get
+      // their real height as they come into view, and the list may be reloaded.
+      const apply = () => {
+        const anchor = findAnchor();
+        if (!anchor) {
+          if (Math.abs(window.scrollY - memory.y) > 1) window.scrollTo(0, memory.y);
+        } else {
+          const delta = anchor.el.getBoundingClientRect().top - anchor.top;
+          if (Math.abs(delta) > 0.5) window.scrollTo(0, window.scrollY + delta);
+        }
+        placedY = window.scrollY;
+      };
+      // Any other scroll (the scrollbar, a tap on the status bar) hands the page back too.
+      const onScroll = () => {
+        if (Math.abs(window.scrollY - placedY) > 2) stop();
+      };
+      apply();
+      const ro = new ResizeObserver(apply);
+      ro.observe(root);
+      restoreScrollRef.current = apply;
+      // Hand the page back as soon as the person scrolls, or once it has settled.
+      const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+      const timer = window.setTimeout(() => stop(), 3000);
+      window.addEventListener('scroll', onScroll, { passive: true });
+      stop = () => {
+        settling = false;
+        ro.disconnect();
+        window.clearTimeout(timer);
+        window.removeEventListener('scroll', onScroll);
+        events.forEach((t) => window.removeEventListener(t, stop, true));
+        restoreScrollRef.current = null;
+      };
+      events.forEach((t) => window.addEventListener(t, stop, { capture: true, passive: true }));
+    }
+    return () => {
+      const unsettled = settling;
+      stop();
+      if (unsettled) return;
+      // Leaving the library (to read a score): remember the cards in view, top to bottom.
+      const anchors: { id: string; top: number }[] = [];
+      const inset =
+        (headerRef.current?.offsetHeight ?? 0) + (stickyBarRef.current?.offsetHeight ?? 0);
+      const cards = root?.querySelectorAll<HTMLElement>('[data-score-id]') ?? [];
+      for (const card of cards) {
+        const rect = card.getBoundingClientRect();
+        if (rect.top >= window.innerHeight) break;
+        if (rect.bottom > inset + 1 && card.dataset.scoreId) {
+          anchors.push({ id: card.dataset.scoreId, top: rect.top });
+          if (anchors.length >= 24) break;
+        }
+      }
+      savedLibraryScroll = { y: window.scrollY, anchors };
     };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
   const recentScores = useMemo(() => {
@@ -619,6 +716,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return map;
   }, [scores]);
 
+  // Who wrote each score, for the Composer sort: by surname, with "J.S. Bach" and
+  // "Johann Sebastian Bach" as one person. Worked out over the whole library so a
+  // heading reads the same whatever is filtered.
+  const composerGroups = useMemo(
+    () => (sortBy === 'composer' ? groupComposers(scores) : null),
+    [scores, sortBy],
+  );
+
   const filtered = useMemo(() => {
     const q = normalizeForSearch(query.trim());
     const pages = pageCountQuery(q);
@@ -659,11 +764,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         case 'title':
           return dir * byTitle(a, b);
         case 'composer': {
-          // The same name in any letter case is one group
-          const ca = a.composer.trim().toLowerCase();
-          const cb = b.composer.trim().toLowerCase();
+          // By surname; the key keeps one person's scores together even when two
+          // people would sort the same.
+          const ga = composerGroups!.get(a.id)!;
+          const gb = composerGroups!.get(b.id)!;
           return (
-            unknownLast(!ca, !cb) || dir * ca.localeCompare(cb) || dir * byTitle(a, b)
+            unknownLast(!ga.key, !gb.key) ||
+            dir * ga.sortKey.localeCompare(gb.sortKey) ||
+            dir * (ga.key < gb.key ? -1 : ga.key > gb.key ? 1 : 0) ||
+            dir * byTitle(a, b)
           );
         }
         case 'year': {
@@ -681,21 +790,57 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           return dir * (b.lastOpenedAt - a.lastOpenedAt) || byTitle(a, b);
       }
     });
-  }, [scores, collection, activeTag, query, sortBy, reversed, searchText]);
+  }, [scores, collection, activeTag, query, sortBy, reversed, searchText, composerGroups]);
 
   // Sorted by composer, the grid is split into a section per composer.
   const sortGroups = useMemo(() => {
-    if (sortBy !== 'composer') return null;
-    const groups = new Map<string, { label: string; scores: ScoreRecord[] }>();
+    if (sortBy !== 'composer' || !composerGroups) return null;
+    const groups = new Map<string, { key: string; label: string; scores: ScoreRecord[] }>();
     for (const s of filtered) {
-      const label = composerLabel(s);
-      const key = label.toLowerCase();
+      const { key, label } = composerGroups.get(s.id)!;
       const existing = groups.get(key);
       if (existing) existing.scores.push(s);
-      else groups.set(key, { label, scores: [s] });
+      else groups.set(key, { key, label, scores: [s] });
     }
     return [...groups.values()];
-  }, [filtered, sortBy]);
+  }, [filtered, sortBy, composerGroups]);
+
+  // The list can reload just after you come back (a score's "last opened" changes), so
+  // line the remembered card up again before that paints.
+  useLayoutEffect(() => {
+    restoreScrollRef.current?.();
+  }, [filtered, sortGroups]);
+
+  // Off-screen cards hold the space of a real card, so the page doesn't change height
+  // as you scroll and they fill in. Measured from a card that is on screen.
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    const grid = gridRef.current;
+    if (!root || !grid) return;
+    const measure = () => {
+      for (const card of root.querySelectorAll<HTMLElement>('[data-score-id]')) {
+        const rect = card.getBoundingClientRect();
+        if (rect.bottom <= 0) continue;
+        if (rect.top >= window.innerHeight) break;
+        // Not drawn yet: it's still standing in at the guessed height.
+        const inner = card.firstElementChild as HTMLElement | null;
+        if (inner?.checkVisibility && !inner.checkVisibility({ contentVisibilityAuto: true })) {
+          continue;
+        }
+        // The placeholder height is inside the border, so measure inside it too.
+        const h = card.clientHeight;
+        if (h > 0) {
+          savedCardHeight = `${h}px`;
+          root.style.setProperty('--score-card-h', savedCardHeight);
+        }
+        return;
+      }
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(grid);
+    return () => ro.disconnect();
+  }, [filtered.length > 0]);
 
   const selectedScores = useMemo(
     () => scores.filter((s) => selectedIds.has(s.id)),
@@ -810,7 +955,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         const ch = s.title.trim().charAt(0).toUpperCase();
         group = /[A-Z]/.test(ch) ? ch : '#';
       } else if (sortBy === 'composer') {
-        group = composerLabel(s);
+        group = composerGroups?.get(s.id)?.surname ?? UNKNOWN_COMPOSER;
       } else if (sortBy === 'year') {
         group = decadeLabel(yearOf(s));
       } else if (sortBy === 'pages') {
@@ -831,7 +976,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         landmark,
       };
     });
-  }, [filtered, sortBy, selectedIds]);
+  }, [filtered, sortBy, selectedIds, composerGroups]);
 
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
@@ -894,6 +1039,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             } else if (selectMode) {
               toggleSelected(score.id);
             } else {
+              lastOpenedFromLibrary = score.id;
               onOpenScore(score.id);
             }
           }}
@@ -1145,6 +1291,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         if (bulkMenu) setBulkMenu(null);
       }}
       ref={rootRef}
+      // Set from the first frame: the cards' guessed height has to be right before
+      // anything measures them, or the spot we come back to lands short.
+      style={savedCardHeight ? ({ '--score-card-h': savedCardHeight } as React.CSSProperties) : undefined}
       className="relative flex min-h-full flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
     >
       {/* Compact single-row header */}
@@ -1370,7 +1519,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           cardLongPressFiredRef.current = false;
                           return;
                         }
-                        onOpenScore(score.id);
+                        lastOpenedFromLibrary = score.id;
+              onOpenScore(score.id);
                       }}
                       className="flex flex-1 touch-manipulation flex-col text-left select-none [-webkit-touch-callout:none]"
                     >
@@ -1684,7 +1834,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         ) : sortGroups ? (
           <div ref={gridRef} className="flex flex-col gap-7">
             {sortGroups.map((group) => (
-              <section key={group.label.toLowerCase()} className="flex flex-col gap-3">
+              <section key={group.key} className="flex flex-col gap-3">
                 <div className="flex items-center gap-3">
                   <h2 className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
                     {group.label}

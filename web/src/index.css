@@ -142,7 +142,9 @@ dialog.folio-dialog::backdrop {
 /* Battery-friendly offscreen skipping for library score cards */
 .score-card {
   content-visibility: auto;
-  contain-intrinsic-size: auto none auto 280px;
+  /* --score-card-h is measured from a card on screen (LibraryView); 'auto' keeps each
+     card's real height once it has been drawn. */
+  contain-intrinsic-size: auto none auto var(--score-card-h, 280px);
 }
 
 /* Apple Pencil & touch canvas isolation (zero accidental scroll or browser zoom while drawing) */
