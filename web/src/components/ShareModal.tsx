@@ -217,7 +217,9 @@ export const ShareModal: React.FC<ShareModalProps> = ({
           </div>
 
           <p className="text-xs text-[var(--text-muted)]">
-            AirDrop or share a full editable <code>.folio</code> bundle (annotations, jump buttons, flip timeline, tags) or a universal annotated PDF.
+            Send it straight to a friend, or {canShareFolio || canSharePdf ? 'share or save' : 'save'} a full
+            editable <code>.folio</code> bundle (annotations, jump buttons, flip timeline, tags) or a
+            universal annotated PDF.
           </p>
 
           {/* Direct Send to Friends (1-click per friend + Send to All) */}

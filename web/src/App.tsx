@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { setFriendsList, useOnlineFriendsCount, WithFriends } from './services/friendsStore';
 import {
   deletePlaylist,
   deleteScore,
@@ -32,7 +33,6 @@ import {
 } from './services/cloudStorage';
 import {
   announceTabClosed,
-  checkServerHealth,
   decodeFolioBundle,
   dismissSharedScore,
   downloadPackage,
@@ -44,7 +44,6 @@ import {
   openSocialWebSocket,
   syncProfile,
   updateLivePresence,
-  type FriendView,
   type LocalIdentity,
   type SharedScoreMeta,
 } from './services/socialClient';
@@ -209,7 +208,7 @@ export const App: React.FC = () => {
   // Social / Live Presence
   const [serverOnline, setServerOnline] = useState(false);
   const [identity, setIdentity] = useState<LocalIdentity>(() => getLocalIdentity());
-  const [friends, setFriends] = useState<FriendView[]>([]);
+  const onlineFriendsCount = useOnlineFriendsCount();
   const [inbox, setInbox] = useState<SharedScoreMeta[]>([]);
   const [incomingBanners, setIncomingBanners] = useState<SharedScoreMeta[]>([]);
   const [addingBannerId, setAddingBannerId] = useState<string | null>(null);
@@ -253,7 +252,7 @@ export const App: React.FC = () => {
     const targetId = uid ?? identity.userId;
     try {
       const data = await fetchFriendsAndInbox(targetId);
-      setFriends(data.friends);
+      setFriendsList(data.friends);
       setInbox(data.inbox);
     } catch {
       // Ignore if server offline
@@ -303,22 +302,18 @@ export const App: React.FC = () => {
     let reopenTab: ((e: PageTransitionEvent) => void) | null = null;
     const seenShareIds = new Set<string>();
     let initializedInbox = false;
-    let lastFriendsJson = '';
     let lastInboxJson = '';
     let lastBeatAt = 0;
 
-    const pollSocial = async (uid: string) => {
+    const pollSocial = async (uid: string): Promise<boolean> => {
       try {
         const res = await fetchFriendsAndInbox(uid);
         lastBeatAt = Date.now();
-        if (cancelled) return;
-        // Most checks find nothing new: leave the app alone then, so nothing redraws.
-        const friendsJson = JSON.stringify(res.friends);
+        if (cancelled) return true;
+        // Most checks find nothing new: leave the app alone then, so nothing redraws. Friends
+        // live in their own store, so a friend's page turns never redraw the open score.
+        setFriendsList(res.friends);
         const inboxJson = JSON.stringify(res.inbox);
-        if (friendsJson !== lastFriendsJson) {
-          lastFriendsJson = friendsJson;
-          setFriends(res.friends);
-        }
         if (inboxJson !== lastInboxJson) {
           lastInboxJson = inboxJson;
           setInbox(res.inbox);
@@ -338,20 +333,30 @@ export const App: React.FC = () => {
             }
           }
         }
+        return true;
       } catch {
         // Ignore transient network hiccups
+        return false;
       }
     };
 
     (async () => {
-      const ok = await checkServerHealth();
-      if (cancelled || !ok) return;
-      setServerOnline(true);
+      // The user id is kept on this device, so the profile and the friends list are asked for
+      // together: friends show after one round trip instead of three.
+      const [profile, polled] = await Promise.allSettled([
+        syncProfile(identity),
+        pollSocial(identity.userId),
+      ]);
+      if (cancelled) return;
+      if (profile.status === 'fulfilled' || (polled.status === 'fulfilled' && polled.value)) {
+        setServerOnline(true);
+      }
       try {
-        const synced = await syncProfile(identity);
+        if (profile.status === 'rejected') throw profile.reason;
+        const synced = profile.value;
         if (!cancelled) {
           setIdentity(synced);
-          await pollSocial(synced.userId);
+          if (synced.userId !== identity.userId) await pollSocial(synced.userId);
           ws = openSocialWebSocket(synced.userId, (event) => {
             refreshSocial(synced.userId).catch(() => undefined);
             if (event.type === 'shareReceived' && event.share && typeof event.share === 'object') {
@@ -1274,7 +1279,7 @@ export const App: React.FC = () => {
           theme={theme}
           serverOnline={serverOnline}
           inboxCount={inbox.length}
-          onlineFriendsCount={friends.filter((f) => f.online).length}
+          onlineFriendsCount={onlineFriendsCount}
           toastMessage={toastMessage}
           onOpenThemes={() => setThemePickerOpen(true)}
           onUpdateSettings={handleUpdateSettings}
@@ -1346,46 +1351,58 @@ export const App: React.FC = () => {
         onClose={() => setCloudOpen(false)}
       />
 
-      <SocialModal
-        open={socialOpen}
-        serverOnline={serverOnline}
-        identity={identity}
-        friends={friends}
-        inbox={inbox}
-        onIdentityUpdated={setIdentity}
-        onRefreshSocial={() => refreshSocial()}
-        onAcceptSharedScore={handleAcceptSharedScore}
-        onAcceptPackage={handleAcceptPackage}
-        onClose={() => setSocialOpen(false)}
-      />
+      <WithFriends>
+        {(friends) => (
+          <SocialModal
+            open={socialOpen}
+            serverOnline={serverOnline}
+            identity={identity}
+            friends={friends}
+            inbox={inbox}
+            onIdentityUpdated={setIdentity}
+            onRefreshSocial={() => refreshSocial()}
+            onAcceptSharedScore={handleAcceptSharedScore}
+            onAcceptPackage={handleAcceptPackage}
+            onClose={() => setSocialOpen(false)}
+          />
+        )}
+      </WithFriends>
 
       {bulkShare && (
-        <BulkShareDialog
-          open={bulkShareOpen}
-          scores={bulkShare.scores}
-          wholeLibrary={bulkShare.wholeLibrary}
-          serverOnline={serverOnline}
-          identity={identity}
-          friends={friends}
-          onOpenFriends={() => {
-            setBulkShareOpen(false);
-            setSocialOpen(true);
-            if (serverOnline) refreshSocial().catch(() => undefined);
-          }}
-          onToast={showToast}
-          onClose={() => setBulkShareOpen(false)}
-        />
+        <WithFriends>
+          {(friends) => (
+            <BulkShareDialog
+              open={bulkShareOpen}
+              scores={bulkShare.scores}
+              wholeLibrary={bulkShare.wholeLibrary}
+              serverOnline={serverOnline}
+              identity={identity}
+              friends={friends}
+              onOpenFriends={() => {
+                setBulkShareOpen(false);
+                setSocialOpen(true);
+                if (serverOnline) refreshSocial().catch(() => undefined);
+              }}
+              onToast={showToast}
+              onClose={() => setBulkShareOpen(false)}
+            />
+          )}
+        </WithFriends>
       )}
 
-      <ShareModal
-        open={sharingTarget !== null}
-        score={sharingTarget?.score ?? null}
-        pdfBytes={sharingTarget?.bytes ?? null}
-        serverOnline={serverOnline}
-        identity={identity}
-        friends={friends}
-        onClose={() => setSharingTarget(null)}
-      />
+      <WithFriends>
+        {(friends) => (
+          <ShareModal
+            open={sharingTarget !== null}
+            score={sharingTarget?.score ?? null}
+            pdfBytes={sharingTarget?.bytes ?? null}
+            serverOnline={serverOnline}
+            identity={identity}
+            friends={friends}
+            onClose={() => setSharingTarget(null)}
+          />
+        )}
+      </WithFriends>
 
       <ConfirmDeleteDialog
         scores={pendingDeleteScores}

@@ -54,9 +54,12 @@ export interface SharedScoreMeta {
   jumpMarkersJson: JumpMarker[];
   createdAt: number;
   /** 'library': several scores sent together as one package (see sendPackageToFriend). */
-  kind?: 'library';
+  kind?: 'library' | 'score';
   scoreCount?: number;
   totalBytes?: number;
+  /** 'b64': the file is stored in parts of `partBytes` (see uploadTransfer). */
+  enc?: 'b64';
+  partBytes?: number;
 }
 
 const IDENTITY_KEY = 'folio-user-identity-v1';
@@ -266,48 +269,82 @@ async function errorText(res: Response, fallback: string): Promise<string> {
   }
 }
 
-/**
- * Sends several scores (a `.foliolib` package) to a friend through the Folio server, in 2 MB
- * parts, three at a time. They see it once every part has arrived.
- */
-export async function sendPackageToFriend(
+// ── Sending to a friend: one file in 1 MB parts ─────────────────────────────
+// Parts travel and are stored as base64 text (see worker/src/social.ts for why). Text bodies
+// and plain POSTs are "simple" requests, so no part waits for a CORS preflight.
+
+const UPLOADS_AT_ONCE = 4;
+const DOWNLOADS_AT_ONCE = 6;
+
+/** Base64 of a blob, encoded natively off the main thread. */
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = String(reader.result);
+      resolve(url.slice(url.indexOf(',') + 1));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('Could not read the file'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+type FromBase64 = (s: string) => Uint8Array;
+const nativeFromBase64 = (Uint8Array as unknown as { fromBase64?: FromBase64 }).fromBase64;
+
+function base64Into(text: string, out: Uint8Array, offset: number): number {
+  if (nativeFromBase64) {
+    const bytes = nativeFromBase64(text);
+    out.set(bytes, offset);
+    return bytes.byteLength;
+  }
+  const bin = atob(text);
+  const n = bin.length;
+  for (let i = 0; i < n; i++) out[offset + i] = bin.charCodeAt(i);
+  return n;
+}
+
+type TransferCreate = Record<string, unknown> & { kind: 'library' | 'score' };
+
+/** Uploads a file part by part; returns the finished share once the friend can see it. */
+async function uploadTransfer(
   from: LocalIdentity,
-  toUserId: string,
-  pkg: Blob,
-  info: { scoreCount: number; pageCount: number; title: string },
+  create: TransferCreate,
+  file: Blob,
   onProgress?: (p: TransferProgress) => void,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<SharedScoreMeta> {
   const res = await fetch(apiUrl('/api/packages'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      ...create,
+      enc: 'b64',
       fromUserId: from.userId,
       fromDisplayName: from.displayName.trim() || from.friendCode || 'Folio Musician',
-      toUserId,
-      totalBytes: pkg.size,
-      ...info,
+      totalBytes: file.size,
     }),
     signal,
   });
   if (!res.ok) throw new Error(await errorText(res, 'Could not start sending'));
   const { id, partBytes } = (await res.json()) as { id: string; partBytes: number };
   const uid = encodeURIComponent(from.userId);
-  const parts = Math.ceil(pkg.size / partBytes);
+  const parts = Math.ceil(file.size / partBytes);
   const sent = new Array<number>(parts).fill(0);
-  const report = () => onProgress?.({ doneBytes: sent.reduce((a, b) => a + b, 0), totalBytes: pkg.size });
+  const report = () =>
+    onProgress?.({ doneBytes: sent.reduce((a, b) => a + b, 0), totalBytes: file.size });
 
   try {
     let next = 0;
     const worker = async () => {
       while (next < parts) {
         const part = next++;
-        // A slice has no type, so this POST sends no Content-Type and needs no CORS preflight.
-        const slice = pkg.slice(part * partBytes, Math.min(pkg.size, (part + 1) * partBytes));
+        const slice = file.slice(part * partBytes, Math.min(file.size, (part + 1) * partBytes));
+        const text = await blobToBase64(slice);
         await withRetries(async () => {
           const put = await fetch(apiUrl(`/api/packages/${id}/parts/${part}?userId=${uid}`), {
             method: 'POST',
-            body: slice,
+            body: text,
             signal,
           });
           if (!put.ok) throw new Error(await errorText(put, 'Upload failed'));
@@ -316,13 +353,17 @@ export async function sendPackageToFriend(
         report();
       }
     };
-    await Promise.all([worker(), worker(), worker()]);
+    await Promise.all(Array.from({ length: Math.min(UPLOADS_AT_ONCE, parts) }, worker));
 
-    const done = await withRetries(
-      () => fetch(apiUrl(`/api/packages/${id}/complete?userId=${uid}`), { method: 'POST', signal }),
-      signal,
-    );
-    if (!done.ok) throw new Error(await errorText(done, 'Upload did not finish'));
+    const done = await withRetries(async () => {
+      const r = await fetch(apiUrl(`/api/packages/${id}/complete?userId=${uid}`), {
+        method: 'POST',
+        signal,
+      });
+      if (!r.ok) throw new Error(await errorText(r, 'Upload did not finish'));
+      return r;
+    }, signal);
+    return ((await done.json()) as { share: SharedScoreMeta }).share;
   } catch (err) {
     // Don't leave half an upload taking up the friend's server space.
     fetch(apiUrl(`/api/shares/${id}?userId=${uid}`), { method: 'DELETE' }).catch(() => undefined);
@@ -330,28 +371,59 @@ export async function sendPackageToFriend(
   }
 }
 
-/** Downloads a package a friend sent, part by part, as a `.foliolib` file. */
+/** Downloads a sent file, several parts at a time, straight into one buffer. */
+async function downloadTransfer(
+  share: SharedScoreMeta,
+  onProgress?: (p: TransferProgress) => void,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const total = share.totalBytes ?? 0;
+  const partBytes = share.partBytes ?? 1024 * 1024;
+  if (share.enc !== 'b64' || total <= 0) {
+    throw new Error('This was sent from an older Folio. Ask your friend to send it again.');
+  }
+  const parts = Math.ceil(total / partBytes);
+  const out = new Uint8Array(total);
+  let done = 0;
+  let next = 0;
+  const worker = async () => {
+    while (next < parts) {
+      const part = next++;
+      const text = await withRetries(async () => {
+        const res = await fetch(apiUrl(`/api/packages/${encodeURIComponent(share.id)}/parts/${part}`));
+        if (!res.ok) throw new Error(await errorText(res, 'Download failed'));
+        return res.text();
+      });
+      const expected = Math.min(partBytes, total - part * partBytes);
+      if (base64Into(text, out, part * partBytes) !== expected) {
+        throw new Error('A part arrived damaged. Try again.');
+      }
+      done += expected;
+      onProgress?.({ doneBytes: done, totalBytes: total });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(DOWNLOADS_AT_ONCE, parts) }, worker));
+  return out;
+}
+
+/** Sends several scores (a `.foliolib` package) to a friend. */
+export async function sendPackageToFriend(
+  from: LocalIdentity,
+  toUserId: string,
+  pkg: Blob,
+  info: { scoreCount: number; pageCount: number; title: string },
+  onProgress?: (p: TransferProgress) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  await uploadTransfer(from, { kind: 'library', toUserId, ...info }, pkg, onProgress, signal);
+}
+
+/** Downloads a package a friend sent as a `.foliolib` file. */
 export async function downloadPackage(
   share: SharedScoreMeta,
   onProgress?: (p: TransferProgress) => void,
 ): Promise<File> {
-  const total = share.totalBytes ?? 0;
-  const partBytes = 2 * 1024 * 1024;
-  const parts = Math.max(1, Math.ceil(total / partBytes));
-  const blobs: Blob[] = [];
-  let done = 0;
-  for (let part = 0; part < parts; part++) {
-    const blob = await withRetries(async () => {
-      const res = await fetch(apiUrl(`/api/packages/${encodeURIComponent(share.id)}/parts/${part}`));
-      if (!res.ok) throw new Error(await errorText(res, 'Download failed'));
-      return res.blob();
-    });
-    blobs.push(blob);
-    done += blob.size;
-    onProgress?.({ doneBytes: done, totalBytes: total });
-  }
-  if (total && done !== total) throw new Error('The scores did not download completely. Try again.');
-  return new File(blobs, `${share.title || 'Scores'}.foliolib`, { type: 'application/octet-stream' });
+  const bytes = await downloadTransfer(share, onProgress);
+  return new File([bytes], `${share.title || 'Scores'}.foliolib`, { type: 'application/octet-stream' });
 }
 
 export async function shareScoreToServer(
@@ -360,12 +432,12 @@ export async function shareScoreToServer(
   pdfBytes: Uint8Array,
   toUserId: string | null,
 ): Promise<SharedScoreMeta> {
-  const form = new FormData();
-  form.append(
-    'meta',
-    JSON.stringify({
-      fromUserId: from.userId,
-      fromDisplayName: from.displayName.trim() || from.friendCode || 'Folio Musician',
+  const copy = new Uint8Array(pdfBytes.byteLength);
+  copy.set(pdfBytes);
+  return uploadTransfer(
+    from,
+    {
+      kind: 'score',
       toUserId,
       title: score.title,
       composer: score.composer,
@@ -376,16 +448,9 @@ export async function shareScoreToServer(
       layoutJson: score.layout,
       annotationsJson: score.annotations,
       jumpMarkersJson: score.jumpMarkers,
-    }),
+    },
+    new Blob([copy.buffer], { type: 'application/pdf' }),
   );
-  const copy = new Uint8Array(pdfBytes.byteLength);
-  copy.set(pdfBytes);
-  form.append('pdf', new Blob([copy.buffer], { type: 'application/pdf' }), 'score.pdf');
-
-  const res = await fetch(apiUrl('/api/shares'), { method: 'POST', body: form });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Share upload failed');
-  return data.share as SharedScoreMeta;
 }
 
 export async function fetchSharedScore(
@@ -394,11 +459,14 @@ export async function fetchSharedScore(
   const metaRes = await fetch(apiUrl(`/api/shares/${encodeURIComponent(shareId)}`));
   const metaJson = await metaRes.json();
   if (!metaRes.ok) throw new Error(metaJson.error || 'Share not found');
+  const meta = metaJson.share as SharedScoreMeta;
+  if (meta.enc === 'b64') return { meta, pdfBytes: await downloadTransfer(meta) };
 
+  // Shares from older copies of Folio, and the share-sheet drop box.
   const pdfRes = await fetch(apiUrl(`/api/shares/${encodeURIComponent(shareId)}/pdf`));
-  if (!pdfRes.ok) throw new Error('Shared PDF unavailable');
+  if (!pdfRes.ok) throw new Error(await errorText(pdfRes, 'Shared PDF unavailable'));
   const pdfBytes = new Uint8Array(await pdfRes.arrayBuffer());
-  return { meta: metaJson.share as SharedScoreMeta, pdfBytes };
+  return { meta, pdfBytes };
 }
 
 export async function dismissSharedScore(shareId: string, userId: string): Promise<void> {

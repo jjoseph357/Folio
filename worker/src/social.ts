@@ -33,8 +33,8 @@ const MAX_SHARE_PDF_BYTES = 20 * 1024 * 1024; // 20 MB cap per shared score
 const TAB_WINDOW_MS = 150_000;
 const TAB_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
 
-// A library sent to a friend: one package uploaded in 2 MB parts (4 chunks each).
-const PACKAGE_PART_BYTES = 4 * PDF_CHUNK_BYTES;
+// Scores sent to a friend: one file uploaded in 1 MB parts, each stored as base64 text.
+const TRANSFER_PART_BYTES = 1024 * 1024;
 const MAX_PACKAGE_BYTES = 300 * 1024 * 1024;
 // D1's free plan holds 500 MB per database; keep shared files well under that.
 const SHARE_STORE_BUDGET_BYTES = 420 * 1024 * 1024;
@@ -465,9 +465,17 @@ export async function handleGetShareMeta(shareId: string, db: D1Database): Promi
 
 export async function handleGetSharePdf(shareId: string, db: D1Database): Promise<Response> {
   const kind = await db
-    .prepare("SELECT json_extract(meta_json, '$.kind') AS kind FROM shares WHERE id = ?")
+    .prepare(
+      "SELECT json_extract(meta_json, '$.kind') AS kind, json_extract(meta_json, '$.enc') AS enc FROM shares WHERE id = ?",
+    )
     .bind(shareId)
-    .first<{ kind: string | null }>();
+    .first<{ kind: string | null; enc: string | null }>();
+  if (kind?.enc === 'b64' && kind.kind === 'score') {
+    return Response.json(
+      { error: 'Update Folio (reload the page) to add this score.' },
+      { status: 409 },
+    );
+  }
   if (kind?.kind === 'library') {
     return Response.json(
       { error: 'This is a set of scores. Update Folio (reload the page) to add it.' },
@@ -521,18 +529,23 @@ export async function handleDismissShare(
   return Response.json({ ok: true });
 }
 
-// ── Scores sent to a friend as one package ─────────────────────────────────
-// A whole library is far bigger than one request can carry, so the sender uploads a
-// .foliolib file in 2 MB parts, then marks it complete; only then does it reach the friend's
-// inbox. The friend downloads it part by part and imports it like a backup.
+// ── Sending to a friend: uploaded in parts ─────────────────────────────────
+// A score or a whole library is sent as one file, uploaded in 1 MB parts and only shown to
+// the friend once every part has arrived. Parts are stored as base64 text, one row each:
+// D1's binding turns binary values into lists of numbers (one per byte) and JSON, which
+// costs far more CPU than the free plan allows per request, while text passes straight
+// through. Each upload or download of a part is a single query.
 
-interface PackageMeta {
+interface TransferMeta {
   id: string;
-  kind: 'library';
+  /** 'library': several scores as a .foliolib. 'score': one PDF with its markings. */
+  kind: 'library' | 'score';
+  enc: 'b64';
+  partBytes: number;
   pending?: boolean;
   fromUserId: string;
   fromDisplayName: string;
-  toUserId: string;
+  toUserId: string | null;
   title: string;
   scoreCount: number;
   totalBytes: number;
@@ -541,8 +554,13 @@ interface PackageMeta {
   arranger: string;
   artist: string;
   tags: string[];
+  layoutJson?: unknown;
+  annotationsJson?: unknown;
+  jumpMarkersJson?: unknown;
   createdAt: number;
 }
+
+const b64Length = (bytes: number) => Math.ceil(bytes / 3) * 4;
 
 async function deleteShares(db: D1Database, ids: string[]): Promise<void> {
   for (const id of ids) {
@@ -553,13 +571,13 @@ async function deleteShares(db: D1Database, ids: string[]): Promise<void> {
   }
 }
 
-/** Drops packages that never finished uploading or were never picked up. */
-async function sweepPackages(db: D1Database, now: number): Promise<void> {
+/** Drops uploads that never finished, and libraries that were never picked up. */
+async function sweepTransfers(db: D1Database, now: number): Promise<void> {
   const stale = await db
     .prepare(
       `SELECT id FROM shares
-       WHERE json_extract(meta_json, '$.kind') = 'library'
-         AND ((json_extract(meta_json, '$.pending') IS NOT NULL AND created_at < ?) OR created_at < ?)`,
+       WHERE (json_extract(meta_json, '$.pending') IS NOT NULL AND created_at < ?)
+          OR (json_extract(meta_json, '$.kind') = 'library' AND created_at < ?)`,
     )
     .bind(now - PACKAGE_UPLOAD_TTL_MS, now - PACKAGE_TTL_MS)
     .all<{ id: string }>();
@@ -567,34 +585,39 @@ async function sweepPackages(db: D1Database, now: number): Promise<void> {
     db,
     (stale.results ?? []).map((r) => r.id),
   );
-  // Pieces whose share no longer exists (a part that landed just after a cancel).
+  // Pieces whose share no longer exists.
   await db
     .prepare('DELETE FROM share_pdf_chunks WHERE share_id NOT IN (SELECT id FROM shares)')
     .run();
 }
 
-async function loadPackage(db: D1Database, id: string): Promise<PackageMeta | null> {
+async function loadTransfer(db: D1Database, id: string): Promise<TransferMeta | null> {
   const row = await db
     .prepare('SELECT meta_json FROM shares WHERE id = ?')
     .bind(id)
     .first<{ meta_json: string }>();
   if (!row) return null;
   try {
-    const meta = JSON.parse(row.meta_json) as PackageMeta;
-    return meta.kind === 'library' ? meta : null;
+    const meta = JSON.parse(row.meta_json) as TransferMeta;
+    return meta.enc === 'b64' ? meta : null;
   } catch {
     return null;
   }
 }
 
-/** POST /api/packages: starts sending a set of scores to a friend. */
+const UPDATE_FOLIO = 'Update Folio (reload the page) to send this.';
+
+/** POST /api/packages: starts sending a score or a set of scores. */
 export async function handleCreatePackage(req: Request, db: D1Database): Promise<Response> {
-  const body = (await req.json()) as Partial<PackageMeta>;
+  const body = (await req.json()) as Partial<TransferMeta>;
+  // Copies of Folio from before parts were sent as text.
+  if (body.enc !== 'b64') return Response.json({ error: UPDATE_FOLIO }, { status: 409 });
+  const kind = body.kind === 'score' ? 'score' : 'library';
   const fromUserId = String(body.fromUserId ?? '').trim();
-  const toUserId = String(body.toUserId ?? '').trim();
+  const toUserId = typeof body.toUserId === 'string' ? body.toUserId.trim() : '';
   const totalBytes = Math.floor(Number(body.totalBytes));
-  const scoreCount = Math.max(1, Math.floor(Number(body.scoreCount)) || 1);
-  if (!fromUserId || !toUserId) {
+  const scoreCount = kind === 'score' ? 1 : Math.max(1, Math.floor(Number(body.scoreCount)) || 1);
+  if (!fromUserId || (kind === 'library' && !toUserId)) {
     return Response.json({ error: 'Missing sender or friend' }, { status: 400 });
   }
   if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
@@ -608,20 +631,27 @@ export async function handleCreatePackage(req: Request, db: D1Database): Promise
       { status: 413 },
     );
   }
-  const friendship = await db
-    .prepare('SELECT 1 AS ok FROM friendships WHERE user_id = ? AND friend_id = ?')
-    .bind(fromUserId, toUserId)
-    .first();
-  if (!friendship) {
-    return Response.json({ error: 'You can only send scores to your friends' }, { status: 403 });
+  if (toUserId) {
+    const friendship = await db
+      .prepare('SELECT 1 AS ok FROM friendships WHERE user_id = ? AND friend_id = ?')
+      .bind(fromUserId, toUserId)
+      .first();
+    if (!friendship) {
+      return Response.json({ error: 'You can only send scores to your friends' }, { status: 403 });
+    }
   }
 
   const now = Date.now();
-  await sweepPackages(db, now);
+  await sweepTransfers(db, now);
+  // Rows are at most one part of text, or a 512 KB chunk from older shares.
   const stored = await db
-    .prepare('SELECT COUNT(*) AS n FROM share_pdf_chunks')
-    .first<{ n: number }>();
-  if ((stored?.n ?? 0) * PDF_CHUNK_BYTES + totalBytes > SHARE_STORE_BUDGET_BYTES) {
+    .prepare(
+      `SELECT COALESCE(SUM(CASE WHEN json_extract(s.meta_json, '$.enc') = 'b64' THEN ? ELSE ? END), 0) AS bytes
+       FROM share_pdf_chunks c JOIN shares s ON s.id = c.share_id`,
+    )
+    .bind(b64Length(TRANSFER_PART_BYTES), PDF_CHUNK_BYTES)
+    .first<{ bytes: number }>();
+  if ((stored?.bytes ?? 0) + b64Length(totalBytes) > SHARE_STORE_BUDGET_BYTES) {
     return Response.json(
       {
         error:
@@ -631,38 +661,47 @@ export async function handleCreatePackage(req: Request, db: D1Database): Promise
     );
   }
 
-  const meta: PackageMeta = {
+  const str = (v: unknown) => String(v ?? '').trim();
+  const meta: TransferMeta = {
     id: crypto.randomUUID(),
-    kind: 'library',
+    kind,
+    enc: 'b64',
+    partBytes: TRANSFER_PART_BYTES,
     pending: true,
     fromUserId,
-    fromDisplayName: String(body.fromDisplayName ?? '').trim() || 'Folio Musician',
-    toUserId,
-    title: String(body.title ?? '').trim() || `${scoreCount} scores`,
+    fromDisplayName: str(body.fromDisplayName) || 'Folio Musician',
+    toUserId: toUserId || null,
+    title: str(body.title) || (kind === 'score' ? 'Shared Score' : `${scoreCount} scores`),
     scoreCount,
     totalBytes,
     pageCount: Math.max(0, Math.floor(Number(body.pageCount)) || 0),
-    composer: '',
-    arranger: '',
-    artist: '',
-    tags: [],
+    composer: kind === 'score' ? str(body.composer) : '',
+    arranger: kind === 'score' ? str(body.arranger) : '',
+    artist: kind === 'score' ? str(body.artist) : '',
+    tags: kind === 'score' && Array.isArray(body.tags) ? body.tags.map(String).slice(0, 50) : [],
     createdAt: now,
   };
+  if (kind === 'score') {
+    meta.layoutJson = body.layoutJson ?? {};
+    meta.annotationsJson = body.annotationsJson ?? { strokes: [], stickers: [] };
+    meta.jumpMarkersJson = body.jumpMarkersJson ?? [];
+  }
   await db
     .prepare(
       'INSERT INTO shares (id, from_user_id, from_display_name, to_user_id, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
     )
-    .bind(meta.id, fromUserId, meta.fromDisplayName, toUserId, JSON.stringify(meta), now)
+    .bind(meta.id, fromUserId, meta.fromDisplayName, meta.toUserId, JSON.stringify(meta), now)
     .run();
 
-  return Response.json({ id: meta.id, partBytes: PACKAGE_PART_BYTES }, { status: 201 });
+  return Response.json({ id: meta.id, partBytes: TRANSFER_PART_BYTES }, { status: 201 });
 }
 
-function partCount(totalBytes: number): number {
-  return Math.ceil(totalBytes / PACKAGE_PART_BYTES);
-}
-
-/** PUT /api/packages/:id/parts/:n?userId=: one 2 MB part. Sending a part again replaces it. */
+/**
+ * POST /api/packages/:id/parts/:n?userId=: one part, as base64 text. Sending a part again
+ * replaces it. One query: it only stores the part while the upload is still waiting, belongs
+ * to this sender and the text is exactly the right length, so a part that lands after a
+ * cancel leaves nothing behind.
+ */
 export async function handleUploadPackagePart(
   id: string,
   part: number,
@@ -670,43 +709,31 @@ export async function handleUploadPackagePart(
   req: Request,
   db: D1Database,
 ): Promise<Response> {
-  const meta = await loadPackage(db, id);
-  if (!meta || meta.fromUserId !== userId || !meta.pending) {
-    return Response.json({ error: 'Upload not found' }, { status: 404 });
-  }
-  const parts = partCount(meta.totalBytes);
-  if (!Number.isInteger(part) || part < 0 || part >= parts) {
+  if (!Number.isInteger(part) || part < 0 || !userId) {
     return Response.json({ error: 'Part out of range' }, { status: 400 });
   }
-  const expected =
-    part < parts - 1 ? PACKAGE_PART_BYTES : meta.totalBytes - PACKAGE_PART_BYTES * (parts - 1);
-  const bytes = new Uint8Array(await req.arrayBuffer());
-  if (bytes.byteLength !== expected) {
+  const text = await req.text();
+  if (!text || text.length > b64Length(TRANSFER_PART_BYTES)) {
+    return Response.json({ error: 'Part is the wrong size' }, { status: 400 });
+  }
+  const res = await db
+    .prepare(
+      `INSERT OR REPLACE INTO share_pdf_chunks (share_id, chunk_idx, data)
+       SELECT ?1, ?2, ?3 FROM shares
+       WHERE id = ?1 AND from_user_id = ?4
+         AND json_extract(meta_json, '$.pending') IS NOT NULL
+         AND json_extract(meta_json, '$.enc') = 'b64'
+         AND CAST(?2 AS INTEGER) * json_extract(meta_json, '$.partBytes') < json_extract(meta_json, '$.totalBytes')
+         AND length(?3) = (CAST(MIN(json_extract(meta_json, '$.partBytes'),
+                                    json_extract(meta_json, '$.totalBytes') - CAST(?2 AS INTEGER) * json_extract(meta_json, '$.partBytes')) AS INTEGER) + 2) / 3 * 4`,
+    )
+    .bind(id, part, text, userId)
+    .run();
+  if (!res.meta.changes) {
     return Response.json(
-      { error: `Part ${part} should be ${expected} bytes, got ${bytes.byteLength}` },
-      { status: 400 },
+      { error: 'This upload was cancelled or has expired, or a part arrived damaged' },
+      { status: 404 },
     );
-  }
-
-  const first = part * (PACKAGE_PART_BYTES / PDF_CHUNK_BYTES);
-  const stmts: D1PreparedStatement[] = [
-    db
-      .prepare('DELETE FROM share_pdf_chunks WHERE share_id = ? AND chunk_idx >= ? AND chunk_idx < ?')
-      .bind(id, first, first + PACKAGE_PART_BYTES / PDF_CHUNK_BYTES),
-  ];
-  for (let off = 0, idx = first; off < bytes.byteLength; off += PDF_CHUNK_BYTES, idx++) {
-    stmts.push(
-      db
-        .prepare('INSERT INTO share_pdf_chunks (share_id, chunk_idx, data) VALUES (?, ?, ?)')
-        .bind(id, idx, bytes.slice(off, Math.min(bytes.byteLength, off + PDF_CHUNK_BYTES))),
-    );
-  }
-  await db.batch(stmts);
-  // If the send was cancelled while this part was on its way, the package is already gone:
-  // don't leave this part behind.
-  if (!(await loadPackage(db, id))) {
-    await db.prepare('DELETE FROM share_pdf_chunks WHERE share_id = ?').bind(id).run();
-    return Response.json({ error: 'Upload not found' }, { status: 404 });
   }
   return new Response(null, { status: 204 });
 }
@@ -717,25 +744,27 @@ export async function handleCompletePackage(
   userId: string,
   db: D1Database,
 ): Promise<Response> {
-  const meta = await loadPackage(db, id);
+  const meta = await loadTransfer(db, id);
   if (!meta || meta.fromUserId !== userId) {
     return Response.json({ error: 'Upload not found' }, { status: 404 });
   }
   if (!meta.pending) return Response.json({ share: meta });
 
+  // Every part's length was checked as it arrived, so counting them is enough.
+  const parts = Math.ceil(meta.totalBytes / meta.partBytes);
   const got = await db
-    .prepare('SELECT COUNT(*) AS n, SUM(length(data)) AS bytes FROM share_pdf_chunks WHERE share_id = ?')
+    .prepare('SELECT COUNT(*) AS n FROM share_pdf_chunks WHERE share_id = ?')
     .bind(id)
-    .first<{ n: number; bytes: number | null }>();
-  if ((got?.bytes ?? 0) !== meta.totalBytes) {
+    .first<{ n: number }>();
+  if ((got?.n ?? 0) !== parts) {
     return Response.json(
-      { error: `Only ${got?.bytes ?? 0} of ${meta.totalBytes} bytes arrived` },
+      { error: `Only ${got?.n ?? 0} of ${parts} parts arrived` },
       { status: 409 },
     );
   }
 
   const now = Date.now();
-  const done: PackageMeta = { ...meta, createdAt: now };
+  const done: TransferMeta = { ...meta, createdAt: now };
   delete done.pending;
   await db
     .prepare('UPDATE shares SET meta_json = ?, created_at = ? WHERE id = ?')
@@ -744,39 +773,31 @@ export async function handleCompletePackage(
   return Response.json({ share: done });
 }
 
-/** GET /api/packages/:id/parts/:n: one 2 MB part of a finished package. */
+/** GET /api/packages/:id/parts/:n: one part of a finished upload, as base64 text. */
 export async function handleGetPackagePart(
   id: string,
   part: number,
   db: D1Database,
 ): Promise<Response> {
-  const meta = await loadPackage(db, id);
-  if (!meta || meta.pending) {
-    return Response.json({ error: 'These scores are no longer waiting' }, { status: 404 });
-  }
-  if (!Number.isInteger(part) || part < 0 || part >= partCount(meta.totalBytes)) {
+  if (!Number.isInteger(part) || part < 0) {
     return Response.json({ error: 'Part out of range' }, { status: 400 });
   }
-  const per = PACKAGE_PART_BYTES / PDF_CHUNK_BYTES;
-  const rows = await db
+  const row = await db
     .prepare(
-      'SELECT data FROM share_pdf_chunks WHERE share_id = ? AND chunk_idx >= ? AND chunk_idx < ? ORDER BY chunk_idx ASC',
+      `SELECT c.data AS data FROM share_pdf_chunks c JOIN shares s ON s.id = c.share_id
+       WHERE c.share_id = ? AND c.chunk_idx = ?
+         AND json_extract(s.meta_json, '$.pending') IS NULL
+         AND json_extract(s.meta_json, '$.enc') = 'b64'`,
     )
-    .bind(id, part * per, part * per + per)
-    .all<{ data: number[] | ArrayBuffer }>();
-  const parts = (rows.results ?? []).map((c) =>
-    c.data instanceof ArrayBuffer ? new Uint8Array(c.data) : new Uint8Array(c.data),
-  );
-  const total = parts.reduce((n, p) => n + p.byteLength, 0);
-  const out = new Uint8Array(total);
-  let pos = 0;
-  for (const p of parts) {
-    out.set(p, pos);
-    pos += p.byteLength;
+    .bind(id, part)
+    .first<{ data: string }>();
+  if (!row || typeof row.data !== 'string') {
+    return Response.json({ error: 'These scores are no longer waiting' }, { status: 404 });
   }
-  return new Response(out, {
+  return new Response(row.data, {
     status: 200,
-    headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' },
+    // Parts never change once sent, so a repeat download can come from the browser's cache.
+    headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'private, max-age=86400, immutable' },
   });
 }
 
