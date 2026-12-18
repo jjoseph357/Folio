@@ -364,6 +364,36 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     }
   }, [interactiveInk, fitWidth, fitHeight, settledZoom]);
 
+  // iPadOS hands quick successive Apple Pencil strokes to Scribble (handwriting-to-text) or
+  // to Safari's double-tap gesture, which then swallow the pointer events: the stroke never
+  // draws. Cancelling the Pencil's touch events on the ink surface keeps them ours. Pointer
+  // events still arrive. Only for draw/erase tools, so taps that place stickers, text and
+  // jump buttons keep their click.
+  const blocksPencilGestures =
+    annotationMode === 'pen' ||
+    annotationMode === 'pencil' ||
+    annotationMode === 'highlighter' ||
+    annotationMode === 'eraser';
+  useEffect(() => {
+    const canvas = liveCanvasRef.current;
+    if (!canvas || !blocksPencilGestures) return;
+    const onTouch = (e: TouchEvent) => {
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if ((e.changedTouches[i] as Touch & { touchType?: string }).touchType === 'stylus') {
+          if (e.cancelable) e.preventDefault();
+          return;
+        }
+      }
+    };
+    const opts: AddEventListenerOptions = { passive: false };
+    canvas.addEventListener('touchstart', onTouch, opts);
+    canvas.addEventListener('touchmove', onTouch, opts);
+    return () => {
+      canvas.removeEventListener('touchstart', onTouch, opts);
+      canvas.removeEventListener('touchmove', onTouch, opts);
+    };
+  }, [blocksPencilGestures, interactiveInk]);
+
   const toNormPoint = useCallback((e: PointerEvent | React.PointerEvent): InkPoint | null => {
     const el = containerRef.current;
     if (!el) return null;
