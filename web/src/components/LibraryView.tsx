@@ -1622,8 +1622,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 }}
                 placeholder="Search title, composer, tag…"
                 aria-label="Search library"
-                className="w-full rounded-full border border-[var(--accent)] bg-[var(--bg-surface)] py-1.5 pr-3 pl-9 text-base outline-none"
+                className={`w-full rounded-full border border-[var(--accent)] bg-[var(--bg-surface)] py-1.5 pl-9 text-base outline-none [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-cancel-button]:appearance-none ${query ? 'pr-9' : 'pr-3'}`}
               />
+              {query && (
+                <button
+                  type="button"
+                  // Keeps the keyboard as it was: shut stays shut, open stays open.
+                  onPointerDown={(e) => e.preventDefault()}
+                  onClick={() => setQuery('')}
+                  aria-label="Clear search"
+                  title="Clear search"
+                  className="absolute top-1/2 right-1 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] active:scale-90"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
             </div>
             <button
               type="button"
@@ -1656,8 +1669,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search title, composer, key, tag…  ( / )"
             aria-label="Search library"
-            className="w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 pr-3 pl-9 text-sm outline-none sm:pr-4 sm:pl-10 transition-colors focus:border-[var(--accent)]"
+            className={`w-full rounded-full border bg-[var(--bg-surface)] py-1.5 pl-9 text-sm outline-none sm:pl-10 transition-colors focus:border-[var(--accent)] [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-cancel-button]:appearance-none ${
+              query ? 'border-[var(--accent)]/60 pr-9' : 'border-[var(--border-subtle)] pr-3 sm:pr-4'
+            }`}
           />
+          {query && (
+            <button
+              type="button"
+              // Keeps the keyboard as it was: shut stays shut, open stays open.
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => setQuery('')}
+              aria-label="Clear search"
+              title="Clear search"
+              className="absolute top-1/2 right-1 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] active:scale-90"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
