@@ -12,8 +12,34 @@
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
     <title>Folio</title>
+    <style>
+      /* iPadOS 26 draws a blur of the page under the status bar (time, battery) unless a
+         solid, fixed, full-width element more than 10px tall sits at the top edge; then it
+         fills that strip with the element's color. The app's headers qualify once they are
+         drawn, but iPadOS can keep the blur it chose before them, and in focus mode there
+         is no header. This band is there from the first frame. It paints nothing
+         (background-clip: text with no text): iPadOS reads its color, the page shows
+         through. Below the headers (z 30, 40), so a header there gives its own color. */
+      .ios-top-band {
+        display: none;
+      }
+      @supports (-webkit-touch-callout: none) {
+        .ios-top-band {
+          display: block;
+          position: fixed;
+          inset: 0 0 auto;
+          height: 12px;
+          background-color: var(--bg-canvas, #000);
+          -webkit-background-clip: text;
+          background-clip: text;
+          z-index: 25;
+          pointer-events: none;
+        }
+      }
+    </style>
   </head>
   <body>
+    <div class="ios-top-band" aria-hidden="true"></div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

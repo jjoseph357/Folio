@@ -224,6 +224,124 @@ interface BulkMenuProps {
 }
 
 /**
+ * A row of chips in a score's "…" menu: its tags, or its playlists. Tap a chip to put the
+ * score in or take it out. "+ New" opens a small field (only when tapped, so the iPad
+ * keyboard doesn't jump up with the menu); typing there also narrows the chips, and Return
+ * adds the one typed, making it when there is none by that name.
+ */
+function QuickChips({
+  icon,
+  title,
+  items,
+  onToggle,
+  newLabel,
+  placeholder,
+  maxLength,
+  onCreate,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  items: { id: string; label: string; on: boolean }[];
+  onToggle: (id: string, on: boolean) => void;
+  newLabel: string;
+  placeholder: string;
+  maxLength: number;
+  onCreate: (name: string) => void | Promise<void>;
+}) {
+  const [typing, setTyping] = useState(false);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const typed = text.trim().replace(/\s+/g, ' ');
+  const key = typed.toLowerCase();
+  const shown = key ? items.filter((i) => i.label.toLowerCase().includes(key)) : items;
+  const exact = key ? items.find((i) => i.label.trim().toLowerCase() === key) : undefined;
+
+  const submit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!typed || busy) return;
+    if (exact) {
+      if (!exact.on) onToggle(exact.id, true);
+    } else {
+      setBusy(true);
+      try {
+        await onCreate(typed);
+      } finally {
+        setBusy(false);
+      }
+    }
+    setText('');
+  };
+
+  return (
+    <div className="my-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5">
+      <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
+        {icon}
+        <span>{title}</span>
+      </div>
+      <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto overscroll-contain">
+        {shown.map((i) => (
+          <button
+            key={i.id}
+            type="button"
+            aria-pressed={i.on}
+            onClick={() => onToggle(i.id, !i.on)}
+            className={`inline-flex h-8 max-w-full items-center gap-1 rounded-full px-3 text-xs font-medium transition-colors ${
+              i.on
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                : 'bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
+            }`}
+          >
+            {i.on && <Check className="h-3 w-3 shrink-0" />}
+            <span className="truncate">{i.label}</span>
+          </button>
+        ))}
+        {!typing && (
+          <button
+            type="button"
+            onClick={() => setTyping(true)}
+            className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-medium text-[var(--accent)] ring-1 ring-[var(--accent)]/40 ring-inset hover:bg-[var(--accent)]/10"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {newLabel}
+          </button>
+        )}
+      </div>
+      {typing && (
+        <form onSubmit={submit} className="mt-2 flex items-center gap-1.5">
+          <input
+            autoFocus
+            type="text"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              // Esc leaves the field, not the whole menu.
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                setText('');
+                setTyping(false);
+              }
+            }}
+            maxLength={maxLength}
+            placeholder={placeholder}
+            aria-label={placeholder}
+            enterKeyHint="done"
+            className="h-9 min-w-0 flex-1 rounded-lg bg-[var(--bg-elevated)] px-2.5 text-sm outline-none focus:ring-1 focus:ring-[var(--accent)]"
+          />
+          <button
+            type="submit"
+            disabled={!typed || busy}
+            className="h-9 shrink-0 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-35"
+          >
+            {exact ? (exact.on ? 'Added' : 'Add') : 'Create'}
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}
+
+/**
  * The Tag / Playlist menu above the selection bar. Each row shows whether all, some or
  * none of the selected scores have it; tapping adds it to all of them (or, when they all
  * have it already, takes it off all of them). Typing finds a tag or playlist, or makes one.
@@ -430,6 +548,10 @@ interface ScoreCardProps {
  * resizing, the overview appearing, a selection elsewhere) and a large library shouldn't
  * rebuild hundreds of unchanged cards each time.
  */
+/** A button in the selection bar: 40 px tall with a mouse, 44 px (Apple's minimum) on touch. */
+const BAR_BUTTON =
+  'inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35 pointer-coarse:h-11 pointer-coarse:px-3.5 pointer-coarse:text-sm';
+
 const ScoreCard = React.memo(function ScoreCard({
   score,
   isSelected,
@@ -603,6 +725,17 @@ const ScoreCard = React.memo(function ScoreCard({
         >
           <Star className={`h-3.5 w-3.5 ${score.favorite ? 'fill-current' : ''}`} />
         </button>
+      )}
+
+      {selectMode && score.favorite && (
+        // While selecting, the favorite button gives way to the check mark, but a favorite
+        // still shows as one, so favoriting from the selection bar shows on each card.
+        <span
+          aria-label="Favorite"
+          className="pointer-events-none absolute top-2.5 right-2.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-amber-400 shadow-md"
+        >
+          <Star className="h-3.5 w-3.5 fill-current" />
+        </span>
       )}
 
       {!selectMode && (
@@ -915,6 +1048,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   // The Tag or Playlist menu above the selection bar, and what's typed in it.
   const [bulkMenu, setBulkMenu] = useState<'tag' | 'playlist' | null>(null);
+  // The selection bar's height, so the overview rail on the right ends above it even when
+  // the bar wraps onto two rows (an iPad held upright).
+  const selBarRef = useRef<HTMLDivElement | null>(null);
+  const [selBarH, setSelBarH] = useState(0);
   const [bulkMenuInput, setBulkMenuInput] = useState('');
   // The card a range starts from: the last one tapped in Select mode.
   const selectAnchorRef = useRef<string | null>(null);
@@ -1463,6 +1600,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     () => scores.filter((s) => selectedIds.has(s.id)),
     [scores, selectedIds],
   );
+  const allSelectedFavorite = selectedScores.length > 0 && selectedScores.every((s) => s.favorite);
+  useLayoutEffect(() => {
+    const bar = selBarRef.current;
+    if (!bar) return;
+    const measure = () => setSelBarH(bar.offsetHeight);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(bar);
+    return () => ro.disconnect();
+  }, [selectMode]);
 
   const toggleSelected = (id: string) => {
     selectAnchorRef.current = id;
@@ -1870,7 +2017,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       </div>
 
       {/* Non-blocking status toast */}
-      {toastMessage && (
+      {toastMessage && !selectMode && (
         <div className="fixed right-4 bottom-20 z-50 rounded-full bg-[var(--bg-surface)] px-4 py-2 text-xs font-semibold shadow-xl ring-1 ring-[var(--accent)]/40">
           {toastMessage}
         </div>
@@ -2321,7 +2468,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           items={overviewItems}
           gridRef={gridRef}
           topInset={topInset}
-          bottomInset={selectMode ? 64 : 0}
+          bottomInset={selectMode ? selBarH + 24 : 0}
           onVisibleChange={setOverviewVisible}
         />
       )}
@@ -2332,7 +2479,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           onClick={(e) => e.stopPropagation()}
           className="fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-40 flex flex-col items-center gap-2 px-3"
         >
-          {selectedScores.length <= 1 && filtered.length > 2 && !bulkMenu && (
+          {toastMessage ? (
+            // What the last action did, just above the bar where your finger is, instead
+            // of in a corner where it is easy to miss.
+            <p
+              role="status"
+              className="pointer-events-none flex max-w-full items-center gap-1.5 rounded-full bg-[var(--bg-surface)] px-4 py-2 text-center text-sm font-semibold shadow-xl ring-1 ring-[var(--accent)]/50"
+            >
+              <Check className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+              {toastMessage}
+            </p>
+          ) : selectedScores.length <= 1 && filtered.length > 2 && !bulkMenu && (
             // Feedforward: tells you how to pick a range before you need it, in the
             // words that match your device (Shift-click needs a keyboard).
             <p
@@ -2345,8 +2502,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </p>
           )}
           <div
+            ref={selBarRef}
             onClick={() => setBulkMenu(null)}
-            className="relative flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1.5 rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 shadow-[0_14px_40px_rgba(0,0,0,0.34)] sm:rounded-full sm:pr-4 sm:pl-2">
+            className="relative flex max-w-full flex-wrap items-center justify-center gap-x-1 gap-y-1 rounded-[28px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-[0_14px_40px_rgba(0,0,0,0.34)] ring-1 ring-[var(--accent)]/35 sm:rounded-full sm:pr-2.5">
             {bulkMenu && selectedScores.length > 0 && (
               <BulkMenu
                 kind={bulkMenu}
@@ -2363,16 +2521,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 }}
               />
             )}
+            {/* Two groups that wrap as wholes: on a narrow screen (an iPad held upright) the
+                count and the actions each get a row, rather than one button left alone. */}
+            <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={exitSelectMode}
               title="Done selecting (Esc)"
               aria-label="Done selecting"
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--bg-elevated)] hover:opacity-85"
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-elevated)] hover:opacity-85 pointer-coarse:h-11 pointer-coarse:w-11"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-4 w-4" />
             </button>
-            <span className="text-xs font-semibold" aria-live="polite">
+            <span className="px-1 text-sm font-semibold" aria-live="polite">
               {selectedScores.length} selected
             </span>
             <button
@@ -2384,20 +2545,28 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   setSelectedIds(new Set(filtered.map((s) => s.id)));
                 }
               }}
-              className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium hover:opacity-85"
+              className="h-10 rounded-full bg-[var(--bg-elevated)] px-3.5 text-[13px] font-medium hover:opacity-85 pointer-coarse:h-11 pointer-coarse:text-sm"
             >
               {selectedIds.size === filtered.length ? 'Clear' : 'Select All'}
             </button>
 
-            <div className="h-4 w-px bg-[var(--border-subtle)]" />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-1">
 
             <button
               type="button"
               disabled={selectedScores.length === 0}
               onClick={() => onBulkFavorite(selectedScores)}
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+              aria-pressed={allSelectedFavorite}
+              title={allSelectedFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
+              className={`${BAR_BUTTON} ${allSelectedFavorite ? 'bg-amber-500/15 hover:bg-amber-500/25' : ''}`}
             >
-              <Star className="h-3.5 w-3.5 text-amber-500" /> Favorite
+              <Star
+                key={allSelectedFavorite ? 'on' : 'off'}
+                className={`h-4 w-4 text-amber-500 ${allSelectedFavorite ? 'fill-current motion-safe:animate-[fav-pop_280ms_ease-out]' : ''}`}
+              />
+              {allSelectedFavorite ? 'Favorited' : 'Favorite'}
             </button>
 
             <button
@@ -2410,11 +2579,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 setBulkMenuInput('');
                 setBulkMenu((m) => (m === 'tag' ? null : 'tag'));
               }}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35 ${
+              className={`${BAR_BUTTON} ${
                 bulkMenu === 'tag' ? 'bg-[var(--bg-elevated)]' : ''
               }`}
             >
-              <Tag className="h-3.5 w-3.5" /> Tag
+              <Tag className="h-4 w-4" /> Tag
             </button>
 
             <button
@@ -2427,29 +2596,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 setBulkMenuInput('');
                 setBulkMenu((m) => (m === 'playlist' ? null : 'playlist'));
               }}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35 ${
+              className={`${BAR_BUTTON} ${
                 bulkMenu === 'playlist' ? 'bg-[var(--bg-elevated)]' : ''
               }`}
             >
-              <ListMusic className="h-3.5 w-3.5" /> Playlist
+              <ListMusic className="h-4 w-4" /> Playlist
             </button>
 
             <button
               type="button"
               disabled={selectedScores.length === 0}
               onClick={() => onBulkDownload(selectedScores)}
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+              className={BAR_BUTTON}
             >
-              <Download className="h-3.5 w-3.5" /> Download
+              <Download className="h-4 w-4" /> Download
             </button>
 
             <button
               type="button"
               disabled={selectedScores.length === 0}
               onClick={() => onBulkShareBundles(selectedScores)}
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35"
+              className={BAR_BUTTON}
             >
-              <Share2 className="h-3.5 w-3.5" /> Share
+              <Share2 className="h-4 w-4" /> Share
             </button>
 
             <button
@@ -2459,10 +2628,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 onRequestDeleteScores(selectedScores);
                 exitSelectMode();
               }}
-              className="inline-flex items-center gap-1 rounded-full bg-red-600/15 px-3 py-1 text-xs font-semibold text-red-500 hover:bg-red-600 hover:text-white disabled:opacity-35"
+              className={`${BAR_BUTTON} bg-red-600/15 font-semibold text-red-500 hover:bg-red-600 hover:text-white`}
             >
-              <Trash2 className="h-3.5 w-3.5" /> Delete
+              <Trash2 className="h-4 w-4" /> Delete
             </button>
+            </div>
           </div>
         </div>
       )}
@@ -2570,34 +2740,43 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <span>Download PDF</span>
               </button>
 
-              {playlists.length > 0 && (
-                <div className="my-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5">
-                  <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
-                    <ListMusic className="h-3.5 w-3.5" />
-                    <span>Playlists</span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {playlists.map((pl) => {
-                      const inList = actionSheetScore.playlistIds.includes(pl.id);
-                      return (
-                        <button
-                          key={pl.id}
-                          type="button"
-                          onClick={() => onToggleScoreInPlaylist(actionSheetScore, pl.id)}
-                          className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
-                            inList
-                              ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                              : 'bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
-                          }`}
-                        >
-                          {inList && <Check className="h-3 w-3" />}
-                          <span>{pl.name}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+              <QuickChips
+                key={`tags-${actionSheetScore.id}`}
+                icon={<Tag className="h-3.5 w-3.5" />}
+                title="Tags"
+                items={[
+                  // This score's tags first, then the rest of the library's.
+                  ...actionSheetScore.tags.map((t) => ({ id: t, label: t, on: true })),
+                  ...availableTags
+                    .filter((t) => !actionSheetScore.tags.some((h) => h.trim().toLowerCase() === t.toLowerCase()))
+                    .map((t) => ({ id: t, label: t, on: false })),
+                ]}
+                onToggle={(tag, on) => onBulkTag([actionSheetScore], tag, on)}
+                newLabel="New tag"
+                placeholder="Tag name"
+                maxLength={40}
+                onCreate={(name) => onBulkTag([actionSheetScore], name, true)}
+              />
+
+              <QuickChips
+                key={`playlists-${actionSheetScore.id}`}
+                icon={<ListMusic className="h-3.5 w-3.5" />}
+                title="Playlists"
+                items={playlists.map((pl) => ({
+                  id: pl.id,
+                  label: pl.name,
+                  on: actionSheetScore.playlistIds.includes(pl.id),
+                }))}
+                onToggle={(id) => onToggleScoreInPlaylist(actionSheetScore, id)}
+                newLabel="New playlist"
+                placeholder="Playlist name"
+                maxLength={60}
+                onCreate={async (name) => {
+                  const target = actionSheetScore;
+                  const id = await onCreatePlaylist(name);
+                  onBulkAddToPlaylist([target], id, true);
+                }}
+              />
 
               <div className="my-1 h-px bg-[var(--border-subtle)]" />
 

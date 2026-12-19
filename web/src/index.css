@@ -164,6 +164,18 @@ dialog.folio-dialog::backdrop {
   contain-intrinsic-size: auto none auto var(--score-card-h, 280px);
 }
 
+/* On touch screens (iPad) the cards are always drawn. There the page scrolls in another
+   process, and a fast swipe brings a skipped card on screen before Safari gets to draw it:
+   an empty dark box for a moment, then the card. The cards that are built are only those
+   near the screen anyway (KEEP_ALL_CARDS, nearRange in LibraryView), and Safari only paints
+   what is close to the screen, so this costs little. With a mouse, skipping stays: there it
+   saves drawing on every frame of a fast scroll. */
+@media (pointer: coarse) {
+  .score-card {
+    content-visibility: visible;
+  }
+}
+
 /* While a window that covers the screen is open (IMSLP), the library's cards behind it aren't
    drawn at all. Otherwise the browser keeps working out which of them are on screen on every
    frame of scrolling inside the window, for hundreds of cards nobody can see. Each keeps its
@@ -193,6 +205,20 @@ html.folio-covered .score-card {
 
 .page-jump-pulse {
   animation: page-jump-highlight 900ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* The star on the selection bar's Favorite button, the moment it fills: one short pop
+   (a transform, so it stays off the main thread). */
+@keyframes fav-pop {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.45);
+  }
+  100% {
+    transform: scale(1);
+  }
 }
 
 .folio-no-scrollbar {

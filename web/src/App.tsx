@@ -850,10 +850,10 @@ export const App: React.FC = () => {
       for (const s of targets) {
         handleUpdateScore({ ...s, favorite: !allFav });
       }
+      // Count only the scores that changed: some may have been favorites already.
+      const changed = allFav ? targets.length : targets.filter((s) => !s.favorite).length;
       showToast(
-        allFav
-          ? `Removed ${targets.length} from Favorites`
-          : `Added ${targets.length} to Favorites`,
+        allFav ? `Removed ${changed} from Favorites` : `Added ${changed} to Favorites`,
       );
     },
     [handleUpdateScore, showToast],

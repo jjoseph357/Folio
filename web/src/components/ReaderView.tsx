@@ -1984,6 +1984,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         </>
       )}
+      {/* In focus mode the page starts below the status bar of the iPad home-screen app
+          (0 tall elsewhere), so iPadOS doesn't blur and darken the top of the music; the
+          strip above takes the background color (the band in index.html). */}
+      {focusMode && <div aria-hidden="true" className="safe-pt shrink-0" />}
 
       {focusMode && headerAccessory && (
         <div
