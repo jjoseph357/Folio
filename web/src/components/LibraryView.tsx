@@ -444,7 +444,7 @@ const ScoreCard = React.memo(function ScoreCard({
     <article
       key={score.id}
       data-score-id={score.id}
-      className={`score-card group @container relative flex flex-col overflow-hidden rounded-2xl border bg-[var(--bg-surface)] shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:shadow-lg ${
+      className={`score-card group @container relative flex flex-col overflow-hidden rounded-2xl border bg-[var(--bg-surface)] shadow-sm hover:shadow-md ${
         isSelected
           ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
           : 'border-[var(--border-subtle)]'
@@ -1376,7 +1376,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   });
   useEffect(() => {
     let frame = 0;
+    // With a mouse, the pointer stays put while cards scroll under it, so every card that
+    // passes it would turn hovered: repainted, its buttons faded in, its score warmed. In a
+    // fast scroll that is many cards a second of drawing that no one sees (on a PC that
+    // draws without a graphics chip, enough that parts of the screen show black for a
+    // moment). So while the page moves, the cards ignore the pointer; 150 ms after the
+    // last scroll they take it back. Touch screens have no hover and are left alone.
+    const mouse = window.matchMedia('(hover: hover)');
+    let lastScroll = 0;
+    let calm = 0;
+    const settle = () => {
+      const wait = 150 - (performance.now() - lastScroll);
+      if (wait > 0) {
+        calm = window.setTimeout(settle, wait);
+        return;
+      }
+      calm = 0;
+      gridRef.current?.style.removeProperty('pointer-events');
+    };
     const onScroll = () => {
+      if (mouse.matches) {
+        lastScroll = performance.now();
+        if (!calm) {
+          gridRef.current?.style.setProperty('pointer-events', 'none');
+          calm = window.setTimeout(settle, 150);
+        }
+      }
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
@@ -1396,6 +1421,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       window.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', onScroll);
       if (frame) cancelAnimationFrame(frame);
+      if (calm) clearTimeout(calm);
+      gridRef.current?.style.removeProperty('pointer-events');
     };
   }, [nextNearRange]);
 
