@@ -46,6 +46,11 @@ export interface ImslpWorkSummary {
   arrangementCount: number;
   /** First page of the main complete score (IMSLP CDN thumbnail). */
   thumbUrl: string | null;
+  /**
+   * Where the searched words appear when the title doesn't say, e.g. a movement
+   * ("Act II, No.14 Pas de deux") inside a whole ballet.
+   */
+  matchNote?: string | null;
 }
 
 export interface ImslpComposerMatch {
@@ -377,7 +382,7 @@ interface RevisionsResponse {
 /** Fetches wikitext for ≤50 titles at once, following redirects. Returns in input order, deduped. */
 async function fetchWorkInfos(
   titles: string[],
-): Promise<Array<{ title: string; info: WikiWorkInfo }>> {
+): Promise<Array<{ title: string; info: WikiWorkInfo; text: string }>> {
   if (titles.length === 0) return [];
   const params: Record<string, string> = {
     action: 'query',
@@ -403,7 +408,7 @@ async function fetchWorkInfos(
     if (!page.missing && text) byTitle.set(page.title, text);
   }
 
-  const out: Array<{ title: string; info: WikiWorkInfo }> = [];
+  const out: Array<{ title: string; info: WikiWorkInfo; text: string }> = [];
   const seen = new Set<string>();
   for (const t of titles) {
     let final = resolve.get(t) ?? t;
@@ -414,7 +419,7 @@ async function fetchWorkInfos(
     const info = parseWorkWikitext(text);
     if (!info.isWorkPage) continue;
     seen.add(final);
-    out.push({ title: final, info });
+    out.push({ title: final, info, text });
   }
   return out;
 }
@@ -500,26 +505,79 @@ async function enrich(
 // Candidate providers
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function buildSearchCandidates(raw: string): string[] {
-  const candidates: string[] = [raw];
-  const compactOp = raw.replace(/Op\. /gi, 'Op.').replace(/No\. /gi, 'No.');
-  if (compactOp !== raw) candidates.push(compactOp);
+/** Words that describe a version rather than name the music: "arr.", "transcr.", "by"… */
+const VERSION_WORDS =
+  /^(arr|arranged|arrangement|arrangements|transcr|transcribed|transcription|transcriptions|by|version|ver|for)$/i;
 
+/**
+ * Other ways to ask IMSLP when the query as typed finds nothing, most faithful first, each
+ * with the words it leaves out. "Pas de deux arr. Pletnev" → "Pas de deux Pletnev",
+ * then "Pas de deux" (without "Pletnev", whose arrangement IMSLP can't have)…
+ */
+export function searchVariants(raw: string): Array<{ term: string; dropped: string[] }> {
+  const out: Array<{ term: string; dropped: string[] }> = [];
+  const seen = new Set([raw.trim().toLowerCase()]);
+  const add = (term: string, dropped: string[] = []) => {
+    const t = term.replace(/\s+/g, ' ').trim();
+    if (!t || seen.has(t.toLowerCase())) return;
+    seen.add(t.toLowerCase());
+    out.push({ term: t, dropped });
+  };
+  add(raw.replace(/Op\. /gi, 'Op.').replace(/No\. /gi, 'No.'));
   const words = raw
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((w) => w.length >= 3 && w.toLowerCase() !== 'op' && w.toLowerCase() !== 'no');
+    .replace(/[()?!"“”[\]]/g, ' ')
+    .split(/\s+/)
+    .map((w) => w.replace(/^[.,;:]+|[,;:]+$/g, ''))
+    .filter(Boolean);
+  const plain = words.filter((w) => !VERSION_WORDS.test(w.replace(/\.$/, '')));
+  add(plain.join(' '));
+  // Leave out one word at a time, starting from the end, where arrangers and editions go.
+  if (plain.length >= 2) {
+    let dropTries = 0;
+    for (let i = plain.length - 1; i >= 0 && dropTries < 3; i--) {
+      if (plain[i].length < 3) continue;
+      dropTries++;
+      add(plain.filter((_, j) => j !== i).join(' '), [plain[i]]);
+    }
+  }
+  const long = plain.filter((w) => w.length >= 3);
+  if (long.length >= 2) add(long.map((w) => `${w}*`).join(' '));
+  return out.slice(0, 6);
+}
 
-  if (words.length >= 2) {
-    const joined = words.join(' ');
-    if (!candidates.includes(joined)) candidates.push(joined);
-    const wildcard = words.map((w) => `${w}*`).join(' ');
-    if (!candidates.includes(wildcard)) candidates.push(wildcard);
+function foldWords(s: string): string {
+  return s
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+/**
+ * The bit of a work page that mentions the searched words, when its title doesn't:
+ * "No.14 Pas de deux" in The Nutcracker. Null if the title already says it.
+ */
+export function matchNote(query: string, title: string, wikitext: string): string | null {
+  const phrase = foldWords(query);
+  if (phrase.length < 4 || foldWords(title).includes(phrase)) return null;
+  for (const line of wikitext.split('\n')) {
+    if (line.length > 1500 || !/[A-Za-z]/.test(line)) continue;
+    if (/^\|\s*(File Name|Thumb Filename|Image Type|Uploader|Scanner|Copyright|Misc\.? Notes|Purchase|External Links|Link)/i.test(line)) continue;
+    if (!foldWords(line).includes(phrase)) continue;
+    const label = /^\|\s*([^=]{1,40})=/.exec(line)?.[1].trim() ?? '';
+    const value = cleanWikiValue(label ? line.slice(line.indexOf('=') + 1) : line).replace(/^[*#:=\s]+|[=\s]+$/g, '');
+    if (!value) continue;
+    // Same length as `value` (accents only fold away), so the index carries over.
+    const at = Math.max(0, foldText(value).indexOf(phrase.split(' ')[0]));
+    const start = Math.max(0, at - 30);
+    let note = value.slice(start, start + 90).trim();
+    if (start > 0) note = `…${note}`;
+    if (start + 90 < value.length) note = `${note}…`;
+    const tag = /^Arranger|^Editor|^Translator/i.test(label) ? `${label.replace(/\s+\d+$/, '')}: ` : '';
+    return tag + note;
   }
-  if (words.length > 0) {
-    const longest = words.reduce((a, b) => (b.length > a.length ? b : a), words[0]);
-    if (!candidates.includes(longest)) candidates.push(longest);
-  }
-  return candidates;
+  return null;
 }
 
 interface SearchApiResponse {
@@ -699,6 +757,8 @@ export interface SearchResponse {
   results: ImslpWorkSummary[];
   composers?: ImslpComposerMatch[];
   composer?: ImslpComposerMatch | null;
+  /** Words left out because nothing on IMSLP matched with them (e.g. a modern arranger). */
+  dropped?: string[];
   /** Total works matching in composer mode (before filters). */
   total?: number;
   next: { q: string; offset: number } | null;
@@ -735,26 +795,53 @@ async function searchByText(p: SearchParams): Promise<SearchResponse> {
   let found: { titles: string[]; next: number | null } = { titles: [], next: null };
   const limit = hasFilters ? 50 : 30;
 
+  let dropped: string[] = [];
+  /** The words the results were found with (no filter words). */
+  let asked = p.q;
+  // IMSLP's title-prefix lookup runs alongside the search rather than after it.
+  const prefixP: Promise<string[]> =
+    p.offset === 0 && !p.exact ? opensearch(p.q, '0', 10) : Promise.resolve([]);
+
+  /** One query; with filters, the filter words are folded in first. */
+  const attempt = async (candidate: string) => {
+    const withExtra = extra ? `${candidate} ${extra}` : candidate;
+    let r = await rawSearch(withExtra, p.offset, limit, what);
+    let used = withExtra;
+    if (r.titles.length === 0 && extra) {
+      r = await rawSearch(candidate, p.offset, limit, what);
+      used = candidate;
+    }
+    return { r, used };
+  };
+
   if (p.exact) {
     found = await rawSearch(term, p.offset, limit, what);
   } else {
     let lastErr: unknown = null;
-    for (const candidate of buildSearchCandidates(p.q)) {
-      const withExtra = extra ? `${candidate} ${extra}` : candidate;
-      try {
-        let r = await rawSearch(withExtra, p.offset, limit, what);
-        if (r.titles.length === 0 && extra) {
-          r = await rawSearch(candidate, p.offset, limit, what);
-          if (r.titles.length > 0) term = candidate;
-        } else {
-          term = withExtra;
-        }
-        if (r.titles.length > 0) {
-          found = r;
-          break;
-        }
-      } catch (err) {
-        lastErr = err;
+    try {
+      const first = await attempt(p.q);
+      found = first.r;
+      term = first.used;
+    } catch (err) {
+      lastErr = err;
+    }
+    if (found.titles.length === 0) {
+      // Nothing as typed: ask the other ways all at once, and take the most faithful hit.
+      const variants = searchVariants(p.q);
+      const tries = await Promise.all(
+        variants.map((v) =>
+          attempt(v.term).catch((err: unknown) => {
+            lastErr = err;
+            return null;
+          }),
+        ),
+      );
+      const k = tries.findIndex((t) => t && t.r.titles.length > 0);
+      if (k >= 0) {
+        found = tries[k]!.r;
+        term = tries[k]!.used;
+        dropped = variants[k].dropped;
+        asked = variants[k].term;
       }
     }
     if (found.titles.length === 0 && lastErr) throw lastErr;
@@ -763,7 +850,7 @@ async function searchByText(p: SearchParams): Promise<SearchResponse> {
   let titles = found.titles;
   if (p.offset === 0 && !p.exact) {
     // Prefix matches catch exact titles the full-text index ranks poorly.
-    const prefix = await opensearch(p.q, '0', 10);
+    const prefix = await prefixP;
     const set = new Set(titles);
     if (p.by === 'title') {
       titles = [...titles, ...prefix.filter((t) => !set.has(t))];
@@ -772,12 +859,17 @@ async function searchByText(p: SearchParams): Promise<SearchResponse> {
     }
   }
 
-  const infos = await fetchWorkInfos(titles.slice(0, 50));
-  const filtered = infos.filter((c) => matchesFilters(c.info, p.filters));
-  const results = await enrich(filtered.slice(0, PAGE_SIZE + 6));
+  // Only as many pages as can be shown: each one's wikitext is large.
+  const infos = await fetchWorkInfos(titles.slice(0, hasFilters ? 50 : PAGE_SIZE + 12));
+  const filtered = infos.filter((c) => matchesFilters(c.info, p.filters)).slice(0, PAGE_SIZE + 6);
+  const results = await enrich(filtered);
+  results.forEach((r, k) => {
+    r.matchNote = matchNote(asked, `${r.workTitle} ${r.alternativeTitle ?? ''}`, filtered[k].text);
+  });
   return {
     results,
     next: found.next !== null ? { q: term, offset: found.next } : null,
+    ...(dropped.length > 0 ? { dropped } : {}),
   };
 }
 
@@ -833,14 +925,44 @@ async function searchByComposer(p: SearchParams): Promise<SearchResponse> {
   };
 }
 
-export async function handleImslpSearch(sp: URLSearchParams): Promise<Response> {
+/** Bump when the shape of a cached answer changes. */
+const CACHE_VERSION = '3';
+
+/** The edge cache, where Workers have one (not in every test runtime). */
+function edgeCache(): Cache | null {
+  return typeof caches !== 'undefined' && 'default' in caches
+    ? (caches as unknown as { default: Cache }).default
+    : null;
+}
+
+/**
+ * A finished search, kept at Cloudflare's edge for an hour: asking again (anyone, anywhere
+ * nearby) skips IMSLP and every page fetch behind it.
+ */
+export async function handleImslpSearch(
+  sp: URLSearchParams,
+  ctx?: { waitUntil(p: Promise<unknown>): void },
+): Promise<Response> {
   const p = readSearchParams(sp);
   if (!p.q && !p.composer) return Response.json({ results: [], next: null });
+  const keyParams = new URLSearchParams(
+    [...sp.entries()].filter(([, v]) => v.trim() !== '').sort(([a], [b]) => a.localeCompare(b)),
+  );
+  keyParams.set('v', CACHE_VERSION);
+  const key = new Request(`https://imslp-cache.folio.invalid/search?${keyParams.toString()}`);
+  const cache = edgeCache();
+  const hit = await cache?.match(key).catch(() => undefined);
+  if (hit) return hit;
   try {
     const body = p.by === 'composer' ? await searchByComposer(p) : await searchByText(p);
-    return Response.json(body, {
-      headers: { 'Cache-Control': 'public, max-age=600' },
-    });
+    const res = Response.json(body, { headers: { 'Cache-Control': 'public, max-age=600' } });
+    if (cache && body.results.length > 0) {
+      const stored = Response.json(body, { headers: { 'Cache-Control': 'public, max-age=3600' } });
+      const put = cache.put(key, stored).catch(() => undefined);
+      if (ctx) ctx.waitUntil(put);
+      else await put;
+    }
+    return res;
   } catch (err) {
     return Response.json(
       { error: err instanceof Error ? err.message : 'IMSLP search failed' },
@@ -1238,18 +1360,99 @@ async function parseWorkPage(title: string, withWikitext: boolean): Promise<Pars
 // /api/imslp/stats
 // ─────────────────────────────────────────────────────────────────────────────
 
-export async function handleImslpStats(titleParam: string): Promise<Response> {
+// Download counts change slowly and each one costs a whole work page from IMSLP, so they're
+// kept in the database for everyone: a work anyone has looked at ranks at once for the next
+// person, for a week.
+
+const STATS_FRESH_MS = 7 * 24 * 60 * 60 * 1000;
+const STATS_BATCH_MAX = 90;
+
+let statsTable: Promise<unknown> | null = null;
+function ensureStatsTable(db: D1Database): Promise<unknown> {
+  statsTable ??= db
+    .prepare(
+      'CREATE TABLE IF NOT EXISTS imslp_stats (title TEXT PRIMARY KEY, json TEXT NOT NULL, at INTEGER NOT NULL)',
+    )
+    .run()
+    .catch((err) => {
+      statsTable = null;
+      throw err;
+    });
+  return statsTable;
+}
+
+async function storedStats(db: D1Database, titles: string[]): Promise<Map<string, ImslpWorkStats>> {
+  const out = new Map<string, ImslpWorkStats>();
+  if (titles.length === 0) return out;
+  await ensureStatsTable(db);
+  const rows = await db
+    .prepare(
+      `SELECT title, json FROM imslp_stats WHERE title IN (${titles.map(() => '?').join(',')}) AND at > ?`,
+    )
+    .bind(...titles, Date.now() - STATS_FRESH_MS)
+    .all<{ title: string; json: string }>();
+  for (const r of rows.results ?? []) {
+    try {
+      out.set(r.title, JSON.parse(r.json) as ImslpWorkStats);
+    } catch {
+      // A broken row is fetched again.
+    }
+  }
+  return out;
+}
+
+export async function handleImslpStats(
+  titleParam: string,
+  db?: D1Database,
+  ctx?: { waitUntil(p: Promise<unknown>): void },
+): Promise<Response> {
   const title = titleParam.replace(/_/g, ' ').trim();
   if (!title) return Response.json({ error: 'Missing work title' }, { status: 400 });
+  const headers = { 'Cache-Control': 'public, max-age=21600' };
+  if (db) {
+    const known = await storedStats(db, [title]).catch(() => null);
+    const hit = known?.get(title);
+    if (hit) return Response.json(hit, { headers });
+  }
   try {
     const page = await fetchWorkPage(title);
     const stats = computeWorkStats(title, extractImslpPdfsFromHtml(page.html, page.ratings));
-    return Response.json(stats, { headers: { 'Cache-Control': 'public, max-age=21600' } });
+    if (db) {
+      const save = ensureStatsTable(db)
+        .then(() =>
+          db
+            .prepare('INSERT OR REPLACE INTO imslp_stats (title, json, at) VALUES (?, ?, ?)')
+            .bind(title, JSON.stringify(stats), Date.now())
+            .run(),
+        )
+        .catch(() => undefined);
+      if (ctx) ctx.waitUntil(save);
+      else await save;
+    }
+    return Response.json(stats, { headers });
   } catch (err) {
     return Response.json(
       { error: err instanceof Error ? err.message : 'IMSLP stats lookup failed' },
       { status: 502 },
     );
+  }
+}
+
+/**
+ * POST /api/imslp/stats/known {titles}: the download counts already known, in one quick
+ * database read. Works not listed still need /api/imslp/stats.
+ */
+export async function handleImslpKnownStats(req: Request, db: D1Database): Promise<Response> {
+  const body = (await req.json().catch(() => ({}))) as { titles?: unknown };
+  const titles = Array.isArray(body.titles)
+    ? [...new Set(body.titles.filter((t): t is string => typeof t === 'string' && t.length > 0 && t.length < 400))]
+        .slice(0, STATS_BATCH_MAX)
+    : [];
+  try {
+    const known = await storedStats(db, titles);
+    return Response.json({ stats: Object.fromEntries(known) });
+  } catch {
+    return Response.json({ stats: {} });
   }
 }
 

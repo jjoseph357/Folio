@@ -2,6 +2,7 @@ import {
   handleImslpDownload,
   handleImslpFileWork,
   handleImslpImage,
+  handleImslpKnownStats,
   handleImslpSearch,
   handleImslpStats,
   handleImslpWorkFiles,
@@ -64,10 +65,13 @@ export default {
 
       // ── IMSLP Proxy ───────────────────────────────────────────────────────
       if (method === 'GET' && path === '/api/imslp/search') {
-        return withCors(await handleImslpSearch(url.searchParams));
+        return withCors(await handleImslpSearch(url.searchParams, ctx));
       }
       if (method === 'GET' && path === '/api/imslp/stats') {
-        return withCors(await handleImslpStats(url.searchParams.get('title') ?? ''));
+        return withCors(await handleImslpStats(url.searchParams.get('title') ?? '', env.DB, ctx));
+      }
+      if (method === 'POST' && path === '/api/imslp/stats/known') {
+        return withCors(await handleImslpKnownStats(request, env.DB));
       }
       if (method === 'GET' && path === '/api/imslp/work') {
         return withCors(await handleImslpWorkFiles(url.searchParams.get('title') ?? ''));

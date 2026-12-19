@@ -64,3 +64,10 @@ CREATE TABLE IF NOT EXISTS friend_blocks (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, blocked_id)
 );
+
+-- IMSLP download counts, kept a week so works rank at once for the next person.
+CREATE TABLE IF NOT EXISTS imslp_stats (
+  title TEXT PRIMARY KEY,
+  json TEXT NOT NULL,
+  at INTEGER NOT NULL
+);

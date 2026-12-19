@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Flame, Layers, Loader2, Play, Search, Star, UserRound, X } from 'lucide-react';
 import {
   fetchImslpStats,
+  loadKnownImslpStats,
   searchImslp,
   type ImslpComposerMatch,
   type ImslpSearchBy,
@@ -48,8 +49,14 @@ const SUGGESTIONS: Array<{ label: string; q: string; by: ImslpSearchBy }> = [
   { label: 'Scott Joplin', q: 'Joplin', by: 'composer' },
 ];
 
-/** How long to wait for download stats before showing a page anyway. */
-const RANK_TIMEOUT_MS = 6000;
+/**
+ * How long a page may wait for download counts before it shows anyway. Counts this device or
+ * the server already has arrive well inside it; the rest fill in on the cards as they come.
+ */
+const RANK_TIMEOUT_MS = 700;
+/** A page shown before its counts were in is re-sorted once they are, unless you've started
+ *  looking through it or it's been showing this long. */
+const RESORT_GRACE_MS = 4000;
 
 // IMSLP has no list of its most downloaded works, so "Popular" gathers the most-edited works
 // of the composers people play most (IMSLP category names), then ranks them by their real
@@ -124,8 +131,8 @@ function popularComposersFor(instrument: string): string[] {
 /** Works taken from each composer per page of popular pieces. */
 const POPULAR_PER_ROUND = 2;
 const POPULAR_AT_ONCE = 6;
-/** Popular pieces wait longer for their download counts: the ranking is the point. */
-const POPULAR_RANK_TIMEOUT_MS = 12000;
+/** Popular pieces wait a little longer for their download counts: the ranking is the point. */
+const POPULAR_RANK_TIMEOUT_MS = 1500;
 /** Lists already gathered this visit, so switching back is instant and costs nothing. */
 const popularCache = new Map<string, { at: number; lists: ImslpWorkSummary[][] }>();
 const POPULAR_CACHE_MS = 30 * 60 * 1000;
@@ -152,6 +159,14 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
   const [pages, setPages] = useState<ImslpWorkSummary[][]>([]);
   const [stats, setStats] = useState<Map<string, ImslpWorkStats | null>>(() => new Map());
   const [timedOutPages, setTimedOutPages] = useState<Set<number>>(() => new Set());
+  /** Card order of pages shown before all their counts were in, so cards don't jump about. */
+  const [orders, setOrders] = useState<Map<number, { order: string[]; final: boolean }>>(
+    () => new Map(),
+  );
+  const revealedAt = useRef(new Map<number, number>());
+  const lastInteraction = useRef(0);
+  /** Words IMSLP had nothing for, left out of the search that found these. */
+  const [dropped, setDropped] = useState<string[]>([]);
   const [composers, setComposers] = useState<ImslpComposerMatch[]>([]);
   const [composer, setComposer] = useState<ImslpComposerMatch | null>(null);
   const [within, setWithin] = useState('');
@@ -175,27 +190,66 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
   const popularRef = useRef(false);
   popularRef.current = popular;
 
-  useEffect(() => () => popularAbort.current?.abort(), []);
-
-  const loadStatsFor = useCallback((works: ImslpWorkSummary[], pageIndex: number, rid: number) => {
-    for (const w of works) {
-      fetchImslpStats(w.pageTitle).then((s) => {
-        if (requestId.current !== rid) return;
-        setStats((prev) => {
-          const m = new Map(prev);
-          m.set(w.pageTitle, s);
-          return m;
-        });
-      });
-    }
-    window.setTimeout(
-      () => {
-        if (requestId.current !== rid) return;
-        setTimedOutPages((prev) => new Set(prev).add(pageIndex));
-      },
-      popularRef.current ? POPULAR_RANK_TIMEOUT_MS : RANK_TIMEOUT_MS,
-    );
+  // Counts that arrive together are drawn together: one render per frame, not one per work.
+  const statsBuffer = useRef(new Map<string, ImslpWorkStats | null>());
+  const statsFrame = useRef<number | null>(null);
+  const timers = useRef(new Set<number>());
+  useEffect(
+    () => () => {
+      popularAbort.current?.abort();
+      if (statsFrame.current !== null) cancelAnimationFrame(statsFrame.current);
+      for (const t of timers.current) clearTimeout(t);
+    },
+    [],
+  );
+  const flushStats = useCallback(() => {
+    statsFrame.current = null;
+    const batch = statsBuffer.current;
+    if (batch.size === 0) return;
+    statsBuffer.current = new Map();
+    setStats((prev) => {
+      const m = new Map(prev);
+      for (const [k, v] of batch) m.set(k, v);
+      return m;
+    });
   }, []);
+
+  const loadStatsFor = useCallback(
+    (works: ImslpWorkSummary[], pageIndex: number, rid: number) => {
+      if (works.length === 0) return;
+      const t = window.setTimeout(
+        () => {
+          timers.current.delete(t);
+          if (requestId.current !== rid) return;
+          setTimedOutPages((prev) => new Set(prev).add(pageIndex));
+        },
+        popularRef.current ? POPULAR_RANK_TIMEOUT_MS : RANK_TIMEOUT_MS,
+      );
+      timers.current.add(t);
+      // One call for every count already known, then one by one only for the rest.
+      void loadKnownImslpStats(works.map((w) => w.pageTitle)).then(() => {
+        if (requestId.current !== rid) return;
+        for (const w of works) {
+          fetchImslpStats(w.pageTitle).then((s) => {
+            if (requestId.current !== rid) return;
+            statsBuffer.current.set(w.pageTitle, s);
+            if (statsFrame.current === null) statsFrame.current = requestAnimationFrame(flushStats);
+          });
+        }
+      });
+    },
+    [flushStats],
+  );
+
+  /** Forget the last search's pages: their indexes are about to mean other pages. */
+  const resetPages = () => {
+    setPages([]);
+    setTimedOutPages(new Set());
+    setOrders(new Map());
+    revealedAt.current.clear();
+    statsBuffer.current.clear();
+    setDropped([]);
+  };
   /** The next few works of every composer, skipping any already shown. */
   const takePopularRound = (shown: Set<string>): ImslpWorkSummary[] => {
     const r = popularRound.current++;
@@ -223,8 +277,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
     popularRef.current = true;
     setLoading(true);
     setError(null);
-    setPages([]);
-    setTimedOutPages(new Set());
+    resetPages();
     setNext(null);
     setSubmittedQuery('');
     setComposers([]);
@@ -312,8 +365,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
       const rid = ++requestId.current;
       setLoading(true);
       setError(null);
-      setPages([]);
-      setTimedOutPages(new Set());
+      resetPages();
       setNext(null);
       setSubmittedQuery(q);
       if (mode !== 'composer') {
@@ -334,6 +386,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
         if (requestId.current !== rid) return;
         setPages(res.results.length > 0 ? [res.results] : []);
         setNext(res.next);
+        setDropped(res.dropped ?? []);
         if (mode === 'composer') {
           if (res.composers) setComposers(res.composers);
           setComposer(res.composer ?? null);
@@ -412,6 +465,8 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
   const changeSort = (v: ResultSort) => {
     const serverOrderChanged = by === 'composer' && (v === 'az') !== (sort === 'az');
     setSort(v);
+    setOrders(new Map());
+    revealedAt.current.clear();
     if (serverOrderChanged && hasSearched) runSearch({ sort: v, composer });
   };
 
@@ -422,13 +477,62 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
   const rendered = useMemo(
     () =>
       pages.map((page, i) => {
-        const settled = page.every((w) => stats.has(w.pageTitle));
-        const ready = !needsStats || settled || timedOutPages.has(i);
         const pending = page.filter((w) => !stats.has(w.pageTitle)).length;
-        return { ready, pending, works: ready ? sortWorks(page, sort, stats, rankQuery) : page };
+        const settled = pending === 0;
+        const ready = !needsStats || settled || timedOutPages.has(i);
+        const kept = orders.get(i);
+        let works = page;
+        if (ready && kept) {
+          const byTitle = new Map(page.map((w) => [w.pageTitle, w]));
+          works = kept.order.flatMap((t) => byTitle.get(t) ?? []);
+        } else if (ready) {
+          works = sortWorks(page, sort, stats, rankQuery);
+        }
+        return { ready, settled, pending, works };
       }),
-    [pages, stats, sort, needsStats, timedOutPages, rankQuery],
+    [pages, stats, sort, needsStats, timedOutPages, rankQuery, orders],
   );
+
+  // A page shown before its counts were all in keeps its order, so nothing moves under a
+  // finger. When the counts land soon after and nobody has touched the list, it's ranked
+  // properly once.
+  useEffect(() => {
+    if (!needsStats) return;
+    let changed: Map<number, { order: string[]; final: boolean }> | null = null;
+    const now = performance.now();
+    rendered.forEach((page, i) => {
+      if (!page.ready) return;
+      const kept = orders.get(i);
+      if (!kept) {
+        if (page.settled) return;
+        changed ??= new Map(orders);
+        changed.set(i, { order: page.works.map((w) => w.pageTitle), final: false });
+        revealedAt.current.set(i, now);
+      } else if (!kept.final && page.settled) {
+        const shown = revealedAt.current.get(i) ?? 0;
+        const untouched = lastInteraction.current < shown && now - shown < RESORT_GRACE_MS;
+        changed ??= new Map(orders);
+        changed.set(i, {
+          order: untouched
+            ? sortWorks(pages[i], sort, stats, rankQuery).map((w) => w.pageTitle)
+            : kept.order,
+          final: true,
+        });
+      }
+    });
+    if (changed) setOrders(changed);
+  }, [rendered, orders, needsStats, pages, sort, stats, rankQuery]);
+
+  const noteInteraction = useCallback(() => {
+    lastInteraction.current = performance.now();
+  }, []);
+  // Cards get the same callbacks every render, so a new count redraws only its own card.
+  const openRef = useRef(onOpenWork);
+  openRef.current = onOpenWork;
+  const playRef = useRef(onPlayWork);
+  playRef.current = onPlayWork;
+  const openWork = useCallback((w: ImslpWorkSummary) => openRef.current(w), []);
+  const playWork = useCallback((w: ImslpWorkSummary) => playRef.current(w), []);
 
   const resultCount = pages.reduce((n, p) => n + p.length, 0);
   /** "pieces", "piano pieces", "violin pieces"… */
@@ -613,7 +717,12 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
       </div>
 
       {/* Results */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+      <div
+        className="min-h-0 flex-1 overflow-y-auto px-5 py-4"
+        onScroll={noteInteraction}
+        onPointerDown={noteInteraction}
+        onKeyDown={noteInteraction}
+      >
         {error && (
           <div className="mb-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">{error}</div>
         )}
@@ -680,6 +789,13 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
                 : `${resultCount}${next ? '+' : ''} works`}
               {` · ${rankingLabel}`}
             </p>
+            {dropped.length > 0 && !popular && (
+              <p className="mb-3 rounded-xl bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-muted)]">
+                Nothing on IMSLP matched {dropped.map((d) => `"${d}"`).join(' or ')}, so these
+                match the rest of your search. IMSLP only has music that's out of copyright, so
+                recent arrangements usually aren't there.
+              </p>
+            )}
             <div className="flex flex-col gap-4">
               {rendered.map((page, i) =>
                 page.ready ? (
@@ -693,8 +809,8 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
                         work={w}
                         stats={stats.get(w.pageTitle)}
                         statsSettled={stats.has(w.pageTitle)}
-                        onOpen={() => onOpenWork(w)}
-                        onPlay={() => onPlayWork(w)}
+                        onOpen={openWork}
+                        onPlay={playWork}
                       />
                     ))}
                   </div>
@@ -755,11 +871,17 @@ interface WorkCardProps {
   work: ImslpWorkSummary;
   stats: ImslpWorkStats | null | undefined;
   statsSettled: boolean;
-  onOpen: () => void;
-  onPlay: () => void;
+  onOpen: (work: ImslpWorkSummary) => void;
+  onPlay: (work: ImslpWorkSummary) => void;
 }
 
-const WorkCard: React.FC<WorkCardProps> = ({ work, stats, statsSettled, onOpen, onPlay }) => {
+const WorkCard = React.memo(function WorkCard({
+  work,
+  stats,
+  statsSettled,
+  onOpen,
+  onPlay,
+}: WorkCardProps) {
   const meta = workMetaLine(work);
   const editions = stats?.editionCount ?? work.scoreCount + work.arrangementCount;
   return (
@@ -767,7 +889,7 @@ const WorkCard: React.FC<WorkCardProps> = ({ work, stats, statsSettled, onOpen, 
       {work.thumbUrl && (
         <button
           type="button"
-          onClick={onPlay}
+          onClick={() => onPlay(work)}
           title="Play in Folio before importing"
           aria-label={`Play ${work.workTitle} in Folio`}
           className="absolute top-2 right-2 z-10 inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-fg)] shadow-md transition-opacity hover:opacity-90 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
@@ -778,7 +900,7 @@ const WorkCard: React.FC<WorkCardProps> = ({ work, stats, statsSettled, onOpen, 
       )}
       <button
         type="button"
-        onClick={onOpen}
+        onClick={() => onOpen(work)}
         className="flex w-full flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-left transition-[border-color] hover:border-[var(--accent)] focus-visible:border-[var(--accent)] focus-visible:outline-none"
       >
         <ScoreThumb
@@ -795,6 +917,14 @@ const WorkCard: React.FC<WorkCardProps> = ({ work, stats, statsSettled, onOpen, 
           {work.instrumentation && (
             <p className="truncate text-[11px] text-[var(--text-muted)] capitalize">
               {work.instrumentation}
+            </p>
+          )}
+          {work.matchNote && (
+            <p
+              className="line-clamp-2 text-[11px] leading-snug text-[var(--text-primary)] italic"
+              title={work.matchNote}
+            >
+              {work.matchNote}
             </p>
           )}
           <div className="mt-auto flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pt-1.5 text-[11px] text-[var(--text-muted)]">
@@ -831,4 +961,4 @@ const WorkCard: React.FC<WorkCardProps> = ({ work, stats, statsSettled, onOpen, 
       </button>
     </div>
   );
-};
+});

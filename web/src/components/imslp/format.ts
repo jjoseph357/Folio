@@ -74,7 +74,9 @@ export function queryTokens(query: string): string[] {
 /** How many query words appear in the work's title, composer, opus or alternative title. */
 function matchTier(w: ImslpWorkSummary, tokens: string[]): number {
   if (tokens.length === 0) return 0;
-  const hay = fold([w.workTitle, w.composer, w.opus, w.alternativeTitle].filter(Boolean).join(' '));
+  const hay = fold(
+    [w.workTitle, w.composer, w.opus, w.alternativeTitle, w.matchNote].filter(Boolean).join(' '),
+  );
   return tokens.reduce((n, t) => n + (hay.includes(t) ? 1 : 0), 0);
 }
 
