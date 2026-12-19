@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Layers, Loader2, Play, Search, Star, UserRound, X } from 'lucide-react';
+import { Download, Flame, Layers, Loader2, Play, Search, Star, UserRound, X } from 'lucide-react';
 import {
   fetchImslpStats,
   searchImslp,
@@ -51,6 +51,51 @@ const SUGGESTIONS: Array<{ label: string; q: string; by: ImslpSearchBy }> = [
 /** How long to wait for download stats before showing a page anyway. */
 const RANK_TIMEOUT_MS = 6000;
 
+// IMSLP has no list of its most downloaded works, so "Popular piano pieces" gathers the
+// most-edited solo piano works of the composers pianists play most (IMSLP category names),
+// then ranks them by their real download counts.
+const POPULAR_PIANO_COMPOSERS = [
+  'Chopin, Frédéric',
+  'Beethoven, Ludwig van',
+  'Bach, Johann Sebastian',
+  'Mozart, Wolfgang Amadeus',
+  'Debussy, Claude',
+  'Liszt, Franz',
+  'Schumann, Robert',
+  'Schubert, Franz',
+  'Rachmaninoff, Sergei',
+  'Satie, Erik',
+  'Grieg, Edvard',
+  'Mendelssohn, Felix',
+  'Brahms, Johannes',
+  'Scarlatti, Domenico',
+  'Haydn, Joseph',
+  'Tchaikovsky, Pyotr',
+  'Joplin, Scott',
+  'Ravel, Maurice',
+  'Clementi, Muzio',
+  'Burgmüller, Friedrich',
+  'Scriabin, Aleksandr',
+  'Mussorgsky, Modest',
+  'Albéniz, Isaac',
+  'Schumann, Clara',
+];
+/** Works taken from each composer per page of popular pieces. */
+const POPULAR_PER_ROUND = 2;
+const POPULAR_AT_ONCE = 6;
+/** Popular pieces wait longer for their download counts: the ranking is the point. */
+const POPULAR_RANK_TIMEOUT_MS = 12000;
+
+const NOT_SOLO =
+  /orchestra|violin|viola|cello|flute|oboe|clarinet|bassoon|horn|trumpet|trombone|voice|soprano|alto|tenor|baritone|bass\b|choir|chorus|strings|quartet|quintet|trio|ensemble|organ|harp\b|guitar|\band\b|&|\+|,/;
+
+/** Solo piano (two or four hands), not a concerto, song or chamber piece. */
+function isSoloPiano(w: ImslpWorkSummary): boolean {
+  const instr = (w.instrumentation ?? '').toLowerCase().trim();
+  if (!/^(solo )?(piano|keyboard)\b/.test(instr)) return false;
+  return !NOT_SOLO.test(instr.replace(/^piano\s*\(?\s*(4|four)[ -]hands\)?/, 'piano'));
+}
+
 const selectClass =
   'h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs font-medium text-[var(--text-primary)] outline-none focus:border-[var(--accent)]';
 
@@ -76,6 +121,17 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
 
   const requestId = useRef(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  /** Showing popular piano pieces rather than a search. */
+  const [popular, setPopular] = useState(false);
+  const [popularProgress, setPopularProgress] = useState(0);
+  const popularPool = useRef<ImslpWorkSummary[][]>([]);
+  const popularRound = useRef(0);
+  const popularAbort = useRef<AbortController | null>(null);
+  /** `popular` for callbacks made before the next render. */
+  const popularRef = useRef(false);
+  popularRef.current = popular;
+
+  useEffect(() => () => popularAbort.current?.abort(), []);
 
   const loadStatsFor = useCallback((works: ImslpWorkSummary[], pageIndex: number, rid: number) => {
     for (const w of works) {
@@ -88,11 +144,85 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
         });
       });
     }
-    window.setTimeout(() => {
-      if (requestId.current !== rid) return;
-      setTimedOutPages((prev) => new Set(prev).add(pageIndex));
-    }, RANK_TIMEOUT_MS);
+    window.setTimeout(
+      () => {
+        if (requestId.current !== rid) return;
+        setTimedOutPages((prev) => new Set(prev).add(pageIndex));
+      },
+      popularRef.current ? POPULAR_RANK_TIMEOUT_MS : RANK_TIMEOUT_MS,
+    );
   }, []);
+  /** The next few works of every composer, skipping any already shown. */
+  const takePopularRound = (shown: Set<string>): ImslpWorkSummary[] => {
+    const r = popularRound.current++;
+    const out: ImslpWorkSummary[] = [];
+    for (const list of popularPool.current) {
+      for (const w of list.slice(r * POPULAR_PER_ROUND, (r + 1) * POPULAR_PER_ROUND)) {
+        if (shown.has(w.pageTitle)) continue;
+        shown.add(w.pageTitle);
+        out.push(w);
+      }
+    }
+    return out;
+  };
+  const popularHasMore = () =>
+    popularPool.current.some((list) => list.length > popularRound.current * POPULAR_PER_ROUND);
+
+  const runPopular = async () => {
+    popularAbort.current?.abort();
+    const abort = new AbortController();
+    popularAbort.current = abort;
+    const rid = ++requestId.current;
+    setPopular(true);
+    popularRef.current = true;
+    setLoading(true);
+    setError(null);
+    setPages([]);
+    setTimedOutPages(new Set());
+    setNext(null);
+    setSubmittedQuery('');
+    setComposers([]);
+    setComposer(null);
+    setTotal(null);
+    setPopularProgress(0);
+
+    const lists: ImslpWorkSummary[][] = POPULAR_PIANO_COMPOSERS.map(() => []);
+    let nextIndex = 0;
+    let done = 0;
+    const worker = async () => {
+      while (nextIndex < POPULAR_PIANO_COMPOSERS.length && !abort.signal.aborted) {
+        const k = nextIndex++;
+        try {
+          const res = await searchImslp(
+            {
+              q: '',
+              by: 'composer',
+              composer: POPULAR_PIANO_COMPOSERS[k],
+              instrument: 'piano',
+              order: 'popular',
+            },
+            abort.signal,
+          );
+          lists[k] = res.results.filter(isSoloPiano);
+        } catch {
+          // One composer missing still leaves the others.
+        }
+        done++;
+        if (requestId.current === rid) setPopularProgress(done);
+      }
+    };
+    await Promise.all(Array.from({ length: POPULAR_AT_ONCE }, worker));
+    if (requestId.current !== rid) return;
+
+    popularPool.current = lists;
+    popularRound.current = 0;
+    const first = takePopularRound(new Set());
+    setPages(first.length > 0 ? [first] : []);
+    setNext(popularHasMore() ? { q: '', offset: popularRound.current } : null);
+    if (first.length === 0) setError("Couldn't reach IMSLP just now. Try again in a moment.");
+    setLoading(false);
+    loadStatsFor(first, 0, rid);
+  };
 
   interface RunArgs {
     q?: string;
@@ -110,6 +240,9 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
       const mode = args.by ?? by;
       const comp = args.composer !== undefined ? args.composer : null;
       if (!q && !comp) return;
+      popularAbort.current?.abort();
+      setPopular(false);
+      popularRef.current = false;
       const rid = ++requestId.current;
       setLoading(true);
       setError(null);
@@ -154,6 +287,14 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
   const loadMore = async () => {
     if (!next || loadingMore) return;
     const rid = requestId.current;
+    if (popular) {
+      const fresh = takePopularRound(new Set(pages.flat().map((w) => w.pageTitle)));
+      const pageIndex = pages.length;
+      if (fresh.length > 0) setPages((prev) => [...prev, fresh]);
+      setNext(popularHasMore() ? { q: '', offset: popularRound.current } : null);
+      loadStatsFor(fresh, pageIndex, rid);
+      return;
+    }
     setLoadingMore(true);
     try {
       const res = await searchImslp({
@@ -183,7 +324,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
     }
   };
 
-  const hasSearched = submittedQuery.length > 0 || composer !== null;
+  const hasSearched = submittedQuery.length > 0 || composer !== null || popular;
 
   // Re-run the server search when a filter or the search mode changes.
   const changeMode = (mode: ImslpSearchBy) => {
@@ -284,6 +425,21 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            onClick={runPopular}
+            aria-pressed={popular}
+            title="Well-known solo piano pieces, ranked by IMSLP downloads"
+            className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-semibold transition-colors ${
+              popular
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-85'
+            }`}
+          >
+            <Flame className="h-3.5 w-3.5" />
+            Popular
+          </button>
 
           <select
             aria-label="Instrument"
@@ -393,7 +549,13 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
         )}
 
         {loading ? (
-          <ResultsSkeleton label="Searching IMSLP…" />
+          <ResultsSkeleton
+            label={
+              popular
+                ? `Finding popular piano pieces… ${popularProgress}/${POPULAR_PIANO_COMPOSERS.length} composers`
+                : 'Searching IMSLP…'
+            }
+          />
         ) : resultCount === 0 ? (
           <div className="flex flex-col items-center justify-center gap-3 py-14 text-center text-xs text-[var(--text-muted)]">
             <p className="max-w-sm">
@@ -405,6 +567,16 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
                     }. Try fewer words, another mode, or clearing filters.`
                 : 'Search over 200,000 public-domain works on IMSLP. Results are ranked by real downloads and ratings, with a preview of each score.'}
             </p>
+            {!hasSearched && (
+              <button
+                type="button"
+                onClick={runPopular}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90 active:scale-95"
+              >
+                <Flame className="h-3.5 w-3.5" />
+                Popular piano pieces
+              </button>
+            )}
             {!hasSearched && (
               <div className="flex max-w-md flex-wrap justify-center gap-1.5">
                 {SUGGESTIONS.map((s) => (
@@ -427,7 +599,9 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
         ) : (
           <>
             <p className="mb-3 text-[11px] font-medium text-[var(--text-muted)]">
-              {by === 'composer' && composer
+              {popular
+                ? `Popular solo piano pieces · ${resultCount} works by well-known piano composers`
+                : by === 'composer' && composer
                 ? `${composer.name} · ${formatCount(total ?? composer.workCount)} works${
                     within ? ` matching "${within}"` : ''
                   }`
