@@ -807,6 +807,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   return (
     <div
       ref={containerRef}
+      data-page={pageNumber}
       style={{ width: `${fitWidth}px`, height: `${fitHeight}px` }}
       className={`relative shrink-0 overflow-hidden bg-[#fcfbf7] ${
         spreadPosition === 'single'

@@ -209,6 +209,15 @@ html.folio-covered .score-card {
 
 /* The star on the selection bar's Favorite button, the moment it fills: one short pop
    (a transform, so it stays off the main thread). */
+@keyframes autoscroll-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
 @keyframes fav-pop {
   0% {
     transform: scale(1);

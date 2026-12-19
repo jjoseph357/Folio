@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   ChevronLeft,
@@ -10,12 +10,18 @@ import {
   Maximize2,
   Mic,
   Minimize2,
+  Minus,
   Palette,
+  Pause,
+  Play,
+  Plus,
   RotateCcw,
+  ScrollText,
   Share2,
   SlidersHorizontal,
   Star,
   Timer,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -75,6 +81,36 @@ import { ScoreInfoModal } from './ScoreInfoModal';
 import { MetronomePanel } from './MetronomePanel';
 import { PageOverviewModal } from './PageOverviewModal';
 import { safeUuid } from '../utils/uuid';
+
+/** Half-page turns on or off; one setting for every score. */
+const HALF_PAGE_KEY = 'folio-half-page-v1';
+
+/** Auto-scroll pace (seconds per page), kept per score. */
+const AUTO_PACE_KEY = 'folio-autoscroll-v1';
+const AUTO_PACE_DEFAULT = 30;
+function readAutoPace(scoreId: string): number {
+  try {
+    const all = JSON.parse(localStorage.getItem(AUTO_PACE_KEY) || '{}') as Record<string, number>;
+    const v = all[scoreId];
+    return typeof v === 'number' && v >= 3 && v <= 600 ? v : AUTO_PACE_DEFAULT;
+  } catch {
+    return AUTO_PACE_DEFAULT;
+  }
+}
+function saveAutoPace(scoreId: string, secs: number) {
+  try {
+    const all = JSON.parse(localStorage.getItem(AUTO_PACE_KEY) || '{}') as Record<string, number>;
+    all[scoreId] = secs;
+    localStorage.setItem(AUTO_PACE_KEY, JSON.stringify(all));
+  } catch {
+    /* private mode: the pace lasts for this visit */
+  }
+}
+/** Finer steps for fast paces, coarser for slow ones. */
+function autoPaceStep(secs: number, up: boolean): number {
+  const step = (up ? secs : secs - 1) < 20 ? 1 : (up ? secs : secs - 1) < 60 ? 5 : 15;
+  return Math.min(600, Math.max(3, up ? secs + step : secs - step));
+}
 
 interface ReaderViewProps {
   score: ScoreRecord;
@@ -159,6 +195,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [cursor, setCursor] = useState(score.lastCursor || 0);
   const [focusMode, setFocusMode] = useState(false);
   const [wakeLockActive, setWakeLockActive] = useState(false);
+  const [autoRunning, setAutoRunning] = useState(false);
 
   // Zoom & Pan state (works seamlessly for both reading and precision Apple Pencil annotations)
   const [zoom, setZoom] = useState(1);
@@ -470,7 +507,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const nav = navigator as Navigator & {
       wakeLock?: { request(type: 'screen'): Promise<WakeLockSentinel> };
     };
-    if (wakeLockActive && nav.wakeLock) {
+    // Auto-scroll keeps the screen on while it runs, without changing the setting.
+    if ((wakeLockActive || autoRunning) && nav.wakeLock) {
       nav.wakeLock
         .request('screen')
         .then((s) => {
@@ -483,7 +521,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       active = false;
       sentinel?.release().catch(() => undefined);
     };
-  }, [wakeLockActive]);
+  }, [wakeLockActive, autoRunning]);
 
   // Safe normalized layout enforcing flipStep <= pagesPerView
   const safeLayout = useMemo<LayoutConfig>(
@@ -697,13 +735,125 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     pageMaxH,
   ]);
 
+  // Half-page turns (one setting for every score, used with 1 page on screen): a turn
+  // first shows the top half of the next page over the bottom half of this one, so
+  // the end of this page and the start of the next are in view together; the
+  // second turn shows the whole next page. Refs keep fast repeated taps in step.
+  const [halfPagePref, setHalfPagePref] = useState(() => {
+    try {
+      return localStorage.getItem(HALF_PAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const halfActive = halfPagePref && safeLayout.pagesPerView === 1;
+  const [splitAt, setSplitAt] = useState<number | null>(null);
+  const splitRef = useRef<number | null>(null);
+  const liveCursorRef = useRef(spread.cursor);
+  useEffect(() => {
+    liveCursorRef.current = spread.cursor;
+    // Any other move (a jump, the overview, a link) shows the whole page.
+    if (splitRef.current !== null && splitRef.current !== spread.cursor) {
+      splitRef.current = null;
+      setSplitAt(null);
+    }
+  }, [spread.cursor]);
+  const showSplit = halfActive && splitAt === spread.cursor;
+  const splitNextPage = useMemo(() => {
+    if (!showSplit) return null;
+    const nxt = stepForward(score.pageCount, safeLayout, spread.cursor);
+    if (nxt === spread.cursor) return null;
+    return visibleSpread(score.pageCount, safeLayout, nxt).slots[0]?.pageNumber ?? null;
+  }, [showSplit, score.pageCount, safeLayout, spread.cursor]);
+
+  const handleHalfPageChange = useCallback((on: boolean) => {
+    setHalfPagePref(on);
+    try {
+      localStorage.setItem(HALF_PAGE_KEY, on ? '1' : '0');
+    } catch {
+      /* private mode: the setting lasts for this visit */
+    }
+    if (!on) {
+      splitRef.current = null;
+      setSplitAt(null);
+    }
+  }, []);
+
   const goNext = useCallback(() => {
-    setCursor((c) => stepForward(score.pageCount, safeLayout, c));
-  }, [score.pageCount, safeLayout]);
+    if (!halfActive) {
+      setCursor((c) => stepForward(score.pageCount, safeLayout, c));
+      return;
+    }
+    const c = liveCursorRef.current;
+    const nxt = stepForward(score.pageCount, safeLayout, c);
+    if (nxt === c) return;
+    if (splitRef.current !== c) {
+      splitRef.current = c;
+      setSplitAt(c);
+      return;
+    }
+    splitRef.current = null;
+    setSplitAt(null);
+    liveCursorRef.current = nxt;
+    setCursor(nxt);
+  }, [halfActive, score.pageCount, safeLayout]);
 
   const goPrev = useCallback(() => {
-    setCursor((c) => stepBackward(score.pageCount, safeLayout, c));
-  }, [score.pageCount, safeLayout]);
+    if (!halfActive) {
+      setCursor((c) => stepBackward(score.pageCount, safeLayout, c));
+      return;
+    }
+    const c = liveCursorRef.current;
+    if (splitRef.current === c) {
+      splitRef.current = null;
+      setSplitAt(null);
+      return;
+    }
+    const prev = stepBackward(score.pageCount, safeLayout, c);
+    if (prev === c) return;
+    splitRef.current = prev;
+    setSplitAt(prev);
+    liveCursorRef.current = prev;
+    setCursor(prev);
+  }, [halfActive, score.pageCount, safeLayout]);
+
+  // Auto-scroll: turns at a steady pace (half a page per step with half-page turns).
+  // One timer per step, restarted by any turn, so a manual turn resets the count.
+  const [autoOpen, setAutoOpen] = useState(false);
+  const [autoSecs, setAutoSecs] = useState(() => readAutoPace(score.id));
+  useEffect(() => {
+    setAutoSecs(readAutoPace(score.id));
+    setAutoRunning(false);
+  }, [score.id]);
+  const autoStepMs = Math.round((autoSecs * 1000) / (halfActive ? 2 : 1));
+  const changeAutoPace = useCallback(
+    (up: boolean) => {
+      setAutoSecs((v) => {
+        const next = autoPaceStep(v, up);
+        saveAutoPace(score.id, next);
+        return next;
+      });
+    },
+    [score.id],
+  );
+  useEffect(() => {
+    if (!autoRunning) return;
+    if (!spread.canNext) {
+      setAutoRunning(false);
+      return;
+    }
+    const t = window.setTimeout(goNext, autoStepMs);
+    return () => window.clearTimeout(t);
+  }, [autoRunning, spread.canNext, spread.cursor, splitAt, autoStepMs, goNext]);
+  useEffect(() => {
+    if (!autoRunning) return;
+    // Hidden tab or locked screen: stop rather than turn pages nobody sees.
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') setAutoRunning(false);
+    };
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
+  }, [autoRunning]);
 
   const flashHandsFree = useCallback((text: string) => {
     setHandsFreeBadge(text);
@@ -1840,6 +1990,31 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
             <button
               type="button"
+              onClick={() => {
+                if (autoOpen) {
+                  setAutoRunning(false);
+                  setAutoOpen(false);
+                } else {
+                  setAutoOpen(true);
+                }
+              }}
+              title="Auto-Scroll"
+              aria-label="Auto-Scroll"
+              aria-pressed={autoOpen}
+              className={`flex h-8 items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors ${
+                autoRunning
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : autoOpen
+                    ? 'bg-[var(--bg-elevated)] ring-1 ring-[var(--accent)]'
+                    : 'hover:bg-[var(--bg-elevated)]'
+              }`}
+            >
+              <ScrollText className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Auto-Scroll</span>
+            </button>
+
+            <button
+              type="button"
               {...touchHintProps('Keep Screen Awake')}
               onClick={() =>
                 setWakeLockActive((v) => {
@@ -2038,20 +2213,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               hasLiveScale ? 'will-change-transform' : ''
             } ${safeLayout.orientation === 'vertical' ? 'flex-col' : 'flex-row'}`}
           >
-            {spread.slots.map((slot, slotIdx) => {
-              const spreadPosition =
-                visibleCount === 1
-                  ? 'single'
-                  : slotIdx === 0
-                    ? 'first'
-                    : slotIdx === visibleCount - 1
-                      ? 'last'
-                      : 'middle';
-              return (
+            {(() => {
+              const renderPage = (
+                pageNumber: number,
+                spreadPosition: 'single' | 'first' | 'middle' | 'last',
+              ) => (
               <PageCanvas
-                key={slotIdx}
-                pageNumber={slot.pageNumber}
-                previewSrc={slot.pageNumber === 1 ? firstPagePicture : undefined}
+                                pageNumber={pageNumber}
+                previewSrc={pageNumber === 1 ? firstPagePicture : undefined}
                 engine={engine}
                 docReady={docReady}
                 targetCssWidth={pageTargetW}
@@ -2072,18 +2241,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 pencilOnly={pencilOnly}
                 activeSticker={activeSticker}
                 strokes={score.annotations.strokes.filter(
-                  (s) => s.page === slot.pageNumber,
+                  (s) => s.page === pageNumber,
                 )}
                 stickers={score.annotations.stickers.filter(
-                  (s) => s.page === slot.pageNumber,
+                  (s) => s.page === pageNumber,
                 )}
                 textLabels={(score.annotations.textLabels ?? []).filter(
-                  (t) => t.page === slot.pageNumber,
+                  (t) => t.page === pageNumber,
                 )}
                 jumpMarkers={score.jumpMarkers.filter(
-                  (m) => m.sourcePage === slot.pageNumber,
+                  (m) => m.sourcePage === pageNumber,
                 )}
-                isHighlighted={highlightedPage === slot.pageNumber}
+                isHighlighted={highlightedPage === pageNumber}
                 onAddStroke={handleAddStroke}
                 onReplacePageStrokes={handleReplacePageStrokes}
                 onAddSticker={handleAddSticker}
@@ -2110,7 +2279,53 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 onMoveJump={handleMoveJump}
               />
               );
-            })}
+              if (halfActive && visibleCount === 1 && spread.slots[0]) {
+                // Both pages are siblings keyed by page number, so the page shown in
+                // the top half stays mounted (already drawn) when it becomes the
+                // whole page on the next turn.
+                const current = spread.slots[0].pageNumber;
+                const split = splitNextPage !== null;
+                return (
+                  <div className="relative">
+                    <div
+                      key={current}
+                      style={split ? { clipPath: 'inset(50% 0 0 0)' } : undefined}
+                    >
+                      {renderPage(current, 'single')}
+                    </div>
+                    {split && (
+                      <div
+                        key={splitNextPage}
+                        className="absolute inset-0 flex items-center justify-center"
+                        style={{ clipPath: 'inset(0 0 50% 0)' }}
+                      >
+                        {renderPage(splitNextPage, 'single')}
+                      </div>
+                    )}
+                    {split && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-0 top-1/2 z-10 h-0.5 -translate-y-1/2 bg-[var(--accent)]/60"
+                      />
+                    )}
+                  </div>
+                );
+              }
+              return spread.slots.map((slot, slotIdx) => (
+                <Fragment key={slotIdx}>
+                  {renderPage(
+                    slot.pageNumber,
+                    visibleCount === 1
+                      ? 'single'
+                      : slotIdx === 0
+                        ? 'first'
+                        : slotIdx === visibleCount - 1
+                          ? 'last'
+                          : 'middle',
+                  )}
+                </Fragment>
+              ));
+            })()}
           </div>
           );
         })()}
@@ -2183,6 +2398,79 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         {hintPill && !handsFreeBadge && (
           <div className="pointer-events-none absolute top-3 left-1/2 z-40 max-w-[90vw] -translate-x-1/2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-1.5 text-center text-xs font-semibold text-[var(--text-primary)] shadow-xl">
             {hintPill}
+          </div>
+        )}
+
+        {autoOpen && (
+          <div
+            role="group"
+            aria-label="Auto-scroll"
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
+            className="absolute top-3 left-3 z-30 flex items-center gap-0.5 overflow-hidden rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-primary)] shadow-lg"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                if (!autoRunning && !spread.canNext) {
+                  flashHint('Already on the last page');
+                  return;
+                }
+                setAutoRunning((v) => !v);
+              }}
+              aria-label={autoRunning ? 'Pause auto-scroll' : 'Start auto-scroll'}
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] active:scale-95 pointer-coarse:h-11 pointer-coarse:w-11"
+            >
+              {autoRunning ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => changeAutoPace(false)}
+              disabled={autoSecs <= 3}
+              aria-label="Faster"
+              title="Faster"
+              className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)] disabled:opacity-35 pointer-coarse:h-11 pointer-coarse:w-11"
+            >
+              <Minus className="h-4 w-4" />
+            </button>
+            <span
+              aria-live="polite"
+              className="min-w-[4.75rem] text-center text-xs font-semibold tabular-nums"
+              title="Time for each page"
+            >
+              {autoSecs} s / page
+            </span>
+            <button
+              type="button"
+              onClick={() => changeAutoPace(true)}
+              disabled={autoSecs >= 600}
+              aria-label="Slower"
+              title="Slower"
+              className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)] disabled:opacity-35 pointer-coarse:h-11 pointer-coarse:w-11"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAutoRunning(false);
+                setAutoOpen(false);
+              }}
+              aria-label="Close auto-scroll"
+              className="flex h-9 w-9 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] pointer-coarse:h-11 pointer-coarse:w-11"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            {/* Time to the next turn; a transform-only animation, so it costs no layout or paint. */}
+            {autoRunning && spread.canNext && (
+              <div
+                key={`${spread.cursor}-${splitAt}-${autoStepMs}`}
+                aria-hidden="true"
+                className="absolute inset-x-3 bottom-0 h-0.5 origin-left rounded-full bg-[var(--accent)]"
+                style={{ animation: `autoscroll-progress ${autoStepMs}ms linear forwards` }}
+              />
+            )}
           </div>
         )}
 
@@ -2478,6 +2766,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         annotationsVisible={score.annotationsVisible}
         engine={engine}
         onChange={handleLayoutChange}
+        halfPage={halfPagePref}
+        onHalfPageChange={handleHalfPageChange}
         onClose={() => setLayoutOpen(false)}
       />
 

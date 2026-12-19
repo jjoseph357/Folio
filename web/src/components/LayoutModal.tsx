@@ -7,6 +7,7 @@ import {
   Plus,
   RotateCcw,
   Rows2,
+  Square,
   X,
 } from 'lucide-react';
 import type { PdfRenderEngine } from '../engine/pdfRenderer';
@@ -26,6 +27,9 @@ interface LayoutModalProps {
   annotationsVisible: boolean;
   engine: PdfRenderEngine | null;
   onChange: (next: LayoutConfig) => void;
+  /** Half-page turns (a setting for every score; only with one page on screen). */
+  halfPage: boolean;
+  onHalfPageChange: (on: boolean) => void;
   onClose: () => void;
 }
 
@@ -45,6 +49,8 @@ export const LayoutModal: React.FC<LayoutModalProps> = ({
   annotationsVisible,
   engine,
   onChange,
+  halfPage,
+  onHalfPageChange,
   onClose,
 }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -423,6 +429,41 @@ export const LayoutModal: React.FC<LayoutModalProps> = ({
                   Stack
                 </button>
               </div>
+            </div>
+          </div>
+
+          {/* Half-page turns: the screen first shows the top of the next page over the
+              bottom of this one, so the end of a page and the start of the next are both
+              in view while you play across the turn. */}
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <span className="text-xs font-medium text-[var(--text-muted)]">Turn By</span>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                {layout.pagesPerView === 1
+                  ? halfPage
+                    ? 'Each turn shows the next page’s top half first, then the whole page'
+                    : 'Each turn shows the whole next page'
+                  : 'Half-page turns work with 1 page on screen'}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 sm:max-w-sm">
+              {([false, true] as const).map((on) => (
+                <button
+                  key={String(on)}
+                  type="button"
+                  aria-pressed={halfPage === on}
+                  disabled={layout.pagesPerView !== 1 && on}
+                  onClick={() => onHalfPageChange(on)}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-colors disabled:opacity-40 ${
+                    halfPage === on && (layout.pagesPerView === 1 || !on)
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'bg-[var(--bg-elevated)] hover:opacity-85'
+                  }`}
+                >
+                  {on ? <Rows2 className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
+                  {on ? 'Half Page' : 'Whole Page'}
+                </button>
+              ))}
             </div>
           </div>
 
