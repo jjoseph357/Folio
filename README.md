@@ -1,45 +1,48 @@
-# Folio — Rust-Powered Sheet Music Reader
+# Folio
 
-A fast, low-battery, offline-first sheet music app built with a shared **Rust core (`folio-core`)** compiled to **WebAssembly (`folio-wasm`)**, a lightweight **Rust server (`folio-server`)** for IMSLP & Friends/Sharing, and an installable **PWA frontend** designed for iPad Pro 12.9" (Apple Pencil) and every desktop/mobile device.
+A sheet music reader that runs in the browser and installs as an app on iPad, phones and computers. Scores live on your device and work offline. Live at <https://jjoseph357.github.io/Folio/>.
 
-## Architecture
+## What it does
 
-- **`crates/folio-core`**: Pure Rust engine (reusable by WebAssembly and a future Tauri v2 native shell):
-  - `navigation`: Multi-page spreads (`1–4` pages on screen), capped `flipStep` (`1..=pagesPerView`), horizontal/vertical spreads, custom repeat/flip-order timelines, and `D.S.`/`D.C.`/`Coda` jump resolution.
-  - `prefetch`: Priority pre-render scheduler caching visible spreads, next/previous turns, **and** jump target pages.
-  - `ink`: Ramer-Douglas-Peucker stroke simplification, Catmull-Rom curve smoothing, and AABB + segment-distance eraser hit-testing.
-  - `pdf_engine`: Image(s) → PDF compilation, lossless vector annotation PDF export (with real PDF Multiply highlighters and optional flip-order flattening), and demo score generation.
-- **`crates/folio-wasm`**: `wasm-bindgen` bridge compiling `folio-core` to WebAssembly.
-- **`crates/folio-server`**: Axum + WebSocket Rust server (port `3001`) powering:
-  - CORS-free **IMSLP search & direct PDF download** (`/api/imslp/*`)
-  - **Friends list & live "Currently Playing" presence** (`/api/profile`, `/api/friends`, `/ws`)
-  - **Direct in-app score sharing** with preserved annotations, jump buttons, flip timeline, and tags (`/api/shares/*`)
-- **`web/`**: Vite + React + TypeScript + Tailwind CSS v4 PWA featuring:
-  - Bulletproof PDF.js multi-PDF & image batch upload + prominent 440px Retina sheet music thumbnails
-  - Configurable **Recently Played** cache, one-tap **Favorites**, **Playlists**, rich metadata (`composer`, `arranger`, `artist`, `instrumentation`, `tags`, dates), and multi-field search/sort
-  - **Visual Custom Flip Order Timeline** with miniature page thumbnails, drag-and-drop reordering, and one-tap page duplication for repeats
-  - **Hands-Free Page Turning**: On-device low-battery **Camera gestures** (12 fps) and **Microphone** (offline Tap/Sound Peak + Voice commands)
-  - **Google Drive & Dropbox** client-side OAuth 2.0 import & PDF export
+- **Reading.** One to four pages on screen, side by side or stacked; turn one page or a whole spread at a time. **Half-page turns** (with one page on screen) show the top of the next page over the bottom of this one, so you can read across the turn. **Auto-scroll** turns at a pace you set for each score.
+- **Repeats.** A custom page order for repeats, plus tappable D.S., D.C. and Coda jump buttons on the page.
+- **Hands-free turning** with the camera (tilt your head, look left or right, or blink) or the microphone (a passage you play, a spoken phrase, or a loud sound). It all runs on the device.
+- **Markings.** Pen, highlighter and eraser with Apple Pencil pressure and palm rejection, stickers and text. Export to PDF with the markings.
+- **Library.** Favorites, playlists, tags, composer grouping, sorting, accent-insensitive search, duplicate detection, and a metronome with practice notes.
+- **IMSLP.** Search the public-domain library and import a score in a few taps. On iPad and iPhone, the Share sheet can also send downloads straight to Folio.
+- **Friends.** Share scores with markings intact, and see what friends are playing.
+- **Import and backup.** PDFs and images, Google Drive and Dropbox, and backup files you can restore on another device.
 
-## Quick Start
+## Limits
+
+- **No automatic sync between devices.** To move a library, export a backup and restore it on the other device, or share scores with a friend code.
+- **On iPad it is a web app, not an App Store app.** Use Safari's **Share → Add to Home Screen**. The Home Screen app keeps its own storage, apart from Safari, so back up before you delete it. iPadOS may also clear website data when the device runs low on space, so keep a recent backup.
+- **IMSLP.** Some files sit behind IMSLP's own checks. Folio opens those on IMSLP and doesn't get around them.
+- **Tests** cover the pure logic: the TypeScript unit tests and the Rust core's tests. Most of the interface is tested by hand.
+
+## How it is built
+
+- **`web/`**: the app. React, TypeScript, Vite and Tailwind CSS, as an installable PWA. PDF.js draws the pages.
+- **`crates/folio-core`**: the Rust core, compiled to WebAssembly via **`crates/folio-wasm`**. It handles page spreads and turns, the repeat order and D.S./D.C./Coda jumps, the order in which pages are drawn ahead of time, smoothing and erasing ink strokes, and building PDFs from images and markings.
+- **`worker/`**: the API that the live site uses. It runs on Cloudflare Workers with a D1 database and handles IMSLP search, friends, presence, sharing and the Share-sheet drop box.
+- **`crates/folio-server`**: an older Rust (Axum) version of the API for local development. `npm run dev` proxies `/api` to it on port 3001.
+
+## Development
 
 ```powershell
-# 1. Run all Rust tests (core + server)
+# Rust core tests
 cargo test -p folio-core -p folio-server
 
-# 2. Build the Rust WebAssembly engine (only needed after editing crates/folio-core or folio-wasm)
+# Rebuild the WebAssembly engine (only after changing crates/folio-core or folio-wasm)
 .\scripts\build-wasm.ps1
 
-# 3. Start the Rust backend server (IMSLP + Friends + Score Sharing) on :3001
-cargo run -p folio-server
-
-# 4. Start the PWA frontend (in a second terminal; proxied to :3001 and exposed to LAN for iPad)
+# Web app: unit tests, then the dev server (open it from an iPad on the same network)
 cd web
 npm install
+npm test
 npm run dev
 ```
 
-## Installing on iPad Pro (or Any Device)
+To work against the Cloudflare API locally, run `npx wrangler dev` in `worker/` and build the app with `VITE_API_BASE=http://127.0.0.1:8787`.
 
-1. Open the app URL in Safari on your iPad Pro.
-2. Tap **Share → Add to Home Screen** for a full-screen, offline-capable standalone app with Apple Pencil pressure, palm rejection, and zero idle battery drain.
+Every push to `main` runs the unit tests, builds the app and deploys it to GitHub Pages.
