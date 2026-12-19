@@ -50,6 +50,7 @@ import {
   fetchSharedScore,
   getLocalIdentity,
   loadFriendNotes,
+  migrateFriendNotes,
   openSocialWebSocket,
   syncProfile,
   updateLivePresence,
@@ -274,6 +275,7 @@ export const App: React.FC = () => {
     try {
       const data = await fetchFriendsAndInbox(targetId);
       if (!data) return; // nothing new
+      if (data.friends.some((f) => f.userId.startsWith('p_'))) await migrateFriendNotes();
       setFriendsList(data.friends);
       setInbox(data.inbox);
     } catch {
@@ -335,6 +337,7 @@ export const App: React.FC = () => {
         if (cancelled || !res) return true;
         // Most checks find nothing new: leave the app alone then, so nothing redraws. Friends
         // live in their own store, so a friend's page turns never redraw the open score.
+        if (res.friends.some((f) => f.userId.startsWith('p_'))) await migrateFriendNotes();
         setFriendsList(res.friends);
         const inboxJson = JSON.stringify(res.inbox);
         if (inboxJson !== lastInboxJson) {

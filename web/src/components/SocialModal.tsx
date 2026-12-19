@@ -11,6 +11,7 @@ import {
   Loader2,
   Music2,
   Pencil,
+  RefreshCw,
   StickyNote,
   UserMinus,
   UserPlus,
@@ -23,14 +24,19 @@ import {
   addFriendByCode,
   dismissSharedScore,
   fetchSharedScore,
+  FRIEND_NOTES_MOVED,
   loadFriendNotes,
   removeFriend,
   saveFriendNote,
+  requestNewFriendCode,
   syncProfile,
   type FriendView,
   type LocalIdentity,
   type PlayingStatus,
   type SharedScoreMeta,
+  PRESENCE_DOT,
+  PRESENCE_LABEL,
+  presenceOf,
 } from '../services/socialClient';
 import { formatBackupBytes } from '../services/libraryBackup';
 import { FriendListFooter, FriendSearchBox, friendRowStyle, useFriendList } from './FriendList';
@@ -124,6 +130,8 @@ export const SocialModal: React.FC<SocialModalProps> = ({
   }, [friends, removedIds]);
   const list = useFriendList(shownFriends, open, friendNotes);
   const [showQr, setShowQr] = useState(false);
+  const [confirmNewCode, setConfirmNewCode] = useState(false);
+  const [newCodeBusy, setNewCodeBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [adding, setAdding] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
@@ -134,6 +142,14 @@ export const SocialModal: React.FC<SocialModalProps> = ({
     if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current);
     statusTimerRef.current = window.setTimeout(() => setStatusMsg(null), 3500);
   };
+
+  // Notes kept under old ids move once after the update; show them if this window is open then.
+  useEffect(() => {
+    if (!open) return;
+    const reload = () => setFriendNotes(loadFriendNotes());
+    window.addEventListener(FRIEND_NOTES_MOVED, reload);
+    return () => window.removeEventListener(FRIEND_NOTES_MOVED, reload);
+  }, [open]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -193,6 +209,21 @@ export const SocialModal: React.FC<SocialModalProps> = ({
     }
   };
 
+  const handleNewCode = async () => {
+    setError(null);
+    setNewCodeBusy(true);
+    try {
+      const next = await requestNewFriendCode(identity);
+      onIdentityUpdated(next);
+      setConfirmNewCode(false);
+      flashStatus(`Your new friend code is ${next.friendCode}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not make a new code');
+    } finally {
+      setNewCodeBusy(false);
+    }
+  };
+
   const handleStartEditNote = (friend: FriendView) => {
     setEditingNoteId(friend.userId);
     setNoteDraft(friendNotes[friend.userId] ?? '');
@@ -227,7 +258,7 @@ export const SocialModal: React.FC<SocialModalProps> = ({
     setError(null);
     const code = parseFriendCode(text);
     if (!code) {
-      setError("That doesn't look like a friend code. They look like FOLIO-7K4M.");
+      setError("That doesn't look like a friend code. They look like FOLIO-7K4M-Q2HD.");
       return false;
     }
     if (code === identity.friendCode.toUpperCase()) {
@@ -427,6 +458,47 @@ export const SocialModal: React.FC<SocialModalProps> = ({
                 )}
                 {linkCopied ? 'Link copied' : canShareLink ? 'Send invite link' : 'Copy invite link'}
               </button>
+              <button
+                type="button"
+                disabled={!serverOnline}
+                onClick={() => setConfirmNewCode((v) => !v)}
+                aria-expanded={confirmNewCode}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-semibold hover:opacity-85 disabled:opacity-40"
+              >
+                <RefreshCw className="h-3.5 w-3.5 text-[var(--accent)]" />
+                New code
+              </button>
+            </div>
+          )}
+          {confirmNewCode && (
+            <div
+              role="group"
+              aria-label="Get a new friend code?"
+              className="flex flex-col gap-2 rounded-xl bg-[var(--bg-surface)] p-3"
+            >
+              <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                Get a new friend code? Use this if your code was shared with people you don&rsquo;t
+                know. Your current code, QR code and invite links stop working. Friends you already
+                have stay.
+              </p>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={newCodeBusy}
+                  onClick={handleNewCode}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-fg)] active:scale-95 disabled:opacity-60"
+                >
+                  {newCodeBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+                  Get new code
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmNewCode(false)}
+                  className="rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
           )}
           {showQr && myInviteLink && (
@@ -727,9 +799,9 @@ export const SocialModal: React.FC<SocialModalProps> = ({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span
-                            className={`h-2 w-2 shrink-0 rounded-full ${
-                              f.online ? 'bg-emerald-500' : 'bg-neutral-500'
-                            }`}
+                            className={`h-2 w-2 shrink-0 rounded-full ${PRESENCE_DOT[presenceOf(f)]}`}
+                            role="img"
+                            aria-label={PRESENCE_LABEL[presenceOf(f)]}
                           />
                           <span className="text-sm font-semibold">
                             {f.displayName.trim() || f.friendCode}
@@ -813,8 +885,9 @@ export const SocialModal: React.FC<SocialModalProps> = ({
                       >
                         <p className="text-[11px] text-[var(--text-muted)]">
                           Remove <span className="font-semibold text-[var(--text-primary)]">{friendName}</span>?
-                          You'll leave each other's friends lists and can't send each other scores. Scores
-                          already sent stay. You can add each other again with a friend code.
+                          You'll leave each other's friends lists and can't send each other scores.
+                          Anything they sent that you haven't added is cleared, and they can't add you
+                          back with your code. You can still add them again.
                         </p>
                         {removeError && (
                           <p role="alert" className="text-[11px] font-medium text-red-500">

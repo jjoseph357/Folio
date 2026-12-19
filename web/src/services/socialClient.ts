@@ -39,6 +39,30 @@ export interface FriendView {
   sessions?: Array<PlayingStatus | null>;
 }
 
+/**
+ * Active: Folio is on screen on one of their devices. Away: it's only open in the background.
+ * The dot next to a friend's name shows which.
+ */
+export type PresenceState = 'active' | 'away' | 'offline';
+
+export function presenceOf(f: FriendView): PresenceState {
+  if (!f.online) return 'offline';
+  const sessions = f.sessions ?? (f.currentlyPlaying ? [f.currentlyPlaying] : []);
+  return sessions.length === 0 ? 'away' : 'active';
+}
+
+export const PRESENCE_DOT: Record<PresenceState, string> = {
+  active: 'bg-emerald-500',
+  away: 'bg-amber-400',
+  offline: 'bg-neutral-500',
+};
+
+export const PRESENCE_LABEL: Record<PresenceState, string> = {
+  active: 'Online',
+  away: 'Away',
+  offline: 'Offline',
+};
+
 export interface SharedScoreMeta {
   id: string;
   fromUserId: string;
@@ -144,6 +168,49 @@ export function saveFriendNote(friendUserId: string, note: string): Record<strin
   }
   return notes;
 }
+
+/**
+ * Friends are known by a public id ("p_…"), worked out from their private user id the same
+ * way the server does it. Notes saved before were kept under the private ids.
+ */
+async function publicIdOf(userId: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`folio-public-id:${userId}`),
+  );
+  return (
+    'p_' +
+    btoa(String.fromCharCode(...new Uint8Array(digest).slice(0, 16)))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '')
+  );
+}
+
+let notesMigrated = false;
+
+/** Moves notes kept under friends' private ids to their public ids (once). */
+export async function migrateFriendNotes(): Promise<void> {
+  if (notesMigrated) return;
+  notesMigrated = true;
+  const notes = loadFriendNotes();
+  const old = Object.keys(notes).filter((k) => !k.startsWith('p_'));
+  if (old.length === 0 || !crypto?.subtle) return;
+  for (const key of old) {
+    const pub = await publicIdOf(key);
+    notes[pub] ??= notes[key];
+    delete notes[key];
+  }
+  try {
+    localStorage.setItem(FRIEND_NOTES_KEY, JSON.stringify(notes));
+  } catch {
+    // Ignore storage errors
+  }
+  // An open Friends window re-reads them.
+  window.dispatchEvent(new Event(FRIEND_NOTES_MOVED));
+}
+
+export const FRIEND_NOTES_MOVED = 'folio-friend-notes-moved';
 
 export async function checkServerHealth(): Promise<boolean> {
   try {
@@ -264,7 +331,26 @@ export async function addFriendByCode(
   return data.friend as FriendView;
 }
 
-/** Ends a friendship for both of you. Scores already sent stay where they are. */
+/**
+ * A new friend code: the old one, its QR code and invite links stop working. Friends stay.
+ */
+export async function requestNewFriendCode(identity: LocalIdentity): Promise<LocalIdentity> {
+  const res = await fetch(apiUrl('/api/profile/code'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId: identity.userId }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { friendCode?: string; error?: string };
+  if (!res.ok || !data.friendCode) throw new Error(data.error || 'Could not make a new code');
+  const next: LocalIdentity = { ...identity, friendCode: data.friendCode };
+  saveLocalIdentity(next);
+  return next;
+}
+
+/**
+ * Ends a friendship for both of you. What they sent that you haven't added is cleared, and
+ * they can't add you back with your code (you can still add them).
+ */
 export async function removeFriend(userId: string, friendId: string): Promise<void> {
   const res = await fetch(apiUrl('/api/friends/remove'), {
     method: 'POST',

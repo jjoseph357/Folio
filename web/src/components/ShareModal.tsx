@@ -20,6 +20,9 @@ import {
   type FriendView,
   type LocalIdentity,
   type SharedScoreMeta,
+  PRESENCE_DOT,
+  PRESENCE_LABEL,
+  presenceOf,
 } from '../services/socialClient';
 import { FriendListFooter, FriendSearchBox, friendRowStyle, useFriendList } from './FriendList';
 import { exportAnnotatedPdf } from '../wasm/engine';
@@ -331,9 +334,9 @@ export const ShareModal: React.FC<ShareModalProps> = ({
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         <span
-                          className={`h-2 w-2 shrink-0 rounded-full ${f.online ? 'bg-emerald-500' : 'bg-neutral-500'}`}
+                          className={`h-2 w-2 shrink-0 rounded-full ${PRESENCE_DOT[presenceOf(f)]}`}
                           role="img"
-                          aria-label={f.online ? 'Online' : 'Offline'}
+                          aria-label={PRESENCE_LABEL[presenceOf(f)]}
                         />
                         <div className="min-w-0">
                           <span className="block truncate text-xs font-semibold">

@@ -46,3 +46,21 @@ CREATE TABLE IF NOT EXISTS share_pdf_chunks (
   data BLOB NOT NULL,
   PRIMARY KEY (share_id, chunk_idx)
 );
+
+-- Limits on wrong friend codes, new friends and sending (see src/safety.ts). The worker also
+-- creates these itself if they're missing.
+CREATE TABLE IF NOT EXISTS rate_events (
+  key TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  n INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE INDEX IF NOT EXISTS idx_rate_events ON rate_events(key, at);
+
+-- Someone you removed can't add you back with your friend code.
+CREATE TABLE IF NOT EXISTS friend_blocks (
+  user_id TEXT NOT NULL,
+  blocked_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, blocked_id)
+);

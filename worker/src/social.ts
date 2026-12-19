@@ -1,3 +1,21 @@
+import {
+  CODE_RE,
+  DAY,
+  LIMITS,
+  OLD_CODE_RE,
+  ensureSafetyTables,
+  networkKey,
+  newFriendCode,
+  normalizeCode,
+  publicIdOf,
+  publicShare,
+  readUsage,
+  recordEvents,
+  resolveFriendIds,
+  tooMany,
+  usageQuery,
+} from './safety';
+
 export interface Env {
   DB: D1Database;
 }
@@ -72,31 +90,17 @@ function parsePlaying(json: string | null): PlayingStatus | null {
   }
 }
 
-function generateFriendCode(seed: string): string {
-  // Deterministic FNV-1a 64-bit hash matching crates/folio-server/src/social.rs
-  let hash = 0xcbf29ce484222325n;
-  const prime = 0x100000001b3n;
-  const mask = 0xffffffffffffffffn;
-  const bytes = new TextEncoder().encode(seed);
-  for (const b of bytes) {
-    hash ^= BigInt(b);
-    hash = (hash * prime) & mask;
-  }
-  const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-  let code = 'FOLIO-';
-  for (let i = 0; i < 4; i++) {
-    const idx = Number((hash >> BigInt(i * 8)) & 0xffn) % alphabet.length;
-    code += alphabet[idx];
-  }
-  return code;
-}
-
 /**
  * `sessions` has one entry per open copy of Folio, newest first: what it's playing, or null
  * when it's in the library. Copies from before tabs were counted only show up in `online` and
  * `currentlyPlaying`.
  */
-function toFriendView(row: ProfileRow, now: number, sessions: Array<PlayingStatus | null> = []) {
+function toFriendView(
+  row: ProfileRow,
+  publicId: string,
+  now: number,
+  sessions: Array<PlayingStatus | null> = [],
+) {
   const online = sessions.length > 0 || now - row.last_seen_at <= ONLINE_WINDOW_MS;
   const currentlyPlaying =
     sessions.length > 0
@@ -105,7 +109,7 @@ function toFriendView(row: ProfileRow, now: number, sessions: Array<PlayingStatu
         ? parsePlaying(row.playing_json)
         : null;
   return {
-    userId: row.user_id,
+    userId: publicId,
     displayName: row.display_name,
     instrument: row.instrument,
     friendCode: row.friend_code,
@@ -113,6 +117,28 @@ function toFriendView(row: ProfileRow, now: number, sessions: Array<PlayingStatu
     currentlyPlaying,
     sessions,
   };
+}
+
+/** Saves a profile with a fresh random code, trying again on the rare clash with another. */
+async function setNewCode(db: D1Database, userId: string, insert: ProfileRow | null): Promise<string> {
+  for (let attempt = 0; ; attempt++) {
+    const code = newFriendCode();
+    try {
+      if (insert) {
+        await db
+          .prepare(
+            'INSERT INTO profiles (user_id, display_name, instrument, friend_code, last_seen_at) VALUES (?, ?, ?, ?, ?)',
+          )
+          .bind(userId, insert.display_name, insert.instrument, code, insert.last_seen_at)
+          .run();
+      } else {
+        await db.prepare('UPDATE profiles SET friend_code = ? WHERE user_id = ?').bind(code, userId).run();
+      }
+      return code;
+    } catch (err) {
+      if (attempt >= 4 || !/UNIQUE/i.test(String(err))) throw err;
+    }
+  }
 }
 
 export async function handleUpsertProfile(req: Request, db: D1Database): Promise<Response> {
@@ -124,8 +150,8 @@ export async function handleUpsertProfile(req: Request, db: D1Database): Promise
   const userId = (body.userId ?? '').trim();
   if (!userId) return Response.json({ error: 'Missing userId' }, { status: 400 });
 
-  const displayName = (body.displayName ?? '').trim();
-  const instrument = (body.instrument ?? '').trim();
+  const displayName = (body.displayName ?? '').trim().slice(0, 80);
+  const instrument = (body.instrument ?? '').trim().slice(0, 80);
   const now = Date.now();
 
   const existing = await db
@@ -133,6 +159,7 @@ export async function handleUpsertProfile(req: Request, db: D1Database): Promise
     .bind(userId)
     .first<ProfileRow>();
 
+  let code: string;
   if (existing) {
     await db
       .prepare(
@@ -140,37 +167,45 @@ export async function handleUpsertProfile(req: Request, db: D1Database): Promise
       )
       .bind(displayName, instrument, now, userId)
       .run();
-    return Response.json({
-      userId,
-      displayName,
+    // Short codes from before could be guessed: swap them for a long one.
+    code = CODE_RE.test(existing.friend_code) ? existing.friend_code : await setNewCode(db, userId, null);
+  } else {
+    code = await setNewCode(db, userId, {
+      user_id: userId,
+      display_name: displayName,
       instrument,
-      friendCode: existing.friend_code,
+      friend_code: '',
+      last_seen_at: now,
+      playing_json: null,
     });
   }
+  return Response.json({ userId, displayName, instrument, friendCode: code });
+}
 
-  let code = generateFriendCode(userId);
-  // Guard against rare friend-code collision
-  const collision = await db
-    .prepare('SELECT user_id FROM profiles WHERE friend_code = ?')
-    .bind(code)
-    .first();
-  if (collision) {
-    code = generateFriendCode(`${userId}-${now}`);
+/**
+ * POST /api/profile/code: a new friend code, for when the old one was shared too widely. The
+ * old code and invite links stop working; friends stay friends.
+ */
+export async function handleNewFriendCode(req: Request, db: D1Database): Promise<Response> {
+  const body = (await req.json().catch(() => ({}))) as { userId?: string };
+  const userId = (body.userId ?? '').trim();
+  if (!userId) return Response.json({ error: 'Missing userId' }, { status: 400 });
+  await ensureSafetyTables(db);
+  const now = Date.now();
+  const key = `code:${userId}`;
+  const [usage, profile] = await db.batch([
+    usageQuery(db, [key], now - DAY),
+    db.prepare('SELECT user_id FROM profiles WHERE user_id = ?').bind(userId),
+  ]);
+  if (!(profile.results ?? []).length) {
+    return Response.json({ error: 'Open Folio again and try once more' }, { status: 404 });
   }
-
-  await db
-    .prepare(
-      'INSERT INTO profiles (user_id, display_name, instrument, friend_code, last_seen_at) VALUES (?, ?, ?, ?, ?)',
-    )
-    .bind(userId, displayName, instrument, code, now)
-    .run();
-
-  return Response.json({
-    userId,
-    displayName,
-    instrument,
-    friendCode: code,
-  });
+  if (readUsage(usage as D1Result<{ key: string; c: number; s: number }>)(key).count >= LIMITS.newCodesPerDay) {
+    return tooMany("You've made several new codes today. Try again tomorrow.");
+  }
+  const code = await setNewCode(db, userId, null);
+  await db.batch(recordEvents(db, [{ key }], now));
+  return Response.json({ friendCode: code });
 }
 
 export async function handleListFriends(
@@ -247,18 +282,23 @@ export async function handleListFriends(
     sessionsByUser.set(t.user_id, list);
   }
 
-  const friends = (friendRows.results ?? []).map((r) =>
-    toFriendView(r, now, sessionsByUser.get(r.user_id)),
+  const friends = await Promise.all(
+    (friendRows.results ?? []).map(async (r) =>
+      toFriendView(r, await publicIdOf(r.user_id), now, sessionsByUser.get(r.user_id)),
+    ),
   );
-  const inbox = (shareRows.results ?? [])
-    .map((r) => {
-      try {
-        return JSON.parse(r.meta_json);
-      } catch {
-        return null;
-      }
-    })
-    .filter(Boolean);
+  const inbox = await Promise.all(
+    (shareRows.results ?? [])
+      .map((r) => {
+        try {
+          return JSON.parse(r.meta_json) as Record<string, unknown>;
+        } catch {
+          return null;
+        }
+      })
+      .filter((m): m is Record<string, unknown> => m !== null)
+      .map(publicShare),
+  );
 
   // Most checks find nothing new. The app sends back the version it already has, and then
   // gets an empty answer instead of the whole list again (less data, nothing to redo).
@@ -273,70 +313,143 @@ export async function handleListFriends(
   });
 }
 
+const PROFILE_COLUMNS = 'user_id, display_name, instrument, friend_code, last_seen_at, playing_json';
+const NOT_FOUND = (code: string) =>
+  Response.json({ error: `No musician found with code ${code}` }, { status: 400 });
+
+/**
+ * POST /api/friends/add. Codes are long and random, wrong guesses are limited per person and
+ * per network, and so is how many friends anyone can add in a day, so codes can't be tried
+ * one after another to add everyone. Someone who removed you can't be added back by you.
+ */
 export async function handleAddFriend(req: Request, db: D1Database): Promise<Response> {
-  const body = (await req.json()) as { userId?: string; friendCode?: string };
+  const body = (await req.json().catch(() => ({}))) as { userId?: string; friendCode?: string };
   const userId = (body.userId ?? '').trim();
-  const normalized = (body.friendCode ?? '').trim().toUpperCase();
-  if (!userId || !normalized) {
+  const code = normalizeCode(body.friendCode ?? '');
+  if (!userId || !code) {
     return Response.json({ error: 'Missing userId or friendCode' }, { status: 400 });
   }
-
-  const target = await db
-    .prepare(
-      'SELECT user_id, display_name, instrument, friend_code, last_seen_at, playing_json FROM profiles WHERE UPPER(friend_code) = ?',
-    )
-    .bind(normalized)
-    .first<ProfileRow>();
-
-  if (!target) {
+  if (OLD_CODE_RE.test(code)) {
     return Response.json(
-      { error: `No musician found with code ${normalized}` },
+      {
+        error: `${code} is an old friend code. Codes are longer now (like FOLIO-7K4M-Q2HD): ask your friend to open Folio and send you their new one.`,
+      },
       { status: 400 },
     );
+  }
+  if (!CODE_RE.test(code)) return NOT_FOUND(code);
+
+  await ensureSafetyTables(db);
+  const now = Date.now();
+  const net = await networkKey(req);
+  const keys = {
+    failUser: `addfail:${userId}`,
+    failNet: `addfail-net:${net}`,
+    addUser: `add:${userId}`,
+    addNet: `add-net:${net}`,
+  };
+  const [fails, adds, targetRows, blockedRows, alreadyRows] = await db.batch([
+    usageQuery(db, [keys.failUser, keys.failNet], now - 60 * 60 * 1000),
+    usageQuery(db, [keys.addUser, keys.addNet], now - DAY),
+    db.prepare(`SELECT ${PROFILE_COLUMNS} FROM profiles WHERE friend_code = ?`).bind(code),
+    db
+      .prepare(
+        `SELECT 1 AS b FROM friend_blocks
+         WHERE user_id = (SELECT user_id FROM profiles WHERE friend_code = ?) AND blocked_id = ?`,
+      )
+      .bind(code, userId),
+    db
+      .prepare(
+        `SELECT 1 AS f FROM friendships
+         WHERE user_id = ? AND friend_id = (SELECT user_id FROM profiles WHERE friend_code = ?)`,
+      )
+      .bind(userId, code),
+  ]);
+  type Usage = D1Result<{ key: string; c: number; s: number }>;
+  const failed = readUsage(fails as Usage);
+  if (
+    failed(keys.failUser).count >= LIMITS.failedAddsPerHour.user ||
+    failed(keys.failNet).count >= LIMITS.failedAddsPerHour.net
+  ) {
+    return tooMany('Too many friend codes tried. Wait an hour, then check the code and try again.');
+  }
+
+  const target = ((targetRows as D1Result<ProfileRow>).results ?? [])[0];
+  const blocked = (blockedRows.results ?? []).length > 0;
+  if (!target || blocked) {
+    // Someone who removed you looks the same as a wrong code.
+    await db.batch(recordEvents(db, [{ key: keys.failUser }, { key: keys.failNet }], now));
+    return NOT_FOUND(code);
   }
   if (target.user_id === userId) {
-    return Response.json(
-      { error: 'You cannot add your own friend code' },
-      { status: 400 },
-    );
+    return Response.json({ error: 'You cannot add your own friend code' }, { status: 400 });
+  }
+  const publicId = await publicIdOf(target.user_id);
+  if ((alreadyRows.results ?? []).length > 0) {
+    return Response.json({ friend: toFriendView(target, publicId, now) });
   }
 
-  const now = Date.now();
+  const added = readUsage(adds as Usage);
+  if (
+    added(keys.addUser).count >= LIMITS.addsPerDay.user ||
+    added(keys.addNet).count >= LIMITS.addsPerDay.net
+  ) {
+    return tooMany("You've added a lot of friends today. Try again tomorrow.");
+  }
+
   await db.batch([
     db
-      .prepare(
-        'INSERT OR IGNORE INTO friendships (user_id, friend_id, created_at) VALUES (?, ?, ?)',
-      )
+      .prepare('INSERT OR IGNORE INTO friendships (user_id, friend_id, created_at) VALUES (?, ?, ?)')
       .bind(userId, target.user_id, now),
     db
-      .prepare(
-        'INSERT OR IGNORE INTO friendships (user_id, friend_id, created_at) VALUES (?, ?, ?)',
-      )
+      .prepare('INSERT OR IGNORE INTO friendships (user_id, friend_id, created_at) VALUES (?, ?, ?)')
       .bind(target.user_id, userId, now),
+    // Adding someone you'd removed means you want them back.
+    db
+      .prepare('DELETE FROM friend_blocks WHERE user_id = ? AND blocked_id = ?')
+      .bind(userId, target.user_id),
+    ...recordEvents(db, [{ key: keys.addUser }, { key: keys.addNet }], now),
   ]);
 
-  return Response.json({ friend: toFriendView(target, now) });
+  return Response.json({ friend: toFriendView(target, publicId, now) });
 }
 
 /**
  * POST /api/friends/remove: ends a friendship for both people, as adding one starts it for
- * both. Neither sees the other any more or can send to them. Scores already sent are kept.
+ * both. Neither sees the other any more or can send to them. What they sent that's still
+ * waiting in your inbox goes too, and they can't add you back (you can still add them).
  */
 export async function handleRemoveFriend(req: Request, db: D1Database): Promise<Response> {
   const body = (await req.json().catch(() => ({}))) as { userId?: string; friendId?: string };
   const userId = (body.userId ?? '').trim();
-  const friendId = (body.friendId ?? '').trim();
-  if (!userId || !friendId) {
+  const given = (body.friendId ?? '').trim();
+  if (!userId || !given) {
     return Response.json({ error: 'Missing userId or friendId' }, { status: 400 });
   }
-  await db.batch([
+  const friendId = (await resolveFriendIds(db, userId, [given])).get(given);
+  // Already gone (they removed you first): nothing left to do.
+  if (!friendId) return Response.json({ ok: true });
+
+  await ensureSafetyTables(db);
+  const now = Date.now();
+  const [, , , waiting] = await db.batch([
     db
       .prepare('DELETE FROM friendships WHERE user_id = ? AND friend_id = ?')
       .bind(userId, friendId),
     db
       .prepare('DELETE FROM friendships WHERE user_id = ? AND friend_id = ?')
       .bind(friendId, userId),
+    db
+      .prepare('INSERT OR REPLACE INTO friend_blocks (user_id, blocked_id, created_at) VALUES (?, ?, ?)')
+      .bind(userId, friendId, now),
+    db
+      .prepare('SELECT id FROM shares WHERE from_user_id = ? AND to_user_id = ?')
+      .bind(friendId, userId),
   ]);
+  await deleteShares(
+    db,
+    ((waiting as D1Result<{ id: string }>).results ?? []).map((r) => r.id),
+  );
   return Response.json({ ok: true });
 }
 
@@ -442,58 +555,12 @@ async function storeShare(
   }
 }
 
-export async function handleCreateShare(req: Request, db: D1Database): Promise<Response> {
-  const form = await req.formData();
-  const metaField = form.get('meta');
-  const pdfField = form.get('pdf');
-
-  if (typeof metaField !== 'string') {
-    return Response.json({ error: 'Missing metadata field' }, { status: 400 });
-  }
-  if (!pdfField || typeof pdfField === 'string') {
-    return Response.json({ error: 'Missing PDF payload' }, { status: 400 });
-  }
-
-  const pdfBytes = new Uint8Array(await (pdfField as Blob).arrayBuffer());
-  if (pdfBytes.byteLength === 0) {
-    return Response.json({ error: 'Empty PDF payload' }, { status: 400 });
-  }
-  if (pdfBytes.byteLength > MAX_SHARE_PDF_BYTES) {
-    return Response.json(
-      { error: 'Shared PDF exceeds 20 MB limit — use AirDrop or Google Drive for giant scores.' },
-      { status: 413 },
-    );
-  }
-
-  let payload: Record<string, unknown>;
-  try {
-    payload = JSON.parse(metaField) as Record<string, unknown>;
-  } catch {
-    return Response.json({ error: 'Invalid share metadata JSON' }, { status: 400 });
-  }
-
-  const id = crypto.randomUUID();
-  const createdAt = Date.now();
-  const share = {
-    id,
-    fromUserId: String(payload.fromUserId ?? ''),
-    fromDisplayName: String(payload.fromDisplayName ?? 'Folio Musician'),
-    toUserId: typeof payload.toUserId === 'string' ? payload.toUserId : null,
-    title: String(payload.title ?? 'Shared Score'),
-    composer: String(payload.composer ?? ''),
-    arranger: String(payload.arranger ?? ''),
-    artist: String(payload.artist ?? ''),
-    tags: Array.isArray(payload.tags) ? payload.tags : [],
-    pageCount: Number(payload.pageCount ?? 1),
-    layoutJson: payload.layoutJson ?? {},
-    annotationsJson: payload.annotationsJson ?? { strokes: [], stickers: [] },
-    jumpMarkersJson: payload.jumpMarkersJson ?? [],
-    createdAt,
-  };
-
-  await storeShare(db, share, pdfBytes);
-
-  return Response.json({ share }, { status: 201 });
+/**
+ * POST /api/shares: how copies of Folio from before sending in parts shared a score. It had no
+ * check that the receiver was a friend and no limits, and Folio no longer uses it.
+ */
+export async function handleCreateShare(): Promise<Response> {
+  return Response.json({ error: 'Update Folio (reload the page) to send this.' }, { status: 409 });
 }
 
 export async function handleGetShareMeta(shareId: string, db: D1Database): Promise<Response> {
@@ -502,7 +569,7 @@ export async function handleGetShareMeta(shareId: string, db: D1Database): Promi
     .bind(shareId)
     .first<ShareRow>();
   if (!row) return Response.json({ error: 'Share not found' }, { status: 404 });
-  return Response.json({ share: JSON.parse(row.meta_json) });
+  return Response.json({ share: await publicShare(JSON.parse(row.meta_json)) });
 }
 
 export async function handleGetSharePdf(shareId: string, db: D1Database): Promise<Response> {
@@ -598,6 +665,8 @@ interface TransferMeta {
   jumpMarkersJson?: unknown;
   /** Sent on from another share: the share whose parts this one uses. */
   dataId?: string;
+  /** The sender's network, hashed (see networkKey), for its storage limit. Never sent out. */
+  net?: string;
   createdAt: number;
 }
 
@@ -666,17 +735,114 @@ async function loadTransfer(db: D1Database, id: string): Promise<TransferMeta | 
 
 const UPDATE_FOLIO = 'Update Folio (reload the page) to send this.';
 
+const mb = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MB`;
+
+/**
+ * Keeps one person (or one network) from filling friends' inboxes or Folio's shared space:
+ * a cap on what waits for each friend, on what anyone has stored waiting to be picked up, and
+ * on how much is sent in a day. Null when this send is fine, otherwise the answer to give.
+ */
+async function checkSendLimits(
+  db: D1Database,
+  o: {
+    fromUserId: string;
+    net: string;
+    toUserIds: string[];
+    uploadBytes: number;
+    now: number;
+    /** Friends plus new Share IDs. */
+    sendCount: number;
+  },
+): Promise<Response | null> {
+  const { fromUserId, net, toUserIds, uploadBytes, now } = o;
+  const keys = [`up:${fromUserId}`, `up-net:${net}`, `send:${fromUserId}`, `send-net:${net}`];
+  const stmts: D1PreparedStatement[] = [usageQuery(db, keys, now - DAY)];
+  if (uploadBytes > 0) {
+    // Files still waiting, each counted once however many friends it went to.
+    stmts.push(
+      db
+        .prepare(
+          `SELECT
+             COALESCE(SUM(CASE WHEN from_user_id = ?1 THEN json_extract(meta_json, '$.totalBytes') END), 0) AS mine,
+             COALESCE(SUM(CASE WHEN json_extract(meta_json, '$.net') = ?2 THEN json_extract(meta_json, '$.totalBytes') END), 0) AS net
+           FROM shares
+           WHERE (from_user_id = ?1 OR json_extract(meta_json, '$.net') = ?2)
+             AND json_extract(meta_json, '$.enc') = 'b64'
+             AND json_extract(meta_json, '$.dataId') IS NULL
+             AND created_at > ?3`,
+        )
+        .bind(fromUserId, net, now - 30 * DAY),
+    );
+  }
+  if (toUserIds.length > 0) {
+    stmts.push(
+      db
+        .prepare(
+          `SELECT to_user_id, COUNT(*) AS n FROM shares
+           WHERE from_user_id = ? AND to_user_id IN (${toUserIds.map(() => '?').join(',')})
+           GROUP BY to_user_id ORDER BY n DESC LIMIT 1`,
+        )
+        .bind(fromUserId, ...toUserIds),
+    );
+  }
+  const results = await db.batch(stmts);
+  const used = readUsage(results[0] as D1Result<{ key: string; c: number; s: number }>);
+  let next = 1;
+  const sends = o.sendCount;
+
+  if (uploadBytes > 0) {
+    if (
+      used(keys[0]).count >= LIMITS.uploadsPerDay.user ||
+      used(keys[1]).count >= LIMITS.uploadsPerDay.net
+    ) {
+      return tooMany("You've sent a lot today. Try again tomorrow, or save the scores as a file.");
+    }
+    if (
+      used(keys[0]).sum + uploadBytes > LIMITS.uploadBytesPerDay.user ||
+      used(keys[1]).sum + uploadBytes > LIMITS.uploadBytesPerDay.net
+    ) {
+      return tooMany(
+        `That would be more than ${mb(LIMITS.uploadBytesPerDay.user)} sent today. Try again tomorrow, or save the scores as a file.`,
+      );
+    }
+    const stored = ((results[next++] as D1Result<{ mine: number; net: number }>).results ?? [])[0];
+    if (Math.max(stored?.mine ?? 0, stored?.net ?? 0) + uploadBytes > LIMITS.storedBytes) {
+      return tooMany(
+        `You already have ${mb(Math.max(stored?.mine ?? 0, stored?.net ?? 0))} waiting for friends to add. Once they've added it there's room again (unclaimed sets of scores clear after two weeks), or save these as a file.`,
+      );
+    }
+  }
+  if (sends > 0) {
+    if (
+      used(keys[2]).sum + sends > LIMITS.sendsPerDay.user ||
+      used(keys[3]).sum + sends > LIMITS.sendsPerDay.net
+    ) {
+      return tooMany("You've sent a lot today. Try again tomorrow.");
+    }
+    const fullest =
+      toUserIds.length > 0
+        ? ((results[next++] as D1Result<{ to_user_id: string; n: number }>).results ?? [])[0]
+        : undefined;
+    if (fullest && fullest.n >= LIMITS.waitingPerFriend) {
+      return tooMany(
+        `${sends === 1 ? 'Your friend has' : 'A friend has'} ${fullest.n} things from you they haven't added yet. Wait until they add or clear some.`,
+      );
+    }
+  }
+  return null;
+}
+
 /** POST /api/packages: starts sending a score or a set of scores. */
 export async function handleCreatePackage(req: Request, db: D1Database): Promise<Response> {
-  const body = (await req.json()) as Partial<TransferMeta>;
+  const body = (await req.json().catch(() => ({}))) as Partial<TransferMeta>;
   // Copies of Folio from before parts were sent as text.
   if (body.enc !== 'b64') return Response.json({ error: UPDATE_FOLIO }, { status: 409 });
   const kind = body.kind === 'score' ? 'score' : 'library';
   const fromUserId = String(body.fromUserId ?? '').trim();
-  const toUserId = typeof body.toUserId === 'string' ? body.toUserId.trim() : '';
+  const givenTo = typeof body.toUserId === 'string' ? body.toUserId.trim() : '';
   const totalBytes = Math.floor(Number(body.totalBytes));
   const scoreCount = kind === 'score' ? 1 : Math.max(1, Math.floor(Number(body.scoreCount)) || 1);
-  if (!fromUserId || (kind === 'library' && !toUserId)) {
+  if (!fromUserId || (kind === 'library' && !givenTo)) {
     return Response.json({ error: 'Missing sender or friend' }, { status: 400 });
   }
   if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
@@ -690,17 +856,26 @@ export async function handleCreatePackage(req: Request, db: D1Database): Promise
       { status: 413 },
     );
   }
-  if (toUserId) {
-    const friendship = await db
-      .prepare('SELECT 1 AS ok FROM friendships WHERE user_id = ? AND friend_id = ?')
-      .bind(fromUserId, toUserId)
-      .first();
-    if (!friendship) {
+  let toUserId = '';
+  if (givenTo) {
+    toUserId = (await resolveFriendIds(db, fromUserId, [givenTo])).get(givenTo) ?? '';
+    if (!toUserId) {
       return Response.json({ error: 'You can only send scores to your friends' }, { status: 403 });
     }
   }
 
   const now = Date.now();
+  await ensureSafetyTables(db);
+  const net = await networkKey(req);
+  const refused = await checkSendLimits(db, {
+    fromUserId,
+    net,
+    toUserIds: toUserId ? [toUserId] : [],
+    uploadBytes: totalBytes,
+    now,
+    sendCount: toUserId ? 1 : 0,
+  });
+  if (refused) return refused;
   await sweepTransfers(db, now);
   // Rows are at most one part of text, or a 512 KB chunk from older shares. (A file sent on
   // to more friends can outlive the share it was first sent with: its parts count as text.)
@@ -740,6 +915,7 @@ export async function handleCreatePackage(req: Request, db: D1Database): Promise
     artist: kind === 'score' ? str(body.artist) : '',
     tags: kind === 'score' && Array.isArray(body.tags) ? body.tags.map(String).slice(0, 50) : [],
     createdAt: now,
+    net,
   };
   if (kind === 'score') {
     meta.layoutJson = body.layoutJson ?? {};
@@ -752,6 +928,17 @@ export async function handleCreatePackage(req: Request, db: D1Database): Promise
     )
     .bind(meta.id, fromUserId, meta.fromDisplayName, meta.toUserId, JSON.stringify(meta), now)
     .run();
+  await db.batch(
+    recordEvents(
+      db,
+      [
+        { key: `up:${fromUserId}`, n: totalBytes },
+        { key: `up-net:${net}`, n: totalBytes },
+        ...(toUserId ? [{ key: `send:${fromUserId}` }, { key: `send-net:${net}` }] : []),
+      ],
+      now,
+    ),
+  );
 
   return Response.json({ id: meta.id, partBytes: TRANSFER_PART_BYTES }, { status: 201 });
 }
@@ -808,7 +995,7 @@ export async function handleCompletePackage(
   if (!meta || meta.fromUserId !== userId) {
     return Response.json({ error: 'Upload not found' }, { status: 404 });
   }
-  if (!meta.pending) return Response.json({ share: meta });
+  if (!meta.pending) return Response.json({ share: await publicShare({ ...meta }) });
 
   // Every part's length was checked as it arrived, so counting them is enough.
   const parts = Math.ceil(meta.totalBytes / meta.partBytes);
@@ -830,7 +1017,7 @@ export async function handleCompletePackage(
     .prepare('UPDATE shares SET meta_json = ?, created_at = ? WHERE id = ?')
     .bind(JSON.stringify(done), now, id)
     .run();
-  return Response.json({ share: done });
+  return Response.json({ share: await publicShare({ ...done }) });
 }
 
 /** GET /api/packages/:id/parts/:n: one part of a finished upload, as base64 text. */
@@ -872,7 +1059,7 @@ export async function handleForwardPackage(
   req: Request,
   db: D1Database,
 ): Promise<Response> {
-  const body = (await req.json()) as { userId?: string; toUserIds?: unknown };
+  const body = (await req.json().catch(() => ({}))) as { userId?: string; toUserIds?: unknown };
   const userId = String(body.userId ?? '').trim();
   const wanted = Array.isArray(body.toUserIds) ? body.toUserIds : [];
   if (!userId || wanted.length === 0 || wanted.length > 50) {
@@ -899,27 +1086,30 @@ export async function handleForwardPackage(
     return Response.json({ error: 'That upload is no longer waiting' }, { status: 404 });
   }
 
-  const friendIds = [
+  const given = [
     ...new Set(wanted.filter((v): v is string => typeof v === 'string' && v.trim() !== '').map((v) => v.trim())),
   ];
   const withNull = wanted.some((v) => v === null) && meta.kind === 'score';
-  let allowed = new Set<string>();
-  if (friendIds.length > 0) {
-    const rows = await db
-      .prepare(
-        `SELECT friend_id FROM friendships WHERE user_id = ? AND friend_id IN (${friendIds.map(() => '?').join(',')})`,
-      )
-      .bind(userId, ...friendIds)
-      .all<{ friend_id: string }>();
-    allowed = new Set((rows.results ?? []).map((r) => r.friend_id));
-  }
-  const targets: Array<string | null> = [...friendIds.filter((f) => allowed.has(f))];
+  const resolved = await resolveFriendIds(db, userId, given);
+  const friendIds = [...new Set(given.map((g) => resolved.get(g)).filter((f): f is string => !!f))];
+  const targets: Array<string | null> = [...friendIds];
   if (withNull) targets.push(null);
   if (targets.length === 0) {
     return Response.json({ error: 'You can only send scores to your friends' }, { status: 403 });
   }
 
   const now = Date.now();
+  await ensureSafetyTables(db);
+  const net = await networkKey(req);
+  const refused = await checkSendLimits(db, {
+    fromUserId: userId,
+    net,
+    toUserIds: friendIds,
+    uploadBytes: 0,
+    now,
+    sendCount: targets.length,
+  });
+  if (refused) return refused;
   const dataId = meta.dataId ?? meta.id;
   const shares = targets.map((toUserId) => ({
     ...meta,
@@ -947,7 +1137,22 @@ export async function handleForwardPackage(
     await deleteShares(db, shares.map((s) => s.id));
     return Response.json({ error: 'That upload is no longer waiting' }, { status: 404 });
   }
-  return Response.json({ shares: shares.map(({ dataId: _d, ...s }) => s) }, { status: 201 });
+  {
+    await db.batch(
+      recordEvents(
+        db,
+        [
+          { key: `send:${userId}`, n: targets.length },
+          { key: `send-net:${net}`, n: targets.length },
+        ],
+        now,
+      ),
+    );
+  }
+  return Response.json(
+    { shares: await Promise.all(shares.map(({ dataId: _d, ...s }) => publicShare(s))) },
+    { status: 201 },
+  );
 }
 
 // ── Share-sheet drop box ──────────────────────────────────────────────────

@@ -10,8 +10,9 @@ export function inviteLink(friendCode: string): string {
 }
 
 /**
- * The friend code in whatever was typed, pasted or scanned: an invite link, "FOLIO-7K4M",
- * "folio 7k4m", "folio7k4m" or just "7K4M". Null when there's nothing that could be one.
+ * The friend code in whatever was typed, pasted or scanned: an invite link, "FOLIO-7K4M-Q2HD",
+ * "folio 7k4m q2hd", "folio7k4mq2hd" or just "7K4MQ2HD" (or an old four-character code, which
+ * the server explains). Null when there's nothing that could be one.
  */
 export function parseFriendCode(text: string): string | null {
   let raw = text.trim();
@@ -26,11 +27,12 @@ export function parseFriendCode(text: string): string | null {
   } else if (/^[a-z]+:\/\//i.test(raw)) {
     return null; // some other link
   }
-  const compact = raw.toUpperCase().replace(/[\s_.]+/g, '');
-  const code = compact.match(/^(?:FOLIO-?)?([0-9A-Z]{4})$/);
-  if (code) return `FOLIO-${code[1]}`;
+  const compact = raw.toUpperCase().replace(/[\s_.\-\u2010-\u2015]+/g, '');
+  const body = compact.startsWith('FOLIO') ? compact.slice(5) : compact;
+  if (/^[0-9A-Z]{8}$/.test(body)) return `FOLIO-${body.slice(0, 4)}-${body.slice(4)}`;
+  if (/^[0-9A-Z]{4}$/.test(body)) return `FOLIO-${body}`;
   // Anything else code-like is left for the server to look up.
-  return /^[0-9A-Z-]{4,24}$/.test(compact) ? compact : null;
+  return /^[0-9A-Z]{4,24}$/.test(compact) ? compact : null;
 }
 
 /**

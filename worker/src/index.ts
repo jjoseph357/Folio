@@ -8,6 +8,7 @@ import {
 } from './imslp';
 import {
   handleAddFriend,
+  handleNewFriendCode,
   handleRemoveFriend,
   handleCreateShare,
   handleDismissShare,
@@ -82,6 +83,9 @@ export default {
       }
 
       // ── Friends, Live Presence & Shared Scores (D1) ───────────────────────
+      if (method === 'POST' && path === '/api/profile/code') {
+        return withCors(await handleNewFriendCode(request, env.DB));
+      }
       if (method === 'POST' && path === '/api/profile') {
         return withCors(await handleUpsertProfile(request, env.DB));
       }
@@ -105,7 +109,7 @@ export default {
         return withCors(await handleUpdatePresence(request, env.DB, ctx));
       }
       if (method === 'POST' && path === '/api/shares') {
-        return withCors(await handleCreateShare(request, env.DB));
+        return withCors(await handleCreateShare());
       }
 
       if (method === 'POST' && path === '/api/packages') {

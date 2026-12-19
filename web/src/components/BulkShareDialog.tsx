@@ -14,6 +14,9 @@ import {
   type FriendView,
   type LocalIdentity,
   type TransferProgress,
+  PRESENCE_DOT,
+  PRESENCE_LABEL,
+  presenceOf,
 } from '../services/socialClient';
 import { FriendListFooter, FriendSearchBox, friendRowStyle, useFriendList } from './FriendList';
 import { canShareFileType, shareLabel, triggerDownload } from '../utils/shareSupport';
@@ -332,9 +335,9 @@ export const BulkShareDialog: React.FC<BulkShareDialogProps> = ({
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex min-w-0 items-center gap-2">
                         <span
-                          className={`h-2 w-2 shrink-0 rounded-full ${f.online ? 'bg-emerald-500' : 'bg-neutral-500'}`}
+                          className={`h-2 w-2 shrink-0 rounded-full ${PRESENCE_DOT[presenceOf(f)]}`}
                           role="img"
-                          aria-label={f.online ? 'Online' : 'Offline'}
+                          aria-label={PRESENCE_LABEL[presenceOf(f)]}
                         />
                         <span className="truncate text-xs font-semibold">
                           {friendName(f)}
