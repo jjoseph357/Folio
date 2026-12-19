@@ -58,7 +58,7 @@ export function describeLibraryImport(res: LibraryImportResult): string {
   if (res.importedScores > 0) {
     let added = `${res.importedScores} added`;
     if (res.copiedScores > 0) {
-      added += ` (${res.copiedScores} as a numbered cop${res.copiedScores === 1 ? 'y' : 'ies'} to keep ${
+      added += ` (${res.copiedScores} as ${res.copiedScores === 1 ? 'a numbered copy' : 'numbered copies'} to keep ${
         res.copiedScores === 1 ? 'its' : 'their'
       } annotations)`;
     }

@@ -1,8 +1,13 @@
 import type { ImslpFileItem, ImslpWorkStats, ImslpWorkSummary } from '../../services/imslpClient';
 
 export function formatCount(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
-  if (n >= 10_000) return `${Math.round(n / 1_000)}k`;
+  // Thresholds sit where rounding would reach the next unit, so 999,999 reads
+  // "1.0M" (not "1000k") and 9,999 reads "10k" (not "10.0k").
+  if (n >= 999_500) {
+    const m = n / 1_000_000;
+    return m >= 9.95 ? `${Math.round(m)}M` : `${m.toFixed(1)}M`;
+  }
+  if (n >= 9_950) return `${Math.round(n / 1_000)}k`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
   return String(n);
 }
