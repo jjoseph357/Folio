@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   Download,
@@ -31,6 +31,9 @@ interface WorkViewProps {
 
 type SectionFilter = 'scores' | 'arrangements' | 'all';
 
+/** Editions drawn at first, and added each time you near the end: a work can have 200. */
+const EDITIONS_STEP = 36;
+
 const EDITION_SORTS: Array<[EditionSort, string]> = [
   ['best', 'Best'],
   ['downloads', 'Downloads'],
@@ -50,6 +53,9 @@ export const WorkView: React.FC<WorkViewProps> = ({
   const [section, setSection] = useState<SectionFilter>('scores');
   const [sort, setSort] = useState<EditionSort>('best');
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const [shownCount, setShownCount] = useState(EDITIONS_STEP);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const moreRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -86,6 +92,23 @@ export const WorkView: React.FC<WorkViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [files, section, sort]);
 
+  // A new list starts with its first few editions again.
+  useEffect(() => setShownCount(EDITIONS_STEP), [visible]);
+  const hasMore = shownCount < visible.length;
+  // The next few are added well before you reach the end, so scrolling never waits.
+  useEffect(() => {
+    const target = moreRef.current;
+    if (!hasMore || !target) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setShownCount((n) => n + EDITIONS_STEP);
+      },
+      { root: scrollerRef.current, rootMargin: '0px 0px 1200px 0px' },
+    );
+    io.observe(target);
+    return () => io.disconnect();
+  }, [hasMore, shownCount]);
+
   const facts: Array<[string, string | null]> = [
     ['Opus / Cat.', info.opus],
     ['Key', info.key],
@@ -99,8 +122,9 @@ export const WorkView: React.FC<WorkViewProps> = ({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-1 pb-5">
-        <div className="sticky top-0 z-10 -mx-5 mb-3 flex items-center justify-between gap-2 bg-[var(--bg-surface)]/95 px-5 py-2 backdrop-blur">
+      <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto px-5 pt-1 pb-5">
+        {/* Solid, not blurred: a blur behind a sticky bar is redone on every scroll frame. */}
+        <div className="sticky top-0 z-10 -mx-5 mb-3 flex items-center justify-between gap-2 bg-[var(--bg-surface)] px-5 py-2">
           <button
             type="button"
             onClick={onBack}
@@ -245,16 +269,20 @@ export const WorkView: React.FC<WorkViewProps> = ({
             </a>
           </p>
         ) : (
-          <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-            {visible.map((f, idx) => (
-              <EditionCard
-                key={f.fileName}
-                file={f}
-                topPick={idx === 0 && sort === 'best' && f.downloads > 0}
-                onOpen={() => setPreviewIndex(idx)}
-              />
-            ))}
-          </div>
+          <>
+            <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+              {visible.slice(0, shownCount).map((f, idx) => (
+                <EditionCard
+                  key={f.fileName}
+                  file={f}
+                  index={idx}
+                  topPick={idx === 0 && sort === 'best' && f.downloads > 0}
+                  onOpen={setPreviewIndex}
+                />
+              ))}
+            </div>
+            {hasMore && <div ref={moreRef} className="h-px" aria-hidden />}
+          </>
         )}
       </div>
 
@@ -277,57 +305,71 @@ export const WorkView: React.FC<WorkViewProps> = ({
   );
 };
 
-const EditionCard: React.FC<{ file: ImslpFileItem; topPick: boolean; onOpen: () => void }> = ({
+interface EditionCardProps {
+  file: ImslpFileItem;
+  index: number;
+  topPick: boolean;
+  onOpen: (index: number) => void;
+}
+
+/**
+ * Redrawn only when its own edition changes. Cards are added a few dozen at a time rather than
+ * skipped while off screen: skipping made each card cost more as it scrolled into view.
+ */
+const EditionCard = React.memo(function EditionCard({
   file: f,
+  index,
   topPick,
   onOpen,
-}) => (
-  <button
-    type="button"
-    onClick={onOpen}
-    className="group flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-left transition-[border-color,transform] hover:-translate-y-0.5 hover:border-[var(--accent)] focus-visible:border-[var(--accent)] focus-visible:outline-none"
-  >
-    <div className="relative">
-      <ScoreThumb
-        src={f.thumbUrl}
-        alt={`First page of ${f.displayName}`}
-        className="aspect-[3/4] w-full border-b border-[var(--border-subtle)]"
-      />
-      {topPick && (
-        <span className="absolute top-2 left-2 rounded-full bg-[var(--accent)] px-2 py-0.5 text-[10px] font-bold text-[var(--accent-fg)] shadow">
-          Top pick
-        </span>
-      )}
-      {f.pageCount && (
-        <span className="absolute right-2 bottom-2 inline-flex items-center gap-0.5 rounded-full bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-          <FileText className="h-2.5 w-2.5" />
-          {f.pageCount} pp.
-        </span>
-      )}
-    </div>
-    <div className="flex min-w-0 flex-1 flex-col gap-0.5 p-2.5">
-      <p className="line-clamp-2 text-xs leading-snug font-semibold">{editionTitle(f)}</p>
-      {f.arrangement && (
-        <p className="truncate text-[11px] text-[var(--accent)]">{f.arrangement}</p>
-      )}
-      {(f.publisher || f.editor) && (
-        <p className="line-clamp-2 text-[11px] text-[var(--text-muted)]">
-          {f.publisher ?? `Ed. ${f.editor}`}
-        </p>
-      )}
-      <div className="mt-auto flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pt-1.5 text-[11px] text-[var(--text-muted)]">
-        <span className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
-          <Download className="h-3 w-3 text-[var(--accent)]" />
-          {formatCount(f.downloads)}
-        </span>
-        {f.rating !== null && f.ratingCount > 0 && (
-          <span className="inline-flex items-center gap-1">
-            <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
-            {f.rating.toFixed(1)} ({f.ratingCount})
+}: EditionCardProps) {
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(index)}
+      className="group flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-left transition-[border-color] hover:border-[var(--accent)] focus-visible:border-[var(--accent)] focus-visible:outline-none"
+    >
+      <div className="relative">
+        <ScoreThumb
+          src={f.thumbUrl}
+          alt={`First page of ${f.displayName}`}
+          className="aspect-[3/4] w-full border-b border-[var(--border-subtle)]"
+        />
+        {topPick && (
+          <span className="absolute top-2 left-2 rounded-full bg-[var(--accent)] px-2 py-0.5 text-[10px] font-bold text-[var(--accent-fg)] shadow">
+            Top pick
           </span>
         )}
-        {f.publishedYear && <span>{f.publishedYear}</span>}
+        {f.pageCount && (
+          <span className="absolute right-2 bottom-2 inline-flex items-center gap-0.5 rounded-full bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+            <FileText className="h-2.5 w-2.5" />
+            {f.pageCount} pp.
+          </span>
+        )}
       </div>
-    </div>
-  </button>
-);
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5 p-2.5">
+        <p className="line-clamp-2 text-xs leading-snug font-semibold">{editionTitle(f)}</p>
+        {f.arrangement && (
+          <p className="truncate text-[11px] text-[var(--accent)]">{f.arrangement}</p>
+        )}
+        {(f.publisher || f.editor) && (
+          <p className="line-clamp-2 text-[11px] text-[var(--text-muted)]">
+            {f.publisher ?? `Ed. ${f.editor}`}
+          </p>
+        )}
+        <div className="mt-auto flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pt-1.5 text-[11px] text-[var(--text-muted)]">
+          <span className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
+            <Download className="h-3 w-3 text-[var(--accent)]" />
+            {formatCount(f.downloads)}
+          </span>
+          {f.rating !== null && f.ratingCount > 0 && (
+            <span className="inline-flex items-center gap-1">
+              <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+              {f.rating.toFixed(1)} ({f.ratingCount})
+            </span>
+          )}
+          {f.publishedYear && <span>{f.publishedYear}</span>}
+        </div>
+      </div>
+    </button>
+  );
+});

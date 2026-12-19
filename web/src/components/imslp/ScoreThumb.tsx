@@ -10,7 +10,10 @@ interface ScoreThumbProps {
   eager?: boolean;
 }
 
-/** IMSLP first-page thumbnail with a skeleton while loading and an icon fallback. */
+/**
+ * IMSLP first-page thumbnail on a plain placeholder while loading, with an icon fallback.
+ * Nothing animates: a list of 200 editions used to pulse 200 placeholders every frame.
+ */
 export const ScoreThumb: React.FC<ScoreThumbProps> = ({
   src,
   alt,
@@ -43,13 +46,13 @@ export const ScoreThumb: React.FC<ScoreThumbProps> = ({
           draggable={false}
           onLoad={() => setLoadedSrc(src)}
           onError={() => setFailedSrc(src)}
-          className={`h-full w-full transition-opacity duration-300 ${
+          className={`h-full w-full ${
             fit === 'cover' ? 'object-cover object-top' : 'object-contain'
-          } ${state === 'ok' ? 'opacity-100' : 'opacity-0'}`}
+          } ${state === 'ok' ? '' : 'invisible'}`}
         />
       )}
       {state === 'loading' && (
-        <div className="absolute inset-0 animate-pulse bg-[var(--bg-elevated)]" />
+        <div className="absolute inset-0 bg-[var(--bg-elevated)]" />
       )}
       {state === 'error' && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-[var(--bg-elevated)] text-[var(--text-muted)]">

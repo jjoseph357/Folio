@@ -885,7 +885,7 @@ const WorkCard = React.memo(function WorkCard({
   const meta = workMetaLine(work);
   const editions = stats?.editionCount ?? work.scoreCount + work.arrangementCount;
   return (
-    <div className="group relative flex transition-transform hover:-translate-y-0.5">
+    <div className="group relative flex">
       {work.thumbUrl && (
         <button
           type="button"
@@ -948,7 +948,7 @@ const WorkCard = React.memo(function WorkCard({
                 )}
               </>
             ) : !statsSettled ? (
-              <span className="h-2.5 w-14 animate-pulse rounded bg-[var(--bg-elevated)]" />
+              <span className="h-2.5 w-14 rounded bg-[var(--bg-elevated)]" />
             ) : null}
             {editions > 0 && (
               <span className="inline-flex items-center gap-1" title="PDF editions on IMSLP">
