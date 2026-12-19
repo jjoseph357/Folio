@@ -6,9 +6,19 @@ import {
   type PdfRenderEngine,
   type RenderedPage,
 } from '../engine/pdfRenderer';
-import { drawStrokeOnCtx, eraseAreaFromStrokes, inkOpacity } from '../engine/inkRenderer';
+import {
+  changedInkRect,
+  drawStrokeOnCtx,
+  eraseAreaFromStrokes,
+  inkChangeRects,
+  inkOpacity,
+  strokeInkRect,
+  strokesTouchedBy,
+  type InkChange,
+  type InkRect,
+} from '../engine/inkRenderer';
 import { LiveInkStroke, releaseLiveInkBuffer } from '../engine/liveInk';
-import { hitTestStrokes, simplifyStroke } from '../wasm/engine';
+import { simplifyStroke } from '../wasm/engine';
 import { safeUuid } from '../utils/uuid';
 import type { EraserMode } from './AnnotationDock';
 import { getJumpButtonVisuals } from './JumpMarkerModal';
@@ -52,7 +62,6 @@ interface PageCanvasProps {
   spreadPosition?: 'single' | 'first' | 'middle' | 'last';
   spreadOrientation?: 'horizontal' | 'vertical';
   onAddStroke: (stroke: InkStroke) => void;
-  onRemoveStrokes: (ids: string[]) => void;
   onReplacePageStrokes: (
     pageNumber: number,
     nextPageStrokes: InkStroke[],
@@ -70,6 +79,14 @@ interface PageCanvasProps {
   onMoveJump: (id: string, x: number, y: number) => void;
   /** Shown until the page's own bitmap arrives, so a score never opens on a blank page. */
   previewSrc?: string;
+}
+
+/** Whether two stroke lists hold the same strokes in the same order. */
+function sameStrokes(a: InkStroke[], b: InkStroke[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 export const PageCanvas: React.FC<PageCanvasProps> = ({
@@ -100,7 +117,6 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   spreadPosition = 'single',
   spreadOrientation = 'horizontal',
   onAddStroke,
-  onRemoveStrokes,
   onReplacePageStrokes,
   onAddSticker,
   onRemoveSticker,
@@ -132,10 +148,24 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   const liveFrameRef = useRef<number | null>(null);
   // The page doesn't move during a stroke (a pinch cancels it), so measure it once per stroke.
   const strokeRectRef = useRef<DOMRect | null>(null);
-  const erasingIds = useRef<Set<string>>(new Set());
-  const areaWorkingStrokes = useRef<InkStroke[] | null>(null);
-  const areaChanged = useRef(false);
-  const [eraserHover, setEraserHover] = useState<{ x: number; y: number } | null>(null);
+  // An eraser drag works on its own copy of the page's strokes, shown as it goes, and hands it
+  // to the reader once when the Pencil lifts: one save and one Undo step per drag.
+  const eraseWorkingRef = useRef<InkStroke[] | null>(null);
+  const eraseChangedRef = useRef(false);
+  const eraseLastRef = useRef<{ x: number; y: number } | null>(null);
+  const [eraseView, setEraseView] = useState<InkStroke[] | null>(null);
+  // What erasing changed since the ink was last painted, so only those pixels are repainted.
+  const eraseHintRef = useRef<{ from: InkStroke[]; to: InkStroke[]; changes: InkChange[] } | null>(
+    null,
+  );
+  // The size ring under the eraser is moved directly: following the Pencil re-renders nothing.
+  const eraserRingRef = useRef<HTMLDivElement | null>(null);
+  const resetErase = () => {
+    eraseWorkingRef.current = null;
+    eraseChangedRef.current = false;
+    eraseLastRef.current = null;
+    setEraseView(null);
+  };
 
   // Smooth drag-to-reposition for Jump Buttons (in jump mode) & Text Labels (in text mode)
   const [dragItem, setDragItem] = useState<{
@@ -200,9 +230,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   useLayoutEffect(() => {
     activePointerId.current = null;
     discardLiveStroke();
-    erasingIds.current.clear();
-    areaWorkingStrokes.current = null;
-    areaChanged.current = false;
+    resetErase();
     const liveCanvas = liveCanvasRef.current;
     if (liveCanvas) {
       liveCanvas.getContext('2d')?.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
@@ -222,9 +250,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       activePointerId.current = null;
     }
     discardLiveStroke();
-    erasingIds.current.clear();
-    areaWorkingStrokes.current = null;
-    areaChanged.current = false;
+    resetErase();
     const liveCanvas = liveCanvasRef.current;
     if (liveCanvas) {
       liveCanvas.getContext('2d')?.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
@@ -330,13 +356,16 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     ctx.fillRect(0, 0, pxW, pxH);
   }, [displayPage, fitWidth, fitHeight, settledZoom]);
 
+  // While erasing, the page shows the drag's own copy of its strokes.
+  const paintStrokes = eraseView ?? strokes;
+
   const hasBehindStrokes =
     annotationsVisible &&
-    strokes.some((s) => s.tool === 'highlighter' || s.layer !== 'over');
+    paintStrokes.some((s) => s.tool === 'highlighter' || s.layer !== 'over');
 
   const hasOverStrokes =
     annotationsVisible &&
-    strokes.some((s) => s.tool !== 'highlighter' && s.layer === 'over');
+    paintStrokes.some((s) => s.tool !== 'highlighter' && s.layer === 'over');
 
   const interactiveInk = annotationMode !== 'off';
 
@@ -350,6 +379,8 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
   // 3. Paint committed vector strokes BEFORE browser paint (only mounted on pages that actually have strokes!)
   useLayoutEffect(() => {
+    const hint = eraseHintRef.current;
+    eraseHintRef.current = null;
     if (!hasBehindStrokes && !hasOverStrokes) return;
     const behindCanvas = inkCanvasRef.current;
     const overCanvas = inkOverCanvasRef.current;
@@ -366,15 +397,42 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
     // The reader hands over a freshly filtered list on every render. When the strokes already
     // painted are still the first ones in it, draw only the ones added since (a new stroke draws
-    // one stroke, not the whole page) and nothing at all when the list is unchanged.
+    // one stroke, not the whole page) and nothing at all when the list is unchanged. When some
+    // went or changed (erasing, undo), repaint only the boxes they covered.
+    const next = paintStrokes;
     const prev = paintedInkRef.current;
     let alreadyPainted = -1;
-    if (prev && prev.w === pxW && prev.h === pxH && strokes.length >= prev.strokes.length) {
-      alreadyPainted = prev.strokes.length;
-      for (let i = 0; i < prev.strokes.length; i++) {
-        if (strokes[i] !== prev.strokes[i]) {
-          alreadyPainted = -1;
-          break;
+    let dirty: InkRect[] | null = null;
+    if (prev && prev.w === pxW && prev.h === pxH) {
+      if (next.length >= prev.strokes.length) {
+        alreadyPainted = prev.strokes.length;
+        for (let i = 0; i < prev.strokes.length; i++) {
+          if (next[i] !== prev.strokes[i]) {
+            alreadyPainted = -1;
+            break;
+          }
+        }
+      }
+      if (alreadyPainted < 0) {
+        if (hint && sameStrokes(hint.from, prev.strokes) && sameStrokes(hint.to, next)) {
+          dirty = inkChangeRects(hint.changes, pxW, pxH);
+        } else {
+          const box = changedInkRect(prev.strokes, next, pxW, pxH);
+          dirty = box && [box];
+        }
+        if (dirty) {
+          // Clamped to the canvas; a repaint of most of it is done whole instead
+          let area = 0;
+          dirty = dirty
+            .map((r) => ({
+              x0: Math.max(0, r.x0),
+              y0: Math.max(0, r.y0),
+              x1: Math.min(pxW, r.x1),
+              y1: Math.min(pxH, r.y1),
+            }))
+            .filter((r) => r.x1 > r.x0 && r.y1 > r.y0);
+          for (const r of dirty) area += (r.x1 - r.x0) * (r.y1 - r.y0);
+          if (area > pxW * pxH * 0.5) dirty = null;
         }
       }
     }
@@ -385,17 +443,37 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     ) => {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
-      let from = alreadyPainted;
-      if (from < 0 || canvas !== prevCanvas || canvas.width !== pxW || canvas.height !== pxH) {
-        if (canvas.width !== pxW || canvas.height !== pxH) {
-          canvas.width = pxW;
-          canvas.height = pxH;
+      const reuse = canvas === prevCanvas && canvas.width === pxW && canvas.height === pxH;
+      if (reuse && alreadyPainted >= 0) {
+        for (let i = alreadyPainted; i < next.length; i++) {
+          if (inLayer(next[i])) drawStrokeOnCtx(ctx, next[i], pxW, pxH);
         }
-        ctx.clearRect(0, 0, pxW, pxH);
-        from = 0;
+        return;
       }
-      for (let i = from; i < strokes.length; i++) {
-        if (inLayer(strokes[i])) drawStrokeOnCtx(ctx, strokes[i], pxW, pxH);
+      if (reuse && dirty) {
+        if (dirty.length === 0) return;
+        ctx.save();
+        ctx.beginPath();
+        for (const d of dirty) ctx.rect(d.x0, d.y0, d.x1 - d.x0, d.y1 - d.y0);
+        ctx.clip();
+        for (const d of dirty) ctx.clearRect(d.x0, d.y0, d.x1 - d.x0, d.y1 - d.y0);
+        for (const stroke of next) {
+          if (!inLayer(stroke)) continue;
+          const r = strokeInkRect(stroke, pxW, pxH);
+          if (dirty.some((d) => r.x1 > d.x0 && r.x0 < d.x1 && r.y1 > d.y0 && r.y0 < d.y1)) {
+            drawStrokeOnCtx(ctx, stroke, pxW, pxH);
+          }
+        }
+        ctx.restore();
+        return;
+      }
+      if (canvas.width !== pxW || canvas.height !== pxH) {
+        canvas.width = pxW;
+        canvas.height = pxH;
+      }
+      ctx.clearRect(0, 0, pxW, pxH);
+      for (const stroke of next) {
+        if (inLayer(stroke)) drawStrokeOnCtx(ctx, stroke, pxW, pxH);
       }
     };
 
@@ -406,13 +484,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       paintLayer(overCanvas, prev?.over, (s) => s.tool !== 'highlighter' && s.layer === 'over');
     }
     paintedInkRef.current = {
-      strokes,
+      strokes: next,
       behind: hasBehindStrokes ? behindCanvas : null,
       over: hasOverStrokes ? overCanvas : null,
       w: pxW,
       h: pxH,
     };
-  }, [strokes, hasBehindStrokes, hasOverStrokes, fitWidth, fitHeight, settledZoom]);
+  }, [paintStrokes, hasBehindStrokes, hasOverStrokes, fitWidth, fitHeight, settledZoom]);
 
   // Keep live overlay canvas sized crisply ONLY when an annotation tool is actually active
   useLayoutEffect(() => {
@@ -499,6 +577,62 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     annotationMode === 'text' ||
     annotationMode === 'sticker';
 
+  const placeEraserRing = (pt: InkPoint | null) => {
+    const ring = eraserRingRef.current;
+    if (!ring) return;
+    if (!pt) {
+      ring.style.display = 'none';
+      return;
+    }
+    ring.style.left = `${pt.x * 100}%`;
+    ring.style.top = `${pt.y * 100}%`;
+    ring.style.display = '';
+  };
+
+  /**
+   * Erases along the eraser's path from where it last was to pt, on the drag's own copy of the
+   * strokes, in steps of half the eraser's width so a fast swipe misses nothing in between.
+   * Returns whether anything was erased.
+   */
+  const eraseTo = (pt: InkPoint): boolean => {
+    const working = eraseWorkingRef.current;
+    if (!working) return false;
+    const last = eraseLastRef.current;
+    eraseLastRef.current = { x: pt.x, y: pt.y };
+    const aspect = aspectRatio > 0.05 ? aspectRatio : 0.77;
+    const dist = last ? Math.hypot(pt.x - last.x, (pt.y - last.y) / aspect) : 0;
+    const steps = last ? Math.max(1, Math.ceil(dist / Math.max(0.002, eraserRadius * 0.5))) : 1;
+    let next = working;
+    const changes: InkChange[] = [];
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const x = last ? last.x + (pt.x - last.x) * t : pt.x;
+      const y = last ? last.y + (pt.y - last.y) * t : pt.y;
+      if (eraserMode === 'area') {
+        next = eraseAreaFromStrokes(next, pageNumber, x, y, eraserRadius, aspectRatio, changes)
+          .nextStrokes;
+      } else {
+        const hits = strokesTouchedBy(next, pageNumber, x, y, eraserRadius, aspectRatio);
+        if (hits.length > 0) {
+          const gone = new Set(hits);
+          next = next.filter((s) => !gone.has(s));
+          for (const stroke of hits) changes.push({ stroke, runs: [stroke.points] });
+        }
+      }
+    }
+    if (next === working) return false;
+    eraseWorkingRef.current = next;
+    eraseChangedRef.current = true;
+    const hint = eraseHintRef.current;
+    if (hint && hint.to === working) {
+      hint.to = next;
+      for (const c of changes) hint.changes.push(c);
+    } else {
+      eraseHintRef.current = { from: working, to: next, changes };
+    }
+    return true;
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (annotationMode === 'off' || isPinching) return;
     // Palm rejection ONLY ignores finger touches during freehand drawing/erasing,
@@ -511,6 +645,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     if (!e.isPrimary && e.pointerType === 'touch') {
       activePointerId.current = null;
       discardLiveStroke();
+      resetErase();
       const liveCanvas = liveCanvasRef.current;
       if (liveCanvas) {
         liveCanvas.getContext('2d')?.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
@@ -535,32 +670,12 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     activePointerId.current = e.pointerId;
 
     if (annotationMode === 'eraser') {
-      setEraserHover({ x: pt.x, y: pt.y });
-      if (eraserMode === 'area') {
-        areaWorkingStrokes.current = strokes;
-        areaChanged.current = false;
-        const res = eraseAreaFromStrokes(
-          areaWorkingStrokes.current,
-          pageNumber,
-          pt.x,
-          pt.y,
-          eraserRadius,
-          aspectRatio,
-        );
-        if (res.changed) {
-          const isFirstChange = !areaChanged.current;
-          areaWorkingStrokes.current = res.nextStrokes;
-          areaChanged.current = true;
-          onReplacePageStrokes(pageNumber, res.nextStrokes, isFirstChange);
-        }
-      } else {
-        erasingIds.current.clear();
-        const hits = hitTestStrokes(strokes, pageNumber, pt.x, pt.y, eraserRadius, aspectRatio);
-        if (hits.length > 0) {
-          hits.forEach((id) => erasingIds.current.add(id));
-          onRemoveStrokes(hits);
-        }
-      }
+      placeEraserRing(pt);
+      strokeRectRef.current = containerRef.current?.getBoundingClientRect() ?? null;
+      eraseWorkingRef.current = strokes;
+      eraseChangedRef.current = false;
+      eraseLastRef.current = null;
+      if (eraseTo(pt)) setEraseView(eraseWorkingRef.current);
       return;
     }
 
@@ -578,9 +693,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (isPinching) return;
-    if (annotationMode === 'eraser') {
-      const hoverPt = toNormPoint(e);
-      if (hoverPt) setEraserHover({ x: hoverPt.x, y: hoverPt.y });
+    if (annotationMode === 'eraser' && !(pencilOnly && e.pointerType === 'touch')) {
+      const dragging = activePointerId.current === e.pointerId;
+      placeEraserRing(toNormPoint(e, dragging ? strokeRectRef.current : null));
     }
     if (activePointerId.current !== e.pointerId) return;
     e.stopPropagation();
@@ -593,43 +708,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     const samples = events.length > 0 ? events : [native];
 
     if (annotationMode === 'eraser') {
-      if (eraserMode === 'area') {
-        let working = areaWorkingStrokes.current ?? strokes;
-        let stepChanged = false;
-        for (const sample of samples) {
-          const pt = toNormPoint(sample);
-          if (!pt) continue;
-          const res = eraseAreaFromStrokes(
-            working,
-            pageNumber,
-            pt.x,
-            pt.y,
-            eraserRadius,
-            aspectRatio,
-          );
-          if (res.changed) {
-            working = res.nextStrokes;
-            stepChanged = true;
-          }
-        }
-        if (stepChanged) {
-          const isFirstChange = !areaChanged.current;
-          areaWorkingStrokes.current = working;
-          areaChanged.current = true;
-          onReplacePageStrokes(pageNumber, working, isFirstChange);
-        }
-      } else {
-        for (const sample of samples) {
-          const pt = toNormPoint(sample);
-          if (!pt) continue;
-          const hits = hitTestStrokes(strokes, pageNumber, pt.x, pt.y, eraserRadius, aspectRatio);
-          const fresh = hits.filter((id) => !erasingIds.current.has(id));
-          if (fresh.length > 0) {
-            fresh.forEach((id) => erasingIds.current.add(id));
-            onRemoveStrokes(fresh);
-          }
-        }
+      const rect = strokeRectRef.current;
+      let changed = false;
+      for (const sample of samples) {
+        const pt = toNormPoint(sample, rect);
+        if (pt && eraseTo(pt)) changed = true;
       }
+      if (changed) setEraseView(eraseWorkingRef.current);
       return;
     }
 
@@ -654,6 +739,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     activePointerId.current = null;
     e.stopPropagation();
 
+    if (eraseWorkingRef.current) {
+      if (eraseChangedRef.current) {
+        onReplacePageStrokes(pageNumber, eraseWorkingRef.current, true);
+      }
+      resetErase();
+    }
+
     const points = liveStrokeRef.current?.points ?? [];
     discardLiveStroke();
 
@@ -673,9 +765,6 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         points: simplified,
       });
     }
-    erasingIds.current.clear();
-    areaWorkingStrokes.current = null;
-    areaChanged.current = false;
   };
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -768,7 +857,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           onPointerUp={finalizePointer}
           onPointerCancel={finalizePointer}
           onClick={handleCanvasClick}
-          onPointerLeave={() => setEraserHover(null)}
+          onPointerLeave={() => placeEraserRing(null)}
           className={`ink-surface pointer-events-auto absolute inset-0 h-full w-full ${cursorClass}`}
           style={{
             // Live ink is painted opaque; the stroke's opacity is applied here, once, so the
@@ -783,11 +872,11 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       )}
 
       {/* Live Eraser Size Preview Ring */}
-      {annotationMode === 'eraser' && eraserHover && (
+      {annotationMode === 'eraser' && (
         <div
+          ref={eraserRingRef}
           style={{
-            left: `${eraserHover.x * 100}%`,
-            top: `${eraserHover.y * 100}%`,
+            display: 'none',
             width: `${Math.max(10, eraserRadius * 2 * fitWidth)}px`,
             height: `${Math.max(10, eraserRadius * 2 * fitWidth)}px`,
             transform: 'translate(-50%, -50%)',

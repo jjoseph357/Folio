@@ -914,17 +914,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     [commitAnnotations, score.annotations],
   );
 
-  const handleRemoveStrokes = useCallback(
-    (ids: string[]) => {
-      const removeSet = new Set(ids);
-      commitAnnotations({
-        ...score.annotations,
-        strokes: score.annotations.strokes.filter((s) => !removeSet.has(s.id)),
-      });
-    },
-    [commitAnnotations, score.annotations],
-  );
-
   const handleReplacePageStrokes = useCallback(
     (pageNum: number, nextPageStrokes: InkStroke[], pushUndo: boolean) => {
       const next: PageAnnotations = {
@@ -2092,7 +2081,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 )}
                 isHighlighted={highlightedPage === slot.pageNumber}
                 onAddStroke={handleAddStroke}
-                onRemoveStrokes={handleRemoveStrokes}
                 onReplacePageStrokes={handleReplacePageStrokes}
                 onAddSticker={handleAddSticker}
                 onRemoveSticker={handleRemoveSticker}

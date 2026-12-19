@@ -408,10 +408,195 @@ export function drawPageAnnotationsOnCtx(
   }
 }
 
+interface StrokeBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+// Strokes are never changed in place (an edit makes a new object), so their bounds are kept.
+const boundsCache = new WeakMap<InkStroke, StrokeBounds>();
+
+export function strokeBounds(stroke: InkStroke): StrokeBounds {
+  let b = boundsCache.get(stroke);
+  if (b) return b;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of stroke.points) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  b = { minX, minY, maxX, maxY };
+  boundsCache.set(stroke, b);
+  return b;
+}
+
+/** How far a stroke's ink reaches from its centre line at most, as a fraction of the page width. */
+export function inkReach(stroke: InkStroke): number {
+  if (stroke.tool === 'highlighter') return stroke.width * 0.5;
+  if (stroke.tool === 'pencil') return stroke.width * 0.7;
+  return Math.max(stroke.width, 0.0014) * 0.81;
+}
+
+export interface InkRect {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** The canvas pixels the ink of these points covers, drawn as part of a stroke of that tool and width. */
+function samplesRect(points: InkPoint[], tool: StrokeTool, width: number, w: number, h: number): InkRect {
+  const s = strokeSamples(points, tool, width, w, h);
+  if (tool === 'pen' && s.length === 3) s[2] = Math.max(0.8, s[2]);
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (let i = 0; i < s.length; i += 3) {
+    const r = s[i + 2];
+    if (s[i] - r < x0) x0 = s[i] - r;
+    if (s[i + 1] - r < y0) y0 = s[i + 1] - r;
+    if (s[i] + r > x1) x1 = s[i] + r;
+    if (s[i + 1] + r > y1) y1 = s[i + 1] + r;
+  }
+  // Two pixels more for anti-aliasing
+  return { x0: Math.floor(x0 - 2), y0: Math.floor(y0 - 2), x1: Math.ceil(x1 + 2), y1: Math.ceil(y1 + 2) };
+}
+
+const inkRectCache = new WeakMap<InkStroke, { w: number; h: number; rect: InkRect }>();
+
+/** The canvas pixels a stroke's ink covers: clearing and repainting this box leaves nothing of it. */
+export function strokeInkRect(stroke: InkStroke, w: number, h: number): InkRect {
+  const cached = inkRectCache.get(stroke);
+  if (cached && cached.w === w && cached.h === h) return cached.rect;
+  const rect = samplesRect(stroke.points, stroke.tool, stroke.width, w, h);
+  inkRectCache.set(stroke, { w, h, rect });
+  return rect;
+}
+
 /**
- * Vector partial-area eraser: splits any stroke intersecting the eraser circle cleanly at the
- * boundary, erasing ONLY the area under the eraser while preserving remaining segments as crisp
- * vector strokes (works with Undo/Redo, thumbnails, and Rust PDF export!).
+ * Where erasing changed a stroke's ink: runs of points whose curve covers every changed pixel,
+ * the old ink taken away and the new ends of what is left. Turned into canvas boxes when painting.
+ */
+export interface InkChange {
+  stroke: InkStroke;
+  runs: InkPoint[][];
+}
+
+export function inkChangeRects(changes: InkChange[], w: number, h: number): InkRect[] {
+  const rects: InkRect[] = [];
+  for (const c of changes) {
+    for (const run of c.runs) {
+      rects.push(
+        run === c.stroke.points
+          ? strokeInkRect(c.stroke, w, h)
+          : samplesRect(run, c.stroke.tool, c.stroke.width, w, h),
+      );
+    }
+  }
+  return rects;
+}
+
+/**
+ * The canvas box to repaint when a page's strokes go from `before` to `after`: the union of the
+ * ink of every stroke that went or came. Null when a full repaint is needed instead, because the
+ * kept strokes changed order or the box covers most of the canvas; empty when nothing changed.
+ */
+export function changedInkRect(
+  before: InkStroke[],
+  after: InkStroke[],
+  w: number,
+  h: number,
+): InkRect | null {
+  const inAfter = new Set(after);
+  const inBefore = new Set(before);
+  // Kept strokes must stay in the same order, or their overlaps would stack differently.
+  let j = 0;
+  for (const s of after) {
+    if (!inBefore.has(s)) continue;
+    while (j < before.length && !inAfter.has(before[j])) j++;
+    if (before[j] !== s) return null;
+    j++;
+  }
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  const grow = (s: InkStroke) => {
+    const r = strokeInkRect(s, w, h);
+    if (r.x0 < x0) x0 = r.x0;
+    if (r.y0 < y0) y0 = r.y0;
+    if (r.x1 > x1) x1 = r.x1;
+    if (r.y1 > y1) y1 = r.y1;
+  };
+  for (const s of before) if (!inAfter.has(s)) grow(s);
+  for (const s of after) if (!inBefore.has(s)) grow(s);
+  if (x0 === Infinity) return { x0: 0, y0: 0, x1: 0, y1: 0 };
+  x0 = Math.max(0, x0);
+  y0 = Math.max(0, y0);
+  x1 = Math.min(w, x1);
+  y1 = Math.min(h, y1);
+  if ((x1 - x0) * (y1 - y0) > w * h * 0.5) return null;
+  return { x0, y0, x1, y1 };
+}
+
+/**
+ * The strokes on a page that an eraser circle touches (centre and radius in page-width
+ * units, y in page-height units). Touching the ink counts, not just its centre line.
+ */
+export function strokesTouchedBy(
+  strokes: InkStroke[],
+  page: number,
+  cx: number,
+  cy: number,
+  radius: number,
+  aspectRatio: number,
+): InkStroke[] {
+  const aspect = aspectRatio > 0.05 ? aspectRatio : 0.77;
+  const hits: InkStroke[] = [];
+  for (const stroke of strokes) {
+    if (stroke.page !== page || stroke.points.length === 0) continue;
+    const r = radius + inkReach(stroke);
+    const b = strokeBounds(stroke);
+    if (cx + r < b.minX || cx - r > b.maxX || cy + r * aspect < b.minY || cy - r * aspect > b.maxY) {
+      continue;
+    }
+    const pts = stroke.points;
+    const r2 = r * r;
+    let hit = false;
+    if (pts.length === 1) {
+      const dx = pts[0].x - cx;
+      const dy = (pts[0].y - cy) / aspect;
+      hit = dx * dx + dy * dy <= r2;
+    }
+    for (let i = 1; i < pts.length && !hit; i++) {
+      // Distance from the centre to the segment, in page-width units
+      const ax = pts[i - 1].x - cx;
+      const ay = (pts[i - 1].y - cy) / aspect;
+      const dx = pts[i].x - pts[i - 1].x;
+      const dy = (pts[i].y - pts[i - 1].y) / aspect;
+      const len2 = dx * dx + dy * dy;
+      const t = len2 > 0 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2)) : 0;
+      const px = ax + dx * t;
+      const py = ay + dy * t;
+      hit = px * px + py * py <= r2;
+    }
+    if (hit) hits.push(stroke);
+  }
+  return hits;
+}
+
+/**
+ * Erase Area: cuts away the part of each stroke inside the eraser circle. A stroke is cut exactly
+ * where its centre line crosses the circle (grown by the ink's half-width, so no ink is left inside
+ * the ring), and keeps its own points everywhere else: the rest of it looks exactly as before.
+ * Returns the same array when nothing was touched.
  */
 export function eraseAreaFromStrokes(
   strokes: InkStroke[],
@@ -420,91 +605,136 @@ export function eraseAreaFromStrokes(
   cy: number,
   radius: number,
   aspectRatio: number,
+  changes?: InkChange[],
 ): { changed: boolean; nextStrokes: InkStroke[] } {
   const aspect = aspectRatio > 0.05 ? aspectRatio : 0.77;
-  let changed = false;
-  const nextStrokes: InkStroke[] = [];
+  let nextStrokes: InkStroke[] | null = null;
 
-  for (const stroke of strokes) {
-    if (stroke.page !== page || stroke.points.length === 0) {
-      nextStrokes.push(stroke);
-      continue;
-    }
-
-    const effR = radius + stroke.width * 0.35;
-
-    // Fast AABB rejection
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const pt of stroke.points) {
-      if (pt.x < minX) minX = pt.x;
-      if (pt.x > maxX) maxX = pt.x;
-      if (pt.y < minY) minY = pt.y;
-      if (pt.y > maxY) maxY = pt.y;
-    }
-    if (
-      cx + effR < minX ||
-      cx - effR > maxX ||
-      cy + effR * aspect < minY ||
-      cy - effR * aspect > maxY
-    ) {
-      nextStrokes.push(stroke);
-      continue;
-    }
-
-    // Subdivide long segments so partial erasing cuts cleanly right at the eraser edge
-    const dense: InkPoint[] = [stroke.points[0]];
-    const maxStep = Math.max(0.0025, radius * 0.32);
-    for (let i = 1; i < stroke.points.length; i++) {
-      const a = stroke.points[i - 1];
-      const b = stroke.points[i];
-      const dist = Math.hypot(b.x - a.x, (b.y - a.y) / aspect);
-      const steps = Math.max(1, Math.min(48, Math.ceil(dist / maxStep)));
-      for (let s = 1; s <= steps; s++) {
-        const t = s / steps;
-        dense.push({
-          x: a.x + (b.x - a.x) * t,
-          y: a.y + (b.y - a.y) * t,
-          pressure: a.pressure + (b.pressure - a.pressure) * t,
-        });
+  for (let si = 0; si < strokes.length; si++) {
+    const stroke = strokes[si];
+    let replaced: InkStroke[] | null = null;
+    if (stroke.page === page && stroke.points.length > 0) {
+      const r = radius + inkReach(stroke);
+      const b = strokeBounds(stroke);
+      if (
+        !(cx + r < b.minX || cx - r > b.maxX || cy + r * aspect < b.minY || cy - r * aspect > b.maxY)
+      ) {
+        replaced = cutStroke(stroke, cx, cy, r, aspect, changes);
       }
     }
-
-    const pieces: InkPoint[][] = [];
-    let current: InkPoint[] = [];
-    let strokeTouched = false;
-
-    for (const pt of dense) {
-      const d = Math.hypot(pt.x - cx, (pt.y - cy) / aspect);
-      if (d <= effR) {
-        strokeTouched = true;
-        if (current.length >= 2) {
-          pieces.push(current);
-        }
-        current = [];
-      } else {
-        current.push(pt);
-      }
-    }
-    if (current.length >= 2 || (stroke.points.length === 1 && !strokeTouched && current.length === 1)) {
-      pieces.push(current);
-    }
-
-    if (!strokeTouched) {
+    if (replaced) {
+      if (!nextStrokes) nextStrokes = strokes.slice(0, si);
+      for (const piece of replaced) nextStrokes.push(piece);
+    } else if (nextStrokes) {
       nextStrokes.push(stroke);
-    } else {
-      changed = true;
-      for (let i = 0; i < pieces.length; i++) {
-        nextStrokes.push({
-          ...stroke,
-          id: i === 0 ? stroke.id : safeUuid(),
-          points: pieces[i],
-        });
-      }
     }
   }
+  return nextStrokes ? { changed: true, nextStrokes } : { changed: false, nextStrokes: strokes };
+}
 
-  return { changed, nextStrokes };
+/** The pieces left of a stroke after cutting out a circle, or null when the circle misses it. */
+function cutStroke(
+  stroke: InkStroke,
+  cx: number,
+  cy: number,
+  r: number,
+  aspect: number,
+  changes?: InkChange[],
+): InkStroke[] | null {
+  const pts = stroke.points;
+  const r2 = r * r;
+  const inside = (p: InkPoint) => {
+    const dx = p.x - cx;
+    const dy = (p.y - cy) / aspect;
+    return dx * dx + dy * dy <= r2;
+  };
+  const at = (a: InkPoint, b: InkPoint, t: number): InkPoint => ({
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+    pressure: a.pressure + (b.pressure - a.pressure) * t,
+  });
+
+  if (pts.length === 1) {
+    if (!inside(pts[0])) return null;
+    changes?.push({ stroke, runs: [pts] });
+    return [];
+  }
+
+  const pieces: InkPoint[][] = [];
+  let current: InkPoint[] = [];
+  let touched = false;
+  // First and last point index of the segments the circle touches
+  let lo = pts.length;
+  let hi = -1;
+  const flush = () => {
+    if (current.length >= 2) pieces.push(current);
+    current = [];
+  };
+
+  if (inside(pts[0])) {
+    touched = true;
+    lo = 0;
+    hi = 0;
+  } else {
+    current.push(pts[0]);
+  }
+
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    // Where the segment a→b is inside the circle: |a + t(b - a) - c| <= r, for t in [t0, t1]
+    const dx = b.x - a.x;
+    const dy = (b.y - a.y) / aspect;
+    const fx = a.x - cx;
+    const fy = (a.y - cy) / aspect;
+    const A = dx * dx + dy * dy;
+    const B = 2 * (fx * dx + fy * dy);
+    const C = fx * fx + fy * fy - r2;
+    const disc = B * B - 4 * A * C;
+    let t0 = 1;
+    let t1 = 0;
+    if (A > 1e-14 && disc > 0) {
+      const sq = Math.sqrt(disc);
+      t0 = (-B - sq) / (2 * A);
+      t1 = (-B + sq) / (2 * A);
+    } else if (C <= 0) {
+      // Too short to measure, and inside
+      t0 = 0;
+      t1 = 1;
+    }
+    const enter = Math.max(0, t0);
+    const exit = Math.min(1, t1);
+    if (enter >= exit) {
+      // This segment stays outside the circle
+      current.push(b);
+      continue;
+    }
+    touched = true;
+    if (i - 1 < lo) lo = i - 1;
+    if (i > hi) hi = i;
+    if (enter > 0) {
+      current.push(at(a, b, enter));
+      flush();
+    } else {
+      current = [];
+    }
+    if (exit < 1) current = [at(a, b, exit), b];
+  }
+  flush();
+  if (!touched) return null;
+  if (changes) {
+    // A segment's curve also depends on the points either side of it: three either way covers
+    // every segment whose shape changed. The new ends are the last few points of each piece.
+    const runs = [pts.slice(Math.max(0, lo - 3), Math.min(pts.length, hi + 4))];
+    for (const piece of pieces) {
+      if (piece[0] !== pts[0]) runs.push(piece.slice(0, 5));
+      if (piece[piece.length - 1] !== pts[pts.length - 1]) runs.push(piece.slice(-5));
+    }
+    changes.push({ stroke, runs });
+  }
+  return pieces.map((points, i) => ({
+    ...stroke,
+    id: i === 0 ? stroke.id : safeUuid(),
+    points,
+  }));
 }
