@@ -1,0 +1,407 @@
+import { describe, expect, it } from 'vitest';
+import {
+  hashText,
+  matchJoiningScores,
+  parseManifest,
+  pdfFileName,
+  planSync,
+  scoreHash,
+  stableStringify,
+  type ScoreFile,
+  type SyncManifest,
+} from './syncCore';
+import { Device, makeScore } from './syncTestKit';
+import {
+  SyncAuthError,
+  SyncConflictError,
+  type SyncTransport,
+} from './syncEngine';
+
+// ── Fakes ─────────────────────────────────────────────────────────────────────
+
+class MemoryCloud implements SyncTransport {
+  manifest: { manifest: SyncManifest; rev: string } | null = null;
+  scores = new Map<string, ScoreFile>();
+  pdfs = new Map<string, { bytes: Uint8Array; at: number }>();
+  revN = 0;
+  manifestWrites = 0;
+  /** Calls left before writePdf starts failing (for interrupted syncs). */
+  pdfWritesLeft = Infinity;
+  /** Run before the next manifest write (to simulate another device syncing meanwhile). */
+  beforeWrite: (() => void) | null = null;
+  expired = false;
+  clock = 1_000_000;
+
+  private check() {
+    if (this.expired) throw new SyncAuthError('signed out');
+  }
+  async readManifest() {
+    this.check();
+    return this.manifest ? structuredClone(this.manifest) : null;
+  }
+  async writeManifest(m: SyncManifest, prevRev: string | null) {
+    this.check();
+    const hook = this.beforeWrite;
+    this.beforeWrite = null;
+    hook?.();
+    if ((this.manifest?.rev ?? null) !== prevRev) throw new SyncConflictError();
+    this.manifestWrites++;
+    this.manifest = { manifest: structuredClone(m), rev: `r${++this.revN}` };
+    return this.manifest.rev;
+  }
+  async readScore(id: string) {
+    this.check();
+    const f = this.scores.get(id);
+    return f ? structuredClone(f) : null;
+  }
+  async writeScore(id: string, file: ScoreFile) {
+    this.check();
+    this.scores.set(id, structuredClone(file));
+  }
+  async deleteScore(id: string) {
+    this.check();
+    this.scores.delete(id);
+  }
+  async listPdfs() {
+    this.check();
+    return new Map([...this.pdfs].map(([k, v]) => [k, v.at]));
+  }
+  async readPdf(hash: string) {
+    this.check();
+    return this.pdfs.get(pdfFileName(hash))?.bytes.slice() ?? null;
+  }
+  async writePdf(hash: string, bytes: Uint8Array) {
+    this.check();
+    if (this.pdfWritesLeft-- <= 0) throw new Error('network down');
+    this.pdfs.set(pdfFileName(hash), { bytes: bytes.slice(), at: this.clock });
+  }
+  async deletePdf(name: string) {
+    this.check();
+    this.pdfs.delete(name);
+  }
+}
+
+// ── Pure parts ────────────────────────────────────────────────────────────────
+
+describe('fingerprints', () => {
+  it('sorts keys, so equal content gives equal text', () => {
+    expect(stableStringify({ b: 1, a: [2, { d: 3, c: undefined }] })).toBe(
+      stableStringify({ a: [2, { d: 3 }], b: 1 }),
+    );
+  });
+
+  it('ignores what belongs to one device, and the id', () => {
+    const a = makeScore('a', 'Berceuse');
+    const b = { ...makeScore('b', 'Berceuse'), lastCursor: 3, lastOpenedAt: 99, updatedAt: 5 };
+    expect(scoreHash(a)).toBe(scoreHash(b));
+    expect(scoreHash({ ...a, favorite: true })).not.toBe(scoreHash(a));
+  });
+
+  it('is 14 hex digits and differs for near-identical text', () => {
+    expect(hashText('abc')).toMatch(/^[0-9a-f]{14}$/);
+    expect(hashText('abc')).not.toBe(hashText('abd'));
+  });
+
+  it('refuses a manifest from a newer Folio', () => {
+    expect(() => parseManifest({ v: 99 })).toThrow(/newer version/);
+    expect(parseManifest({ v: 1 }).scores).toEqual({});
+  });
+});
+
+describe('planSync', () => {
+  const plan = (
+    L: [string, string, number][],
+    R: Record<string, { h: string; t: number; del?: true }>,
+    B: Record<string, string>,
+  ) =>
+    Object.fromEntries(
+      planSync(new Map(L.map(([id, h, t]) => [id, { h, t }])), R, B).map((p) => [p.id, p.action]),
+    );
+
+  it('new on one side moves to the other', () => {
+    expect(plan([['a', 'x', 1]], {}, {})).toEqual({ a: 'push' });
+    expect(plan([], { a: { h: 'x', t: 1 } }, {})).toEqual({ a: 'pull' });
+  });
+  it('unchanged means nothing to do; same on both means adopt', () => {
+    expect(plan([['a', 'x', 1]], { a: { h: 'x', t: 1 } }, { a: 'x' })).toEqual({});
+    expect(plan([['a', 'x', 1]], { a: { h: 'x', t: 1 } }, {})).toEqual({ a: 'adopt' });
+  });
+  it('the side that changed wins', () => {
+    expect(plan([['a', 'y', 1]], { a: { h: 'x', t: 1 } }, { a: 'x' })).toEqual({ a: 'push' });
+    expect(plan([['a', 'x', 1]], { a: { h: 'y', t: 1 } }, { a: 'x' })).toEqual({ a: 'pull' });
+  });
+  it('both changed: the newer edit wins', () => {
+    expect(plan([['a', 'y', 5]], { a: { h: 'z', t: 9 } }, { a: 'x' })).toEqual({ a: 'pull' });
+    expect(plan([['a', 'y', 9]], { a: { h: 'z', t: 5 } }, { a: 'x' })).toEqual({ a: 'push' });
+  });
+  it('deletes go across, but an edit beats a delete', () => {
+    expect(plan([], { a: { h: 'x', t: 1 } }, { a: 'x' })).toEqual({ a: 'push-delete' });
+    expect(plan([['a', 'x', 1]], { a: { h: '', t: 2, del: true } }, { a: 'x' })).toEqual({
+      a: 'pull-delete',
+    });
+    expect(plan([], { a: { h: 'y', t: 2 } }, { a: 'x' })).toEqual({ a: 'pull' });
+    expect(plan([['a', 'y', 1]], { a: { h: '', t: 2, del: true } }, { a: 'x' })).toEqual({
+      a: 'push',
+    });
+  });
+  it('gone on both sides is forgotten', () => {
+    expect(plan([], { a: { h: '', t: 2, del: true } }, { a: 'x' })).toEqual({ a: 'forget' });
+    expect(plan([], {}, { a: 'x' })).toEqual({ a: 'forget' });
+  });
+});
+
+describe('matchJoiningScores', () => {
+  it('pairs by PDF and title, each cloud score once', () => {
+    const pairs = matchJoiningScores(
+      [
+        { id: 'l1', title: 'Berceuse', pdfHash: 'p1' },
+        { id: 'l2', title: 'berceuse ', pdfHash: 'p1' },
+        { id: 'l3', title: 'Other', pdfHash: 'p1' },
+      ],
+      { c1: { h: 'h', t: 1, pdf: 'p1', n: 'Berceuse' } },
+      {},
+    );
+    expect([...pairs]).toEqual([['l1', 'c1']]);
+  });
+  it('leaves known scores alone', () => {
+    const pairs = matchJoiningScores(
+      [{ id: 'l1', title: 'B', pdfHash: 'p1' }],
+      { c1: { h: 'h', t: 1, pdf: 'p1', n: 'B' } },
+      { l1: 'x' },
+    );
+    expect(pairs.size).toBe(0);
+  });
+});
+
+// ── Two devices ───────────────────────────────────────────────────────────────
+
+describe('runSync between two devices', () => {
+  const setup = () => {
+    const cloud = new MemoryCloud();
+    const ipad = new Device();
+    const pc = new Device();
+    return { cloud, ipad, pc };
+  };
+
+  it('sends a library, then a new device receives all of it', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'Berceuse', [1, 2, 3], { tags: ['Chopin'], favorite: true, lastCursor: 2 });
+    ipad.add('b', 'Berceuse (copy)', [1, 2, 3]);
+    ipad.add('c', 'Trio', [4, 5]);
+    ipad.playlists.set('p', { id: 'p', name: 'Recital', color: 'red', createdAt: 1 });
+    ipad.edit('c', { playlistIds: ['p'] }, 1001);
+    ipad.tags = ['Recital pieces'];
+
+    const sent = await ipad.sync(cloud);
+    expect(sent).toMatchObject({ sent: 3, received: 0, failed: 0 });
+    expect(cloud.pdfs.size).toBe(2); // the shared PDF once
+    expect(cloud.manifest!.manifest.tags).toEqual(['Recital pieces']);
+
+    const got = await pc.sync(cloud);
+    expect(got).toMatchObject({ sent: 0, received: 3, failed: 0, changedHere: true });
+    expect(pc.titles()).toEqual(['Berceuse', 'Berceuse (copy)', 'Trio']);
+    expect(pc.scores.get('a')).toMatchObject({ favorite: true, tags: ['Chopin'], lastCursor: 0 });
+    expect(Array.from(pc.pdfBytes.get('c')!)).toEqual([4, 5]);
+    expect(pc.thumbs.get('a')).toBe('data:image/jpeg;base64,a');
+    expect(pc.playlists.get('p')?.name).toBe('Recital');
+    expect(pc.scores.get('c')?.playlistIds).toEqual(['p']);
+    expect(pc.tags).toEqual(['Recital pieces']);
+  });
+
+  it('a second sync with nothing new moves nothing and writes nothing', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'Berceuse', [1]);
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    const writes = cloud.manifestWrites;
+    for (const d of [ipad, pc, ipad]) {
+      expect(await d.sync(cloud)).toMatchObject({ sent: 0, received: 0, changedHere: false });
+    }
+    expect(cloud.manifestWrites).toBe(writes);
+  });
+
+  it('edits go across, and each device keeps its own place in the score', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'Berceuse', [1]);
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    pc.edit('a', { lastCursor: 3, lastOpenedAt: 50 }, 1500); // reading only: nothing to send
+    expect(await pc.sync(cloud)).toMatchObject({ sent: 0 });
+    ipad.edit('a', { composer: 'Chopin', annotations: { strokes: [], stickers: [], textLabels: [] } }, 2000);
+    await ipad.sync(cloud);
+    expect(await pc.sync(cloud)).toMatchObject({ received: 1 });
+    expect(pc.scores.get('a')).toMatchObject({ composer: 'Chopin', lastCursor: 3, lastOpenedAt: 50 });
+    // Received content isn't sent back.
+    expect(await pc.sync(cloud)).toMatchObject({ sent: 0, received: 0 });
+  });
+
+  it('edits to different scores on both devices both survive', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'A', [1]);
+    ipad.add('b', 'B', [2]);
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    ipad.edit('a', { composer: 'from iPad' }, 2000);
+    pc.edit('b', { composer: 'from PC' }, 2001);
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    await ipad.sync(cloud);
+    for (const d of [ipad, pc]) {
+      expect(d.scores.get('a')?.composer).toBe('from iPad');
+      expect(d.scores.get('b')?.composer).toBe('from PC');
+    }
+  });
+
+  it('the same score edited on both: the later edit wins everywhere', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'A', [1]);
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    ipad.edit('a', { composer: 'earlier' }, 2000);
+    pc.edit('a', { composer: 'later' }, 3000);
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    await ipad.sync(cloud);
+    expect(ipad.scores.get('a')?.composer).toBe('later');
+    expect(pc.scores.get('a')?.composer).toBe('later');
+  });
+
+  it('a delete goes across', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'A', [1]);
+    ipad.add('b', 'B', [2]);
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    await ipad.deleteScore('a');
+    expect(await ipad.sync(cloud)).toMatchObject({ deletedThere: 1 });
+    expect(await pc.sync(cloud)).toMatchObject({ deletedHere: 1 });
+    expect(pc.titles()).toEqual(['B']);
+    expect(cloud.scores.has('a')).toBe(false);
+  });
+
+  it('a score deleted on one device but edited on the other is kept', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'A', [1]);
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    pc.edit('a', { composer: 'marked up' }, 2000);
+    await pc.sync(cloud);
+    await ipad.deleteScore('a');
+    await ipad.sync(cloud);
+    expect(ipad.scores.get('a')?.composer).toBe('marked up');
+    expect(pc.scores.has('a')).toBe(true);
+  });
+
+  it('a device joining with the same scores under other ids ends with one copy', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('ipad-1', 'Berceuse', [1, 2]);
+    ipad.add('ipad-2', 'Trio', [3]);
+    ipad.playlists.set('pi', { id: 'pi', name: 'Recital', color: 'red', createdAt: 1 });
+    await ipad.sync(cloud);
+    pc.add('pc-1', 'Berceuse', [1, 2]);
+    pc.add('pc-3', 'Etude', [9]);
+    pc.playlists.set('pp', { id: 'pp', name: 'recital', color: 'red', createdAt: 1 });
+    pc.edit('pc-1', { playlistIds: ['pp'] }, 1500);
+    await pc.sync(cloud);
+    await ipad.sync(cloud);
+    expect(pc.titles()).toEqual(['Berceuse', 'Etude', 'Trio']);
+    expect(ipad.titles()).toEqual(['Berceuse', 'Etude', 'Trio']);
+    expect(pc.scores.has('ipad-1')).toBe(true);
+    expect(pc.scores.has('pc-1')).toBe(false);
+    expect([...pc.playlists.keys()]).toEqual(['pi']);
+    expect(pc.scores.get('ipad-1')?.playlistIds).toEqual(['pi']);
+    expect(ipad.scores.get('ipad-1')?.playlistIds).toEqual(['pi']);
+  });
+
+  it('playlist changes and deletes go across', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'A', [1]);
+    ipad.playlists.set('p', { id: 'p', name: 'Gig', color: 'red', createdAt: 1 });
+    ipad.edit('a', { playlistIds: ['p'] }, 1001);
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    pc.playlists.set('p', { id: 'p', name: 'Friday gig', color: 'red', createdAt: 1 });
+    await pc.sync(cloud);
+    await ipad.sync(cloud);
+    expect(ipad.playlists.get('p')?.name).toBe('Friday gig');
+    await ipad.deletePlaylist('p');
+    ipad.edit('a', {}, 3000);
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    expect(pc.playlists.size).toBe(0);
+    expect(pc.scores.get('a')?.playlistIds).toEqual([]);
+  });
+
+  it('an interrupted first sync finishes later without losing or doubling anything', async () => {
+    const { cloud, ipad, pc } = setup();
+    for (let i = 0; i < 40; i++) ipad.add(`s${i}`, `Score ${i}`, [i]);
+    cloud.pdfWritesLeft = 12;
+    const first = await ipad.sync(cloud);
+    expect(first.failed).toBeGreaterThan(0);
+    expect(first.sent).toBeLessThan(40);
+    cloud.pdfWritesLeft = Infinity;
+    const second = await ipad.sync(cloud);
+    expect(first.sent + second.sent).toBe(40);
+    expect(second.failed).toBe(0);
+    expect(Object.keys(cloud.manifest!.manifest.scores)).toHaveLength(40);
+    await pc.sync(cloud);
+    expect(pc.scores.size).toBe(40);
+  });
+
+  it('another device syncing at the same moment: both sets of changes are kept', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'A', [1]);
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    pc.add('b', 'B', [2]);
+    // The PC writes its manifest just before the iPad does.
+    ipad.add('c', 'C', [3]);
+    cloud.beforeWrite = () => {
+      // Simulate the other device's write landing first.
+      const m = structuredClone(cloud.manifest!.manifest);
+      m.scores.b = { h: 'hb', t: 1, pdf: 'x', n: 'B' };
+      cloud.manifest = { manifest: m, rev: `r${++cloud.revN}` };
+    };
+    await ipad.sync(cloud);
+    expect(Object.keys(cloud.manifest!.manifest.scores).sort()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('a sign-in running out stops the sync but keeps what finished', async () => {
+    const { cloud, ipad } = setup();
+    ipad.add('a', 'A', [1]);
+    cloud.expired = true;
+    await expect(ipad.sync(cloud)).rejects.toBeInstanceOf(SyncAuthError);
+    cloud.expired = false;
+    expect(await ipad.sync(cloud)).toMatchObject({ sent: 1 });
+  });
+
+  it('cleans up PDFs no score uses, but only old ones', async () => {
+    const { cloud, ipad } = setup();
+    ipad.add('a', 'A', [1]);
+    ipad.add('b', 'B', [2]);
+    await ipad.sync(cloud);
+    await ipad.deleteScore('a');
+    cloud.pdfs.set('pdf-orphan-new.pdf', { bytes: new Uint8Array([7]), at: cloud.clock });
+    cloud.clock += 3 * 86_400_000;
+    cloud.pdfs.set('pdf-orphan-fresh.pdf', { bytes: new Uint8Array([8]), at: cloud.clock });
+    await ipad.sync(cloud, { pdfCleanupAgeMs: 86_400_000 });
+    const left = [...cloud.pdfs.keys()];
+    expect(left).toContain(pdfFileName(ipad.scores.get('b')!.pdfHash!));
+    expect(left).toContain('pdf-orphan-fresh.pdf');
+    expect(left).not.toContain('pdf-orphan-new.pdf');
+    expect(left).toHaveLength(2);
+  });
+
+  it('handles a large library in one go', async () => {
+    const { cloud, ipad, pc } = setup();
+    for (let i = 0; i < 600; i++) ipad.add(`s${i}`, `Score ${i}`, [i % 256, i >> 8]);
+    const t0 = performance.now();
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    expect(pc.scores.size).toBe(600);
+    const again = performance.now();
+    expect(await pc.sync(cloud)).toMatchObject({ sent: 0, received: 0 });
+    expect(performance.now() - again).toBeLessThan(500);
+    expect(performance.now() - t0).toBeLessThan(5000);
+  });
+});

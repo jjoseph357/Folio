@@ -11,14 +11,15 @@ A sheet music reader that runs in the browser and installs as an app on iPad, ph
 - **Library.** Favorites, playlists, tags, composer grouping, sorting, accent-insensitive search, duplicate detection, and a metronome with practice notes.
 - **IMSLP.** Search the public-domain library and import a score in a few taps. On iPad and iPhone, the Share sheet can also send downloads straight to Folio.
 - **Friends.** Share scores with markings intact, and see what friends are playing.
+- **Sync between devices** through your own Dropbox or Google Drive: scores, markings, playlists and tags. Folio keeps them in a "Folio Sync" folder there; its server stores none of it. Edits sync a few seconds after you make them and when the app comes back to the front. When two devices change the same score, the later edit wins; an edit beats a delete.
 - **Import and backup.** PDFs and images, Google Drive and Dropbox, and backup files you can restore on another device.
 
 ## Limits
 
-- **No automatic sync between devices.** To move a library, export a backup and restore it on the other device, or share scores with a friend code.
+- **Sync needs the app open.** It runs while Folio is on screen, not in the background. **Google Drive sign-ins last an hour**, so Drive sync pauses until you sign in again; Dropbox stays signed in. Sync keeps whole scores, so if two devices edit the same score before syncing, one device's edit replaces the other's.
 - **On iPad it is a web app, not an App Store app.** Use Safari's **Share → Add to Home Screen**. The Home Screen app keeps its own storage, apart from Safari, so back up before you delete it. iPadOS may also clear website data when the device runs low on space, so keep a recent backup.
 - **IMSLP.** Some files sit behind IMSLP's own checks. Folio opens those on IMSLP and doesn't get around them.
-- **Tests** cover the pure logic: the TypeScript unit tests and the Rust core's tests. Most of the interface is tested by hand.
+- **Tests** cover the pure logic, sync included (against stand-ins for Dropbox and Drive): the TypeScript unit tests and the Rust core's tests. Most of the interface is tested by hand.
 
 ## How it is built
 

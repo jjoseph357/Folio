@@ -1,0 +1,437 @@
+// Runs one sync: reads the cloud manifest, plans with syncCore, moves what changed, and
+// writes the manifest back. Storage and the cloud come in through two small interfaces,
+// so the same code runs against IndexedDB + Drive/Dropbox in the app and against
+// in-memory fakes in the tests.
+
+import type { PlaylistRecord, ScoreRecord } from '../../types/score';
+import {
+  emptyManifest,
+  matchJoiningPlaylists,
+  matchJoiningScores,
+  MANIFEST_VERSION,
+  pdfFileName,
+  planSync,
+  playlistHash,
+  scoreDoc,
+  scoreHash,
+  type PlaylistEntry,
+  type ScoreEntry,
+  type ScoreFile,
+  type SyncBase,
+  type SyncManifest,
+} from './syncCore';
+
+/** This device's library, as sync sees it. */
+export interface LocalStore {
+  listScores(): Promise<ScoreRecord[]>;
+  getPdf(id: string): Promise<Uint8Array | null>;
+  getThumb(id: string): Promise<string | null>;
+  /** Saves a score from sync (pdf null keeps the PDF already saved). Must not trigger a sync. */
+  saveScore(score: ScoreRecord, pdf: Uint8Array | null): Promise<void>;
+  deleteScore(id: string): Promise<void>;
+  setPdfHash(id: string, hash: string): Promise<void>;
+  fingerprint(bytes: Uint8Array): Promise<string>;
+  listPlaylists(): Promise<PlaylistRecord[]>;
+  savePlaylist(p: PlaylistRecord): Promise<void>;
+  deletePlaylist(id: string): Promise<void>;
+  getTags(): string[];
+  addTags(tags: string[]): void;
+}
+
+/** The sync folder in the cloud. */
+export interface SyncTransport {
+  readManifest(): Promise<{ manifest: SyncManifest; rev: string } | null>;
+  /** Writes the manifest if it is still at `prevRev` (null: must not exist yet); returns the new rev. */
+  writeManifest(m: SyncManifest, prevRev: string | null): Promise<string>;
+  readScore(id: string): Promise<ScoreFile | null>;
+  writeScore(id: string, file: ScoreFile): Promise<void>;
+  deleteScore(id: string): Promise<void>;
+  /** PDFs in the folder: file name → when it was written (ms). */
+  listPdfs(): Promise<Map<string, number>>;
+  readPdf(pdfHash: string): Promise<Uint8Array | null>;
+  writePdf(pdfHash: string, bytes: Uint8Array): Promise<void>;
+  deletePdf(fileName: string): Promise<void>;
+}
+
+/** The manifest changed since it was read (another device synced at the same moment). */
+export class SyncConflictError extends Error {
+  constructor() {
+    super('The cloud copy changed during sync');
+  }
+}
+
+/** Signed out, or the sign-in ran out. */
+export class SyncAuthError extends Error {}
+
+export interface SyncProgress {
+  phase: 'checking' | 'sending' | 'receiving' | 'finishing';
+  done: number;
+  total: number;
+}
+
+export interface SyncResult {
+  sent: number;
+  received: number;
+  deletedHere: number;
+  deletedThere: number;
+  /** Scores that could not be moved this time (retried next sync). */
+  failed: number;
+  /** The library on this device changed (the app should reload it). */
+  changedHere: boolean;
+}
+
+export interface BaseIo {
+  load(): SyncBase;
+  save(base: SyncBase): void;
+}
+
+export interface SyncOptions {
+  onProgress?: (p: SyncProgress) => void;
+  signal?: AbortSignal;
+  /** Clock, for tests. */
+  now?: () => number;
+  /** Delete PDFs no score uses any more (only ones older than this, ms). */
+  pdfCleanupAgeMs?: number;
+}
+
+const FLUSH_EVERY = 25;
+const FLUSH_INTERVAL_MS = 15_000;
+const PARALLEL = 3;
+
+export async function runSync(
+  transport: SyncTransport,
+  store: LocalStore,
+  baseIo: BaseIo,
+  opts: SyncOptions = {},
+): Promise<SyncResult> {
+  const now = opts.now ?? Date.now;
+  const progress = opts.onProgress ?? (() => undefined);
+  const result: SyncResult = {
+    sent: 0,
+    received: 0,
+    deletedHere: 0,
+    deletedThere: 0,
+    failed: 0,
+    changedHere: false,
+  };
+  const base = baseIo.load();
+  progress({ phase: 'checking', done: 0, total: 0 });
+
+  const read = await transport.readManifest();
+  let manifest = read?.manifest ?? emptyManifest();
+  let rev = read?.rev ?? null;
+
+  // Entries this run wrote, and base updates that wait until the manifest naming them is
+  // saved (otherwise an interrupted sync could later take the old cloud copy over an edit).
+  const touchedScores: Record<string, ScoreEntry> = {};
+  const touchedPlaylists: Record<string, PlaylistEntry> = {};
+  let pendingBase: Array<() => void> = [];
+  let tagsToSend: string[] | null = null;
+  let manifestMissing = read === null;
+
+  // One flush at a time, each on a snapshot: workers keep adding entries meanwhile, and
+  // only what was actually written is cleared.
+  const doFlush = async () => {
+    const scoresNow = { ...touchedScores };
+    const playlistsNow = { ...touchedPlaylists };
+    const tagsNow = tagsToSend;
+    const pend = pendingBase;
+    pendingBase = [];
+    const dirty =
+      Object.keys(scoresNow).length > 0 ||
+      Object.keys(playlistsNow).length > 0 ||
+      tagsNow !== null ||
+      manifestMissing;
+    try {
+      if (dirty) {
+        for (let attempt = 0; ; attempt++) {
+          const merged: SyncManifest = {
+            v: MANIFEST_VERSION,
+            scores: { ...manifest.scores, ...scoresNow },
+            playlists: { ...manifest.playlists, ...playlistsNow },
+            tags: tagsNow ? unionTags(manifest.tags, tagsNow) : manifest.tags,
+          };
+          try {
+            rev = await transport.writeManifest(merged, rev);
+            manifest = merged;
+            break;
+          } catch (err) {
+            if (!(err instanceof SyncConflictError) || attempt >= 4) throw err;
+            const fresh = await transport.readManifest();
+            manifest = fresh?.manifest ?? emptyManifest();
+            rev = fresh?.rev ?? null;
+          }
+        }
+        for (const [k, v] of Object.entries(scoresNow)) {
+          if (touchedScores[k] === v) delete touchedScores[k];
+        }
+        for (const [k, v] of Object.entries(playlistsNow)) {
+          if (touchedPlaylists[k] === v) delete touchedPlaylists[k];
+        }
+        if (tagsToSend === tagsNow) tagsToSend = null;
+        manifestMissing = false;
+      }
+    } catch (err) {
+      pendingBase = [...pend, ...pendingBase];
+      throw err;
+    }
+    for (const apply of pend) apply();
+    baseIo.save(base);
+  };
+  let flushing: Promise<void> = Promise.resolve();
+  const flush = (): Promise<void> => {
+    const next = flushing.then(doFlush, doFlush);
+    flushing = next.catch(() => undefined);
+    return next;
+  };
+
+  // ── Playlists first: deleting one changes the scores in it. ──
+  let playlists = await store.listPlaylists();
+  const plPairs = matchJoiningPlaylists(playlists, manifest.playlists, base.playlists);
+  if (plPairs.size > 0) {
+    const scores = await store.listScores();
+    for (const [localId, cloudId] of plPairs) {
+      const p = playlists.find((x) => x.id === localId)!;
+      await store.savePlaylist({ ...p, id: cloudId });
+      for (const s of scores) {
+        if (s.playlistIds.includes(localId)) {
+          await store.saveScore(
+            { ...s, playlistIds: s.playlistIds.map((x) => (x === localId ? cloudId : x)) },
+            null,
+          );
+        }
+      }
+      await store.deletePlaylist(localId);
+    }
+    playlists = await store.listPlaylists();
+    result.changedHere = true;
+  }
+  const localPl = new Map(playlists.map((p) => [p.id, { h: playlistHash(p), t: 0 }]));
+  for (const { id, action } of planSync(localPl, manifest.playlists, base.playlists)) {
+    const L = localPl.get(id);
+    const R = manifest.playlists[id];
+    if (action === 'push') {
+      const rec = playlists.find((p) => p.id === id)!;
+      touchedPlaylists[id] = { h: L!.h, t: now(), rec };
+      pendingBase.push(() => (base.playlists[id] = L!.h));
+    } else if (action === 'pull') {
+      if (R?.rec) {
+        await store.savePlaylist({ ...R.rec, id });
+        base.playlists[id] = R.h;
+        result.changedHere = true;
+      }
+    } else if (action === 'push-delete') {
+      touchedPlaylists[id] = { h: '', t: now(), del: true };
+      pendingBase.push(() => delete base.playlists[id]);
+    } else if (action === 'pull-delete') {
+      await store.deletePlaylist(id);
+      delete base.playlists[id];
+      result.changedHere = true;
+    } else if (action === 'adopt') {
+      base.playlists[id] = L!.h;
+    } else {
+      delete base.playlists[id];
+    }
+  }
+
+  // ── Tags: everything from both sides. ──
+  const localTags = store.getTags();
+  const localKeys = new Set(localTags.map((t) => t.toLowerCase()));
+  const remoteKeys = new Set(manifest.tags.map((t) => t.toLowerCase()));
+  const newHere = manifest.tags.filter((t) => !localKeys.has(t.toLowerCase()));
+  if (newHere.length > 0) {
+    store.addTags(newHere);
+    result.changedHere = true;
+  }
+  const newThere = localTags.filter((t) => !remoteKeys.has(t.toLowerCase()));
+  if (newThere.length > 0) tagsToSend = newThere;
+
+  // ── Scores ──
+  let scores = await store.listScores();
+  for (const s of scores) {
+    if (s.pdfHash) continue;
+    const bytes = await store.getPdf(s.id);
+    if (!bytes) continue;
+    s.pdfHash = await store.fingerprint(bytes);
+    await store.setPdfHash(s.id, s.pdfHash);
+  }
+  const pairs = matchJoiningScores(scores, manifest.scores, base.scores);
+  if (pairs.size > 0) {
+    // The same score on this device under another id: take the cloud's id, so both
+    // devices keep one copy. The planner then compares the two versions as usual.
+    for (const [localId, cloudId] of pairs) {
+      const s = scores.find((x) => x.id === localId)!;
+      const [pdf, thumb] = await Promise.all([store.getPdf(localId), store.getThumb(localId)]);
+      if (!pdf) continue;
+      await store.saveScore({ ...s, id: cloudId, thumbnailDataUrl: thumb ?? undefined }, pdf);
+      await store.deleteScore(localId);
+    }
+    scores = await store.listScores();
+    result.changedHere = true;
+  }
+  const byId = new Map(scores.map((s) => [s.id, s]));
+  const local = new Map(
+    scores.map((s) => [s.id, { h: scoreHash(s), t: s.updatedAt ?? s.addedAt ?? 0 }]),
+  );
+  const plan = planSync(local, manifest.scores, base.scores);
+
+  // Quick ones first.
+  const moves: typeof plan = [];
+  for (const item of plan) {
+    const { id, action } = item;
+    if (action === 'adopt') base.scores[id] = local.get(id)!.h;
+    else if (action === 'forget') delete base.scores[id];
+    else moves.push(item);
+  }
+
+  // A PDF that a cloud entry already names is in the cloud (entries are written only after
+  // their PDF, and cleanup only removes PDFs nothing names), so an edit to a score's details
+  // or markings doesn't need the folder listed.
+  const pdfsNamed = new Set(
+    Object.values(manifest.scores).flatMap((e) => (!e.del && e.pdf ? [e.pdf] : [])),
+  );
+  const needsPdfList = moves.some(
+    (m) => m.action === 'push' && !pdfsNamed.has(byId.get(m.id)?.pdfHash ?? ''),
+  );
+  const gcDue = opts.pdfCleanupAgeMs !== undefined;
+  const pdfs = needsPdfList || gcDue ? await transport.listPdfs() : new Map<string, number>();
+
+  // Receiving before sending, so a library spread over several devices fills in fast.
+  moves.sort((a, b) => rank(a.action) - rank(b.action));
+  const total = moves.length;
+  let done = 0;
+  let sinceFlush = 0;
+  let lastFlush = now();
+  const uploading = new Map<string, Promise<void>>();
+
+  const runOne = async (id: string, action: string) => {
+    if (action === 'push') {
+      const s = byId.get(id)!;
+      const L = local.get(id)!;
+      if (!s.pdfHash) throw new Error('PDF missing');
+      const name = pdfFileName(s.pdfHash);
+      if (!pdfsNamed.has(s.pdfHash) && !pdfs.has(name)) {
+        // Two scores can share a PDF: send it once.
+        let up = uploading.get(name);
+        if (!up) {
+          up = (async () => {
+            const bytes = await store.getPdf(id);
+            if (!bytes) throw new Error('PDF missing');
+            await transport.writePdf(s.pdfHash!, bytes);
+            pdfs.set(name, now());
+          })();
+          uploading.set(name, up);
+          up.catch(() => uploading.delete(name));
+        }
+        await up;
+      }
+      const thumb = await store.getThumb(id);
+      await transport.writeScore(id, { v: MANIFEST_VERSION, doc: scoreDoc(s), t: L.t, thumb });
+      touchedScores[id] = { h: L.h, t: L.t, pdf: s.pdfHash, n: s.title };
+      pendingBase.push(() => (base.scores[id] = L.h));
+      result.sent++;
+    } else if (action === 'pull') {
+      const R = manifest.scores[id];
+      const file = await transport.readScore(id);
+      if (!file) throw new Error('Score file missing in the cloud');
+      const existing = byId.get(id);
+      const record: ScoreRecord = {
+        ...file.doc,
+        id,
+        lastOpenedAt: existing?.lastOpenedAt ?? 0,
+        lastCursor: existing?.lastCursor ?? 0,
+        updatedAt: file.t,
+        thumbnailDataUrl: file.thumb ?? undefined,
+      };
+      let pdf: Uint8Array | null = null;
+      if (!existing || existing.pdfHash !== file.doc.pdfHash) {
+        if (!file.doc.pdfHash) throw new Error('PDF missing in the cloud');
+        pdf = await transport.readPdf(file.doc.pdfHash);
+        if (!pdf) throw new Error('PDF missing in the cloud');
+      }
+      await store.saveScore(record, pdf);
+      base.scores[id] = R.h;
+      result.received++;
+      result.changedHere = true;
+    } else if (action === 'push-delete') {
+      await transport.deleteScore(id);
+      touchedScores[id] = { h: '', t: now(), del: true };
+      pendingBase.push(() => delete base.scores[id]);
+      result.deletedThere++;
+    } else if (action === 'pull-delete') {
+      await store.deleteScore(id);
+      delete base.scores[id];
+      result.deletedHere++;
+      result.changedHere = true;
+    }
+  };
+
+  const queue = [...moves];
+  const worker = async () => {
+    for (;;) {
+      if (opts.signal?.aborted) return;
+      const item = queue.shift();
+      if (!item) return;
+      progress({
+        phase: item.action === 'push' || item.action === 'push-delete' ? 'sending' : 'receiving',
+        done,
+        total,
+      });
+      try {
+        await runOne(item.id, item.action);
+      } catch (err) {
+        if (err instanceof SyncAuthError) throw err;
+        result.failed++;
+      }
+      done++;
+      sinceFlush++;
+      if (sinceFlush >= FLUSH_EVERY || now() - lastFlush > FLUSH_INTERVAL_MS) {
+        sinceFlush = 0;
+        lastFlush = now();
+        await flush();
+      }
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(PARALLEL, Math.max(1, total)) }, worker));
+  } finally {
+    // Whatever finished is kept, even when a sign-in ran out half way.
+    progress({ phase: 'finishing', done, total });
+    await flush().catch((err) => {
+      if (!(err instanceof SyncAuthError)) throw err;
+    });
+  }
+
+  // ── PDFs no score uses any more. Only old ones: another device may have just sent a PDF
+  // and not yet written the manifest that names it. ──
+  if (gcDue && !opts.signal?.aborted) {
+    const used = new Set(
+      Object.values(manifest.scores)
+        .filter((e) => !e.del && e.pdf)
+        .map((e) => pdfFileName(e.pdf!)),
+    );
+    const cutoff = now() - opts.pdfCleanupAgeMs!;
+    for (const [name, at] of pdfs) {
+      if (used.has(name) || at > cutoff) continue;
+      try {
+        await transport.deletePdf(name);
+      } catch (err) {
+        if (err instanceof SyncAuthError) throw err;
+      }
+    }
+  }
+  return result;
+}
+
+function rank(action: string): number {
+  return action === 'pull' ? 0 : action === 'pull-delete' ? 1 : action === 'push-delete' ? 2 : 3;
+}
+
+function unionTags(a: string[], b: string[]): string[] {
+  const seen = new Map<string, string>();
+  for (const t of [...a, ...b]) {
+    const clean = t.trim();
+    if (clean && !seen.has(clean.toLowerCase())) seen.set(clean.toLowerCase(), clean);
+  }
+  return [...seen.values()].sort((x, y) => x.localeCompare(y));
+}

@@ -1,4 +1,4 @@
-import { RefreshCw } from 'lucide-react';
+import { CloudAlert, Loader2, RefreshCw } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { takeInviteFromUrl } from './utils/friendInvite';
 import { holdUpdates, setUpdateIdleCheck, useUpdateReady, applyUpdate } from './services/appUpdate';
@@ -77,6 +77,8 @@ import {
 import { PreviewBar } from './components/imslp/PreviewBar';
 import type { ImslpPlayRequest, ImslpScoreMeta } from './components/imslp/preview';
 import { CloudModal } from './components/CloudModal';
+import { syncStatusText } from './components/LibrarySyncCard';
+import { useLibrarySync } from './hooks/useLibrarySync';
 import { SocialModal } from './components/SocialModal';
 import { ShareModal } from './components/ShareModal';
 import { ConfirmDeleteDialog } from './components/ConfirmDeleteDialog';
@@ -463,6 +465,8 @@ export const App: React.FC = () => {
     setScores(updatedScores);
     setPlaylists(updatedPlaylists);
   }, []);
+
+  const syncState = useLibrarySync(ready, refreshLibrary);
 
   // Background idle pre-warming of the top 2 most-recent scores' EXACT last-viewed pages
   useEffect(() => {
@@ -1417,6 +1421,35 @@ export const App: React.FC = () => {
         onQuickDropFiles={handleQuickDropFiles}
         onClose={() => setCloudOpen(false)}
       />
+
+      {/* Library sync: shown only for a big sync, or when it needs a sign-in. */}
+      {activeScoreId === null &&
+        ((syncState.state === 'syncing' &&
+          (syncState.progress?.total ?? 0) >= 10 &&
+          syncState.progress?.phase !== 'checking') ||
+          syncState.state === 'signin') && (
+          <button
+            type="button"
+            onClick={() => {
+              setCloudInitialProvider(syncState.provider);
+              setCloudOpen(true);
+            }}
+            className={`fixed right-4 z-40 inline-flex max-w-[calc(100vw-2rem)] items-center gap-1.5 rounded-full bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold shadow-xl ring-1 ring-[var(--accent)]/40 active:scale-95 ${
+              updateReady
+                ? 'bottom-[calc(8rem+env(safe-area-inset-bottom))]'
+                : 'bottom-[calc(5rem+env(safe-area-inset-bottom))]'
+            }`}
+          >
+            {syncState.state === 'syncing' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" aria-hidden />
+            ) : (
+              <CloudAlert className="h-3.5 w-3.5 text-amber-500" aria-hidden />
+            )}
+            <span className="truncate">
+              {syncState.state === 'signin' ? 'Sync paused · Sign in again' : syncStatusText(syncState)}
+            </span>
+          </button>
+        )}
 
       {updateReady && activeScoreId === null && (
         <button

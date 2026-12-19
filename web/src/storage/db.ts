@@ -348,13 +348,49 @@ export async function getScorePdf(id: string): Promise<Uint8Array | null> {
   return buf ? new Uint8Array(buf) : null;
 }
 
-export async function saveScoreWithPdf(score: ScoreRecord, pdfBytes: Uint8Array): Promise<void> {
+// ── Changes, for sync ───────────────────────────────────────────────────────────
+// Every save from the app stamps the record and tells the listeners (library sync) that
+// something changed. Saves made by sync itself pass `fromSync` and stay quiet.
+/** What changed: the scores saved or deleted, or the playlists. */
+export interface LocalLibraryChange {
+  scoreIds?: string[];
+  playlists?: boolean;
+}
+
+const changeListeners = new Set<(change: LocalLibraryChange) => void>();
+
+/** Calls `fn` after the library changes on this device. Returns a function to stop. */
+export function onLocalLibraryChange(fn: (change: LocalLibraryChange) => void): () => void {
+  changeListeners.add(fn);
+  return () => changeListeners.delete(fn);
+}
+
+function announceChange(fromSync: boolean | undefined, change: LocalLibraryChange): void {
+  if (fromSync || changeListeners.size === 0) return;
+  for (const fn of changeListeners) {
+    try {
+      fn(change);
+    } catch {
+      // A listener's failure never blocks a save.
+    }
+  }
+}
+
+function stamped(score: ScoreRecord, fromSync: boolean | undefined): ScoreRecord {
+  return fromSync ? score : { ...score, updatedAt: Date.now() };
+}
+
+export async function saveScoreWithPdf(
+  score: ScoreRecord,
+  pdfBytes: Uint8Array,
+  opts?: { fromSync?: boolean },
+): Promise<void> {
   const db = await getDb();
   const tx = db.transaction(['scores', 'pdfs', 'thumbs'], 'readwrite');
   const copy = pdfBytes.slice().buffer;
   const picture = score.thumbnailDataUrl || null;
   await Promise.all([
-    tx.objectStore('scores').put(withoutThumbnail(normalizeScore(score))),
+    tx.objectStore('scores').put(withoutThumbnail(normalizeScore(stamped(score, opts?.fromSync)))),
     tx.objectStore('pdfs').put(copy, score.id),
     picture
       ? tx.objectStore('thumbs').put(picture, score.id)
@@ -362,17 +398,22 @@ export async function saveScoreWithPdf(score: ScoreRecord, pdfBytes: Uint8Array)
     tx.done,
   ]);
   rememberThumbnail(score.id, picture);
+  announceChange(opts?.fromSync, { scoreIds: [score.id] });
 }
 
 /**
  * Saves a score's details. Its picture is saved too when the record carries one; a record
  * without one (as listScores gives them) leaves the saved picture alone.
  */
-export async function updateScoreMeta(score: ScoreRecord): Promise<void> {
+export async function updateScoreMeta(
+  score: ScoreRecord,
+  opts?: { fromSync?: boolean },
+): Promise<void> {
   const db = await getDb();
-  const record = withoutThumbnail(normalizeScore(score));
+  const record = withoutThumbnail(normalizeScore(stamped(score, opts?.fromSync)));
   if (!score.thumbnailDataUrl) {
     await db.put('scores', record);
+    announceChange(opts?.fromSync, { scoreIds: [score.id] });
     return;
   }
   const tx = db.transaction(['scores', 'thumbs'], 'readwrite');
@@ -382,6 +423,7 @@ export async function updateScoreMeta(score: ScoreRecord): Promise<void> {
     tx.done,
   ]);
   rememberThumbnail(score.id, score.thumbnailDataUrl);
+  announceChange(opts?.fromSync, { scoreIds: [score.id] });
 }
 
 /** Saves a PDF fingerprint on a score without touching anything else in its record. */
@@ -393,7 +435,7 @@ export async function setScorePdfHash(id: string, pdfHash: string): Promise<void
   await tx.done;
 }
 
-export async function deleteScore(id: string): Promise<void> {
+export async function deleteScore(id: string, opts?: { fromSync?: boolean }): Promise<void> {
   const db = await getDb();
   const tx = db.transaction(['scores', 'pdfs', 'thumbs'], 'readwrite');
   await Promise.all([
@@ -403,6 +445,7 @@ export async function deleteScore(id: string): Promise<void> {
     tx.done,
   ]);
   thumbMemory.delete(id);
+  announceChange(opts?.fromSync, { scoreIds: [id] });
 
   // Clean up cached page bitmaps & overview thumbnails in separate cache DBs
   try {
@@ -521,25 +564,31 @@ export async function listPlaylists(): Promise<PlaylistRecord[]> {
   return items.sort((a, b) => a.createdAt - b.createdAt);
 }
 
-export async function savePlaylist(playlist: PlaylistRecord): Promise<void> {
+export async function savePlaylist(
+  playlist: PlaylistRecord,
+  opts?: { fromSync?: boolean },
+): Promise<void> {
   const db = await getDb();
   await db.put('playlists', playlist);
+  announceChange(opts?.fromSync, { playlists: true });
 }
 
-export async function deletePlaylist(id: string): Promise<void> {
+export async function deletePlaylist(id: string, opts?: { fromSync?: boolean }): Promise<void> {
   const db = await getDb();
   const tx = db.transaction(['playlists', 'scores'], 'readwrite');
   await tx.objectStore('playlists').delete(id);
   const scores = await tx.objectStore('scores').getAll();
+  const changed: string[] = [];
   for (const s of scores) {
     if (s.playlistIds?.includes(id)) {
-      await tx.objectStore('scores').put({
-        ...s,
-        playlistIds: s.playlistIds.filter((pid) => pid !== id),
-      });
+      changed.push(s.id);
+      await tx.objectStore('scores').put(
+        stamped({ ...s, playlistIds: s.playlistIds.filter((pid) => pid !== id) }, opts?.fromSync),
+      );
     }
   }
   await tx.done;
+  announceChange(opts?.fromSync, { playlists: true, scoreIds: changed });
 }
 
 const SETTINGS_KEY = 'folio-settings-v2';

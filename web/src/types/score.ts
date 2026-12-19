@@ -286,6 +286,8 @@ export interface ScoreRecord {
   sourceKind: 'pdf' | 'images' | 'demo' | 'imslp' | 'cloud' | 'shared';
   /** Fingerprint of the PDF bytes (see fingerprintPdf); missing on scores imported before it. */
   pdfHash?: string;
+  /** When this device last saved the record (any change); sync uses it to settle conflicts. */
+  updatedAt?: number;
 }
 
 export interface AppSettings {

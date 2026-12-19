@@ -38,6 +38,8 @@ import {
   type CloudProvider,
 } from '../services/cloudStorage';
 import { getScorePdf } from '../storage/db';
+import { librarySync } from '../services/sync/librarySync';
+import { LibrarySyncCard } from './LibrarySyncCard';
 import { useScoreThumbnail } from '../hooks/useScoreThumbnail';
 import { exportAnnotatedPdf } from '../wasm/engine';
 import type { AppSettings, ScoreRecord } from '../types/score';
@@ -246,6 +248,8 @@ export const CloudModal: React.FC<CloudModalProps> = ({
       if (authAbortRef.current !== controller) return;
       setShowSetup(false);
       setFolderStack([]);
+      // Library sync waiting on this sign-in carries on.
+      librarySync.syncNow();
       await loadFiles(provider, query, undefined);
     } catch (err) {
       if (err instanceof Error && err.message === 'CANCELLED') {
@@ -335,7 +339,7 @@ export const CloudModal: React.FC<CloudModalProps> = ({
     let uploaded = 0;
     for (let i = 0; i < scores.length; i++) {
       const score = scores[i];
-      setSyncProgress(`Syncing ${i + 1} / ${scores.length}: ${score.title}…`);
+      setSyncProgress(`Uploading ${i + 1} / ${scores.length}: ${score.title}…`);
       setUploadingId(score.id);
       try {
         const { bytes, filename } = await buildUploadPayload(score);
@@ -352,7 +356,7 @@ export const CloudModal: React.FC<CloudModalProps> = ({
     setUploadingId(null);
     setSyncProgress(
       uploaded > 0
-        ? `Synced ${uploaded} score${uploaded === 1 ? '' : 's'} to ${providerLabel} → /Folio Sheet Music`
+        ? `Uploaded ${uploaded} score${uploaded === 1 ? '' : 's'} to ${providerLabel} → /Folio Sheet Music`
         : null,
     );
     listCloudScores(provider, query)
@@ -451,8 +455,8 @@ export const CloudModal: React.FC<CloudModalProps> = ({
             <div className="max-w-sm">
               <h2 className="text-sm font-semibold">Sign in to {providerLabel}</h2>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
-                Import PDFs & sheet music images directly from your {providerLabel}, or
-                upload and sync your annotated library into{' '}
+                Import PDFs &amp; sheet music images from your {providerLabel}, keep your
+                library in sync between devices, or upload marked-up copies into{' '}
                 <span className="font-medium text-[var(--text-primary)]">
                   /Folio Sheet Music
                 </span>
@@ -642,7 +646,9 @@ export const CloudModal: React.FC<CloudModalProps> = ({
               </button>
             </div>
 
-            {/* Import vs Upload / Sync Tabs */}
+            <LibrarySyncCard provider={provider} />
+
+            {/* Import vs Upload Tabs */}
             <div className="inline-flex self-start rounded-full bg-[var(--bg-canvas)] p-0.5 ring-1 ring-[var(--border-subtle)]">
               <button
                 type="button"
@@ -666,7 +672,7 @@ export const CloudModal: React.FC<CloudModalProps> = ({
                 }`}
               >
                 <CloudUpload className="h-3.5 w-3.5" />
-                <span>Upload &amp; Sync ({scores.length})</span>
+                <span>Upload Copies ({scores.length})</span>
               </button>
             </div>
 
@@ -888,7 +894,7 @@ export const CloudModal: React.FC<CloudModalProps> = ({
                     <RefreshCw
                       className={`h-3.5 w-3.5 ${uploadingId ? 'animate-spin' : ''}`}
                     />
-                    <span>Sync All ({scores.length})</span>
+                    <span>Upload All ({scores.length})</span>
                   </button>
                 </div>
 
