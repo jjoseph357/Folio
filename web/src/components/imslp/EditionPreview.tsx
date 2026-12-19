@@ -76,10 +76,10 @@ export const EditionPreview: React.FC<EditionPreviewProps> = ({
     <div
       role="dialog"
       aria-label={`Preview of ${editionTitle(f)}`}
-      className="absolute inset-0 z-20 flex flex-col bg-[var(--bg-surface)] md:flex-row"
+      className="absolute inset-0 z-20 flex flex-col rounded-b-[17px] bg-[var(--bg-surface)] md:flex-row"
     >
-      {/* Page image */}
-      <div className="relative flex min-h-0 flex-1 flex-col bg-[var(--bg-elevated)]">
+      {/* Page image (rounded where it meets the window's corners: the window doesn't clip) */}
+      <div className="relative flex min-h-0 flex-1 flex-col bg-[var(--bg-elevated)] md:rounded-bl-[17px]">
         <div className="flex items-center justify-between gap-2 px-4 py-2.5">
           <button
             type="button"
@@ -148,7 +148,7 @@ export const EditionPreview: React.FC<EditionPreviewProps> = ({
       </div>
 
       {/* Details & actions */}
-      <div className="flex max-h-[46%] w-full shrink-0 flex-col gap-3 overflow-y-auto border-t border-[var(--border-subtle)] p-5 md:max-h-none md:w-[340px] md:border-t-0 md:border-l">
+      <div className="flex max-h-[46%] w-full shrink-0 flex-col gap-3 overflow-y-auto border-t border-[var(--border-subtle)] p-5 pb-1 mb-4 md:max-h-none md:w-[340px] md:border-t-0 md:border-l">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <h3 className="text-sm leading-snug font-semibold">{editionTitle(f)}</h3>

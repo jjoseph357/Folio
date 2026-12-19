@@ -164,7 +164,7 @@ export const ImportPreview: React.FC<ImportPreviewProps> = ({
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+      <div className="mb-4 min-h-0 flex-1 overflow-y-auto px-5 pt-4">
         {!doc && !error ? (
           <div className="flex items-center justify-center py-14 text-xs text-[var(--text-muted)]">
             <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Opening PDF…
@@ -297,7 +297,7 @@ const PageZoom: React.FC<{
   }, [pageNumber, pageCount, onChange, onClose]);
 
   return (
-    <div className="absolute inset-0 z-20 flex flex-col bg-[var(--bg-elevated)]">
+    <div className="absolute inset-0 z-20 flex flex-col rounded-b-[17px] bg-[var(--bg-elevated)]">
       <div className="flex items-center justify-between px-4 py-2.5">
         <div className="flex items-center gap-1">
           <button
@@ -329,7 +329,7 @@ const PageZoom: React.FC<{
           <X className="h-4 w-4" />
         </button>
       </div>
-      <div className="relative min-h-0 flex-1 overflow-auto px-4 pb-4">
+      <div className="relative mb-4 min-h-0 flex-1 overflow-auto px-4">
         <canvas
           ref={canvasRef}
           className="mx-auto block max-h-full max-w-full rounded-md bg-white shadow-lg"

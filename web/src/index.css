@@ -111,6 +111,20 @@ dialog.folio-dialog:modal {
   overscroll-behavior: contain;
 }
 
+/* A window whose lists scroll inside it (IMSLP) doesn't clip what's in it to its rounded
+   corners. A list scrolling inside a rounded clip makes the browser stop and ask the page which
+   box to scroll before every wheel notch or swipe, so each scroll waited for the page to be
+   free; without the clip the browser scrolls it straight away. Its height is fixed and its
+   parts scroll on their own, so nothing spills out. Instead, what reaches the bottom corners
+   rounds its own corners, and its scrolling lists stop 16px above the bottom (mb-4) so a
+   scrollbar never shows past the curve. On a very short screen it scrolls as a whole again,
+   as other windows do. */
+@media (min-height: 480px) {
+  dialog.folio-dialog.folio-dialog-unclipped {
+    overflow: visible;
+  }
+}
+
 dialog.folio-dialog::backdrop {
   background: rgba(8, 9, 12, 0.56);
   backdrop-filter: blur(8px);

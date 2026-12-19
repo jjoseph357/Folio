@@ -718,7 +718,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ onOpenWork, onPlayWork }
 
       {/* Results */}
       <div
-        className="min-h-0 flex-1 overflow-y-auto px-5 py-4"
+        className="mb-4 min-h-0 flex-1 overflow-y-auto px-5 pt-4"
         onScroll={noteInteraction}
         onPointerDown={noteInteraction}
         onKeyDown={noteInteraction}

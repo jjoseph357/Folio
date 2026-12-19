@@ -207,7 +207,7 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
         setDragging(false);
         acceptFile(e.dataTransfer.files?.[0], pickedEdition);
       }}
-      className="folio-dialog !h-[min(92vh,940px)] !max-w-[min(96vw,1180px)]"
+      className="folio-dialog folio-dialog-unclipped !h-[min(92vh,940px)] !max-w-[min(96vw,1180px)]"
     >
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div className="flex items-center justify-between px-5 pt-4 pb-3">
@@ -282,7 +282,7 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
         )}
 
         {preparing && (
-          <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-2 bg-[var(--bg-surface)]/80 backdrop-blur-sm">
+          <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-2 rounded-[17px] bg-[var(--bg-surface)]/80 backdrop-blur-sm">
             <Loader2 className="h-6 w-6 animate-spin text-[var(--accent)]" />
             <p className="text-xs font-semibold">{preparing}</p>
           </div>
