@@ -147,6 +147,15 @@ dialog.folio-dialog::backdrop {
   contain-intrinsic-size: auto none auto var(--score-card-h, 280px);
 }
 
+/* While a window that covers the screen is open (IMSLP), the library's cards behind it aren't
+   drawn at all. Otherwise the browser keeps working out which of them are on screen on every
+   frame of scrolling inside the window, for hundreds of cards nobody can see. Each keeps its
+   size, so the library keeps its place and reappears at once. (Set on each card, not on the
+   library: inside a hidden library the cards would go on checking.) ImslpModal sets the class. */
+html.folio-covered .score-card {
+  content-visibility: hidden;
+}
+
 /* Apple Pencil & touch canvas isolation (zero accidental scroll or browser zoom while drawing) */
 .ink-surface {
   touch-action: none;

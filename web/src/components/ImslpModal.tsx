@@ -84,6 +84,22 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
     }
   }, [visible]);
 
+  // While this covers the screen the library's cards behind it aren't drawn (index.css), so
+  // scrolling in here doesn't pay for hundreds of cards nobody can see. Back the moment it
+  // closes, however it's closed.
+  useEffect(() => {
+    if (!visible) return;
+    const root = document.documentElement;
+    const dialog = dialogRef.current;
+    const uncover = () => root.classList.remove('folio-covered');
+    root.classList.add('folio-covered');
+    dialog?.addEventListener('close', uncover);
+    return () => {
+      dialog?.removeEventListener('close', uncover);
+      uncover();
+    };
+  }, [visible]);
+
   // A file waiting for review is dropped once the modal is really closed (e.g. after the
   // reader imported it), but kept while it's only hidden behind a preview.
   useEffect(() => {
