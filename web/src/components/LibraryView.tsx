@@ -927,6 +927,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const searchRef = useRef<HTMLInputElement | null>(null);
   const [topInset, setTopInset] = useState(0);
   const [headerHeight, setHeaderHeight] = useState(0);
+  // Where the Select / sort bar sits once it has been scrolled far past its place (see below).
+  const barSlotRef = useRef<HTMLDivElement | null>(null);
+  const [barFixed, setBarFixed] = useState<{ left: number; width: number; height: number } | null>(
+    null,
+  );
   // Whether the overview map shows: null until it has measured the grid.
   const [overviewVisible, setOverviewVisible] = useState<boolean | null>(null);
 
@@ -944,6 +949,57 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     ro.observe(header);
     if (bar) ro.observe(bar);
     return () => ro.disconnect();
+  }, [scores.length > 0]);
+
+  // The top bars stay put with position: fixed rather than sticky. Safari on iPad works out
+  // whether a sticky bar is on screen from where it would sit unstuck; in a fast swipe far from
+  // the top it can briefly decide the bar is off screen and drop its picture, so the bars blink
+  // out. A fixed bar is always on screen to it. The header is fixed all the time. The Select /
+  // sort bar sits below the recently played shelf, so near the top it stays sticky (scrolling
+  // up to its place and away from it); once its place is a screen and a half above the window it
+  // turns fixed, in the very spot where it was stuck, so the switch doesn't show, and a
+  // placeholder keeps its room in the page.
+  useEffect(() => {
+    const slot = barSlotRef.current;
+    const bar = stickyBarRef.current;
+    if (!slot || !bar) return;
+    let fixed = false;
+    const place = () => {
+      if (!fixed) {
+        setBarFixed(null);
+        return;
+      }
+      const r = slot.getBoundingClientRect();
+      const next = { left: r.left, width: r.width, height: bar.offsetHeight };
+      setBarFixed((prev) =>
+        prev && prev.left === next.left && prev.width === next.width && prev.height === next.height
+          ? prev
+          : next,
+      );
+    };
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        const next = !entry.isIntersecting && entry.boundingClientRect.top < 0;
+        if (next !== fixed) {
+          fixed = next;
+          place();
+        }
+      },
+      { rootMargin: '150% 0px 0px 0px' },
+    );
+    io.observe(slot);
+    const onResize = () => {
+      if (fixed) place();
+    };
+    const ro = new ResizeObserver(onResize);
+    ro.observe(slot);
+    ro.observe(bar);
+    window.addEventListener('resize', onResize);
+    return () => {
+      io.disconnect();
+      ro.disconnect();
+      window.removeEventListener('resize', onResize);
+    };
   }, [scores.length > 0]);
 
   // Come back to the same spot in the library after reading a score.
@@ -1604,7 +1660,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       className="relative flex min-h-full flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
     >
       {/* Compact single-row header */}
-      <header ref={headerRef} className="safe-pt sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+      <header ref={headerRef} className="safe-pt fixed inset-x-0 top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
         <div className="relative flex h-15 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
         <div className="flex shrink-0 items-center gap-2">
           <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm">
@@ -1781,6 +1837,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
         </div>
       </header>
+      {/* The header's room in the page (it is fixed, above): the same safe area, row and border. */}
+      <div aria-hidden className="safe-pt shrink-0 border-b border-transparent">
+        <div className="h-15" />
+      </div>
 
       {/* Non-blocking status toast */}
       {toastMessage && (
@@ -1911,7 +1971,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <div
             ref={stickyBarRef}
             className="sticky z-20 -mx-4 flex items-center justify-between gap-2 bg-[var(--bg-canvas)] px-4 py-2 sm:-mx-6 sm:px-6"
-            style={{ top: headerHeight }}
+            style={
+              barFixed
+                ? {
+                    top: headerHeight,
+                    position: 'fixed',
+                    left: barFixed.left,
+                    width: barFixed.width,
+                    marginLeft: 0,
+                    marginRight: 0,
+                  }
+                : { top: headerHeight }
+            }
           >
             <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]">
               <button
@@ -2080,6 +2151,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </button>
             </div>
           </div>
+          {/* The bar's place (see barFixed). While the bar is in the page this takes no room: its
+              -1.5rem cancels the gap-6 the column adds before it. While the bar is fixed (out of
+              the column, so its own gap goes too) it is the bar's height, so nothing moves. */}
+          <div
+            ref={barSlotRef}
+            aria-hidden
+            className="-mx-4 sm:-mx-6"
+            style={barFixed ? { height: barFixed.height } : { marginTop: '-1.5rem' }}
+          />
 
           {allTags.length > 0 ? (
             <div
