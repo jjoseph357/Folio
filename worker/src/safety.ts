@@ -2,27 +2,32 @@
 // friends' inboxes (or Folio's shared space) with large files.
 
 // ── Friend codes ────────────────────────────────────────────────────────────
-// Eight random characters from 32 (40 bits, about a trillion codes). The old four-character
-// codes (about a million) could be tried one after another, so they're no longer accepted.
+// Six random characters from 32 (about a billion codes), with no look-alikes (0/O, 1/I).
+// Short enough to read out or type, and far too many to try one after another with wrong
+// guesses limited per person and per network (see LIMITS). Older codes (FOLIO-XXXX, then
+// FOLIO-XXXX-XXXX) are swapped for new ones and explained when typed.
 
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-export const CODE_RE = /^FOLIO-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/;
-export const OLD_CODE_RE = /^FOLIO-[0-9A-Z]{4}$/;
+export const CODE_LENGTH = 6;
+export const CODE_RE = /^[2-9A-HJ-NP-Z]{6}$/;
 
 export function newFriendCode(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  const bytes = crypto.getRandomValues(new Uint8Array(CODE_LENGTH));
   // 256 is a multiple of 32, so every character is equally likely.
-  const chars = Array.from(bytes, (b) => CODE_ALPHABET[b % 32]);
-  return `FOLIO-${chars.slice(0, 4).join('')}-${chars.slice(4).join('')}`;
+  return Array.from(bytes, (b) => CODE_ALPHABET[b % 32]).join('');
 }
 
-/** "folio abcd efgh", "ABCDEFGH", "FOLIO-ABCD-EFGH" → FOLIO-ABCD-EFGH; other text as typed. */
+/** "7k4 mq2", "7K4-MQ2", or an older "FOLIO-…" code → its characters, upper case. */
 export function normalizeCode(text: string): string {
-  const compact = text.trim().toUpperCase().replace(/[\s_.-]+/g, '');
-  const body = compact.startsWith('FOLIO') ? compact.slice(5) : compact;
-  if (body.length === 8) return `FOLIO-${body.slice(0, 4)}-${body.slice(4)}`;
-  if (body.length === 4) return `FOLIO-${body}`;
-  return compact;
+  const compact = text.trim().toUpperCase().replace(/[\s_.\-\u2010-\u2015]+/g, '');
+  return compact.startsWith('FOLIO') ? compact.slice(5) : compact;
+}
+
+/** A code in one of the older formats, written as it was shown then; null if it isn't one. */
+export function oldCodeShown(code: string): string | null {
+  if (/^[0-9A-Z]{4}$/.test(code)) return `FOLIO-${code}`;
+  if (/^[0-9A-Z]{8}$/.test(code)) return `FOLIO-${code.slice(0, 4)}-${code.slice(4)}`;
+  return null;
 }
 
 // ── Public ids ──────────────────────────────────────────────────────────────
@@ -90,8 +95,11 @@ export async function publicShare<T extends Record<string, unknown>>(meta: T): P
 // ── Limits ──────────────────────────────────────────────────────────────────
 
 export const LIMITS = {
-  /** Wrong friend codes per hour, per person and per network. */
-  failedAddsPerHour: { user: 10, net: 25 },
+  /**
+   * Wrong friend codes per hour: per person, per network (a home, or one IPv6 /64) and per
+   * wider network (an IPv4 /24 or IPv6 /48), so many accounts or addresses don't add up.
+   */
+  failedAddsPerHour: { user: 10, net: 25, wide: 100 },
   /** New friends per day. */
   addsPerDay: { user: 30, net: 60 },
   /** New friend codes per day (after sharing one somewhere public). */
@@ -139,10 +147,14 @@ export function ensureSafetyTables(db: D1Database): Promise<unknown> {
   return tablesReady;
 }
 
-/** IPv4 address, or the /64 network of an IPv6 one (one home or phone), hashed. */
-export async function networkKey(req: Request): Promise<string> {
+/**
+ * IPv4 address, or the /64 network of an IPv6 one (one home or phone), hashed. `wide`: the
+ * IPv4 /24 or IPv6 /48 around it, which one person can have many addresses in.
+ */
+export async function networkKey(req: Request, wide = false): Promise<string> {
   const ip = (req.headers.get('CF-Connecting-IP') ?? '').trim();
   let net = ip || 'unknown';
+  if (wide && /^\d+\.\d+\.\d+\.\d+$/.test(ip)) net = `${ip.split('.').slice(0, 3).join('.')}/24`;
   if (ip.includes(':')) {
     const [head, tail = ''] = ip.split('::');
     const left = head ? head.split(':') : [];
@@ -151,9 +163,10 @@ export async function networkKey(req: Request): Promise<string> {
       ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right]
       : left;
     net = groups
-      .slice(0, 4)
+      .slice(0, wide ? 3 : 4)
       .map((g) => g.toLowerCase().replace(/^0+(?=.)/, ''))
       .join(':');
+    if (wide) net += '/48';
   }
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`folio-net:${net}`));
   return btoa(String.fromCharCode(...new Uint8Array(digest).slice(0, 12)));

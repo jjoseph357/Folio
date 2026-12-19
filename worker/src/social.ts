@@ -2,7 +2,7 @@ import {
   CODE_RE,
   DAY,
   LIMITS,
-  OLD_CODE_RE,
+  oldCodeShown,
   ensureSafetyTables,
   networkKey,
   newFriendCode,
@@ -318,7 +318,7 @@ const NOT_FOUND = (code: string) =>
   Response.json({ error: `No musician found with code ${code}` }, { status: 400 });
 
 /**
- * POST /api/friends/add. Codes are long and random, wrong guesses are limited per person and
+ * POST /api/friends/add. Codes are random, wrong guesses are limited per person and
  * per network, and so is how many friends anyone can add in a day, so codes can't be tried
  * one after another to add everyone. Someone who removed you can't be added back by you.
  */
@@ -329,10 +329,11 @@ export async function handleAddFriend(req: Request, db: D1Database): Promise<Res
   if (!userId || !code) {
     return Response.json({ error: 'Missing userId or friendCode' }, { status: 400 });
   }
-  if (OLD_CODE_RE.test(code)) {
+  const old = oldCodeShown(code);
+  if (old) {
     return Response.json(
       {
-        error: `${code} is an old friend code. Codes are longer now (like FOLIO-7K4M-Q2HD): ask your friend to open Folio and send you their new one.`,
+        error: `${old} is an old friend code. Codes are 6 characters now (like 7K4MQ2): ask your friend to open Folio and send you their new one.`,
       },
       { status: 400 },
     );
@@ -341,15 +342,16 @@ export async function handleAddFriend(req: Request, db: D1Database): Promise<Res
 
   await ensureSafetyTables(db);
   const now = Date.now();
-  const net = await networkKey(req);
+  const [net, wide] = await Promise.all([networkKey(req), networkKey(req, true)]);
   const keys = {
     failUser: `addfail:${userId}`,
     failNet: `addfail-net:${net}`,
+    failWide: `addfail-wide:${wide}`,
     addUser: `add:${userId}`,
     addNet: `add-net:${net}`,
   };
   const [fails, adds, targetRows, blockedRows, alreadyRows] = await db.batch([
-    usageQuery(db, [keys.failUser, keys.failNet], now - 60 * 60 * 1000),
+    usageQuery(db, [keys.failUser, keys.failNet, keys.failWide], now - 60 * 60 * 1000),
     usageQuery(db, [keys.addUser, keys.addNet], now - DAY),
     db.prepare(`SELECT ${PROFILE_COLUMNS} FROM profiles WHERE friend_code = ?`).bind(code),
     db
@@ -369,7 +371,8 @@ export async function handleAddFriend(req: Request, db: D1Database): Promise<Res
   const failed = readUsage(fails as Usage);
   if (
     failed(keys.failUser).count >= LIMITS.failedAddsPerHour.user ||
-    failed(keys.failNet).count >= LIMITS.failedAddsPerHour.net
+    failed(keys.failNet).count >= LIMITS.failedAddsPerHour.net ||
+    failed(keys.failWide).count >= LIMITS.failedAddsPerHour.wide
   ) {
     return tooMany('Too many friend codes tried. Wait an hour, then check the code and try again.');
   }
@@ -378,7 +381,9 @@ export async function handleAddFriend(req: Request, db: D1Database): Promise<Res
   const blocked = (blockedRows.results ?? []).length > 0;
   if (!target || blocked) {
     // Someone who removed you looks the same as a wrong code.
-    await db.batch(recordEvents(db, [{ key: keys.failUser }, { key: keys.failNet }], now));
+    await db.batch(
+      recordEvents(db, [{ key: keys.failUser }, { key: keys.failNet }, { key: keys.failWide }], now),
+    );
     return NOT_FOUND(code);
   }
   if (target.user_id === userId) {

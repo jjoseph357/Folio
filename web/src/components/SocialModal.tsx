@@ -258,7 +258,7 @@ export const SocialModal: React.FC<SocialModalProps> = ({
     setError(null);
     const code = parseFriendCode(text);
     if (!code) {
-      setError("That doesn't look like a friend code. They look like FOLIO-7K4M-Q2HD.");
+      setError("That doesn't look like a friend code. They look like 7K4MQ2.");
       return false;
     }
     if (code === identity.friendCode.toUpperCase()) {
