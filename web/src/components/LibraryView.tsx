@@ -59,6 +59,20 @@ const SORT_DIRECTIONS: Record<SortKey, [string, string]> = {
   pages: ['Shortest first', 'Longest first'],
 };
 const SORT_REVERSED_KEY = 'folio-library-sort-reversed-v1';
+const SORT_KEY = 'folio-library-sort-v1';
+
+/**
+ * Folio has never run in this browser: read when this module loads, before App creates the
+ * identity on its first render. A first visit starts sorted by title; anyone who's used Folio
+ * before keeps the order they've been seeing.
+ */
+const FIRST_VISIT = (() => {
+  try {
+    return localStorage.getItem('folio-user-identity-v1') === null;
+  } catch {
+    return false;
+  }
+})();
 
 /**
  * The year a score was written, as a number for sorting: "1838–39" and "c. 1720" give
@@ -762,12 +776,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, [collection, playlists]);
   const [sortBy, setSortBy] = useState<SortKey>(() => {
     try {
-      const saved = localStorage.getItem('folio-library-sort-v1');
+      const saved = localStorage.getItem(SORT_KEY);
       if (SORT_KEYS.includes(saved as SortKey)) return saved as SortKey;
+      // No sort chosen yet: settle it now, so the next visit (no longer the first) keeps it.
+      const start: SortKey = FIRST_VISIT ? 'title' : 'lastOpened';
+      localStorage.setItem(SORT_KEY, start);
+      return start;
     } catch {
       // Ignore storage errors
     }
-    return 'lastOpened';
+    return FIRST_VISIT ? 'title' : 'lastOpened';
   });
 
   // Which sorts you've flipped (Year newest first, Title Z–A…); each sort remembers its own.
@@ -801,7 +819,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const handleSortChange = (next: SortKey) => {
     setSortBy(next);
     try {
-      localStorage.setItem('folio-library-sort-v1', next);
+      localStorage.setItem(SORT_KEY, next);
     } catch {
       // Ignore storage errors
     }
