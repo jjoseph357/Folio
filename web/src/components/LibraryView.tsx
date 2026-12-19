@@ -502,13 +502,13 @@ const ScoreCard = React.memo(function ScoreCard({
 
           <div className="absolute right-2.5 bottom-2.5 flex items-center gap-1">
             {pbBpm && (
-              <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-600/90 px-1.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+              <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-600/90 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                 <Trophy className="h-2.5 w-2.5" />
                 {pbBpm}
               </span>
             )}
             {score.pageCount > 0 && (
-              <span className="rounded-full bg-black/75 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+              <span className="rounded-full bg-black/75 px-2 py-0.5 text-[10px] font-semibold text-white">
                 {pagesLabel(score.pageCount)}
               </span>
             )}
@@ -595,10 +595,10 @@ const ScoreCard = React.memo(function ScoreCard({
               ? `Unfavorite ${score.title}`
               : `Favorite ${score.title}`
           }
-          className={`absolute top-2.5 left-2.5 flex h-7 w-7 items-center justify-center rounded-full backdrop-blur-xs transition-opacity ${
+          className={`absolute top-2.5 left-2.5 flex h-7 w-7 items-center justify-center rounded-full transition-opacity ${
             score.favorite
-              ? 'bg-black/65 text-amber-400 opacity-100'
-              : 'bg-black/55 text-white/85 opacity-0 group-hover:opacity-100 focus:opacity-100'
+              ? 'bg-black/70 text-amber-400 opacity-100'
+              : 'bg-black/60 text-white/85 opacity-0 group-hover:opacity-100 focus:opacity-100'
           }`}
         >
           <Star className={`h-3.5 w-3.5 ${score.favorite ? 'fill-current' : ''}`} />
@@ -617,7 +617,7 @@ const ScoreCard = React.memo(function ScoreCard({
             }}
             title="Select (or hold the score)"
             aria-label={`Select ${score.title}`}
-            className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+            className="flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black/85"
           >
             <CheckSquare className="h-3.5 w-3.5" />
           </button>
@@ -630,7 +630,7 @@ const ScoreCard = React.memo(function ScoreCard({
               }}
               title="Add to Playlist"
               aria-label={`Add ${score.title} to playlist`}
-              className="hidden @min-[242px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+              className="hidden @min-[242px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black/85"
             >
               <ListMusic className="h-3.5 w-3.5" />
             </button>
@@ -643,7 +643,7 @@ const ScoreCard = React.memo(function ScoreCard({
             }}
             title="Details & Tags"
             aria-label={`Edit details for ${score.title}`}
-            className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+            className="flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black/85"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
           </button>
@@ -655,7 +655,7 @@ const ScoreCard = React.memo(function ScoreCard({
             }}
             title="Share Score"
             aria-label={`Share ${score.title}`}
-            className="hidden @min-[178px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+            className="hidden @min-[178px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black/85"
           >
             <Share2 className="h-3.5 w-3.5" />
           </button>
@@ -667,7 +667,7 @@ const ScoreCard = React.memo(function ScoreCard({
             }}
             title="Download PDF"
             aria-label={`Download ${score.title} as PDF`}
-            className="hidden @min-[210px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-black/85"
+            className="hidden @min-[210px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black/85"
           >
             <Download className="h-3.5 w-3.5" />
           </button>
@@ -679,7 +679,7 @@ const ScoreCard = React.memo(function ScoreCard({
             }}
             title="Delete score"
             aria-label={`Delete ${score.title}`}
-            className="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-xs hover:bg-red-600"
+            className="flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white hover:bg-red-600"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
@@ -1910,7 +1910,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             header so Select, filters and sort stay in reach wherever you've scrolled to. */}
           <div
             ref={stickyBarRef}
-            className="sticky z-20 -mx-4 flex items-center justify-between gap-2 bg-[var(--bg-canvas)]/95 px-4 py-2 backdrop-blur-md sm:-mx-6 sm:px-6"
+            className="sticky z-20 -mx-4 flex items-center justify-between gap-2 bg-[var(--bg-canvas)] px-4 py-2 sm:-mx-6 sm:px-6"
             style={{ top: headerHeight }}
           >
             <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]">
@@ -2230,7 +2230,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             // words that match your device (Shift-click needs a keyboard).
             <p
               role="note"
-              className="pointer-events-none max-w-full rounded-full bg-black/75 px-3 py-1 text-center text-[11px] font-medium text-white shadow-md backdrop-blur-sm"
+              className="pointer-events-none max-w-full rounded-full bg-black/75 px-3 py-1 text-center text-[11px] font-medium text-white shadow-md"
             >
               {lastPointerRef.current === 'mouse'
                 ? 'Tip: Shift-click (or hold) another score to select everything between'
@@ -2239,7 +2239,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           )}
           <div
             onClick={() => setBulkMenu(null)}
-            className="relative flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1.5 rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 py-2 shadow-[0_14px_40px_rgba(0,0,0,0.34)] backdrop-blur-md sm:rounded-full sm:pr-4 sm:pl-2">
+            className="relative flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1.5 rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 shadow-[0_14px_40px_rgba(0,0,0,0.34)] sm:rounded-full sm:pr-4 sm:pl-2">
             {bulkMenu && selectedScores.length > 0 && (
               <BulkMenu
                 kind={bulkMenu}
@@ -2513,7 +2513,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       {/* Drag & drop overlay */}
       {dragging && (
-        <div className="pointer-events-none fixed inset-4 z-50 flex flex-col items-center justify-center gap-2 rounded-3xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-canvas)]/90 backdrop-blur-md">
+        <div className="pointer-events-none fixed inset-4 z-50 flex flex-col items-center justify-center gap-2 rounded-3xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-canvas)]/95">
           <Upload className="h-8 w-8 text-[var(--accent)]" />
           <p className="text-sm font-semibold">
             Drop PDFs, Sheet Music Images, .folio, or .foliolib Backups

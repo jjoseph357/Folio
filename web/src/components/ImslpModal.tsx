@@ -282,7 +282,7 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
         )}
 
         {preparing && (
-          <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-2 rounded-[17px] bg-[var(--bg-surface)]/80 backdrop-blur-sm">
+          <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-2 rounded-[17px] bg-[var(--bg-surface)]/92">
             <Loader2 className="h-6 w-6 animate-spin text-[var(--accent)]" />
             <p className="text-xs font-semibold">{preparing}</p>
           </div>
@@ -300,7 +300,7 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
         />
 
         {dragging && (
-          <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-surface)]/92 text-center">
+          <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-surface)]/95 text-center">
             <FileUp className="h-8 w-8 text-[var(--accent)]" />
             <p className="text-sm font-semibold">Drop the IMSLP PDF to preview it</p>
             <p className="text-xs text-[var(--text-muted)]">

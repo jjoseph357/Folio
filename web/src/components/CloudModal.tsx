@@ -824,7 +824,7 @@ export const CloudModal: React.FC<CloudModalProps> = ({
                                       </div>
                                     )}
                                     {sizeText && (
-                                      <span className="absolute right-1.5 bottom-1.5 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                                      <span className="absolute right-1.5 bottom-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                                         {sizeText}
                                       </span>
                                     )}

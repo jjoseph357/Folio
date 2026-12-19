@@ -1795,7 +1795,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             >
               <LayoutGrid className="h-3.5 w-3.5 text-[var(--accent)]" />
               <span>Layout</span>
-              <span className="hidden rounded-full bg-[var(--bg-surface)]/80 px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent)] md:inline">
+              <span className="hidden rounded-full bg-[var(--bg-surface)]/92 px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent)] md:inline">
                 {safeLayout.pagesPerView}-up · +{safeLayout.flipStep}
               </span>
             </button>
@@ -2128,7 +2128,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   if (e.detail === 0) goPrev();
                 }}
                 aria-label="Previous spread"
-                className="absolute top-1/2 left-3 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--bg-surface)]/80 text-[var(--text-primary)] shadow-md ring-1 ring-[var(--border-subtle)] backdrop-blur-xs transition-opacity hover:bg-[var(--bg-surface)] active:scale-95"
+                className="absolute top-1/2 left-3 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--bg-surface)]/92 text-[var(--text-primary)] shadow-md ring-1 ring-[var(--border-subtle)] transition-opacity hover:bg-[var(--bg-surface)] active:scale-95"
               >
                 <ChevronLeft className="h-5 w-5" />
               </button>
@@ -2147,7 +2147,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   if (e.detail === 0) goNext();
                 }}
                 aria-label="Next spread"
-                className="absolute top-1/2 right-3 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--bg-surface)]/80 text-[var(--text-primary)] shadow-md ring-1 ring-[var(--border-subtle)] backdrop-blur-xs transition-opacity hover:bg-[var(--bg-surface)] active:scale-95"
+                className="absolute top-1/2 right-3 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--bg-surface)]/92 text-[var(--text-primary)] shadow-md ring-1 ring-[var(--border-subtle)] transition-opacity hover:bg-[var(--bg-surface)] active:scale-95"
               >
                 <ChevronRight className="h-5 w-5" />
               </button>
@@ -2162,7 +2162,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               e.stopPropagation();
               handleJumpBack();
             }}
-            className="absolute top-3 left-3 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-surface)]/92 px-3 py-1.5 text-xs font-semibold shadow-lg ring-1 ring-[var(--border-subtle)] backdrop-blur-md hover:bg-[var(--bg-elevated)]"
+            className="absolute top-3 left-3 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold shadow-lg ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]"
           >
             <RotateCcw className="h-3.5 w-3.5 text-[var(--accent)]" />
             Jump Back
@@ -2177,7 +2177,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
         {/* Touch-friendly status & long-press tooltip pill */}
         {hintPill && !handsFreeBadge && (
-          <div className="pointer-events-none absolute top-3 left-1/2 z-40 max-w-[90vw] -translate-x-1/2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 py-1.5 text-center text-xs font-semibold text-[var(--text-primary)] shadow-xl backdrop-blur-md">
+          <div className="pointer-events-none absolute top-3 left-1/2 z-40 max-w-[90vw] -translate-x-1/2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-1.5 text-center text-xs font-semibold text-[var(--text-primary)] shadow-xl">
             {hintPill}
           </div>
         )}
@@ -2196,7 +2196,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         {/* Floating 1-tap Reset Zoom pill whenever zoomed in — pinned top-right so bottom annotation trays never cover it */}
         {zoom > 1.01 && (
           <div
-            className={`absolute right-3 z-30 flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 px-2 py-1 text-xs font-semibold shadow-lg backdrop-blur-md ${
+            className={`absolute right-3 z-30 flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-xs font-semibold shadow-lg ${
               focusMode
                 ? 'bottom-4 right-4'
                 : handsFreeBadge ||
@@ -2259,10 +2259,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 ? '6rem'
                 : '0.75rem',
           }}
-          className={`absolute right-3 z-30 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] text-[var(--text-primary)] shadow-md backdrop-blur-md transition-all active:scale-95 ${
+          className={`absolute right-3 z-30 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] text-[var(--text-primary)] shadow-md transition-all active:scale-95 ${
             focusMode
-              ? 'bg-[var(--bg-surface)]/80 opacity-75 hover:opacity-100'
-              : 'bg-[var(--bg-surface)]/95 hover:bg-[var(--bg-elevated)]'
+              ? 'bg-[var(--bg-surface)]/92 opacity-75 hover:opacity-100'
+              : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]'
           }`}
         >
           {focusMode ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4 text-[var(--accent)]" />}
@@ -2291,7 +2291,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           onPointerUp={(e) => e.stopPropagation()}
           className="safe-bottom-strip pointer-events-none fixed inset-x-0 z-20 flex justify-center px-3"
         >
-          <div className="pointer-events-auto flex max-w-[min(92vw,680px)] items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/88 py-1 pr-2 pl-2 shadow-md backdrop-blur-md">
+          <div className="pointer-events-auto flex max-w-[min(92vw,680px)] items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1 pr-2 pl-2 shadow-md">
             <button
               type="button"
               {...touchHintProps('All Pages Overview (G)')}

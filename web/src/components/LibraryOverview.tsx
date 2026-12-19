@@ -446,7 +446,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       className="pointer-events-auto relative cursor-pointer touch-none select-none"
       style={{ height: railHeight, width: RAIL_WIDTH }}
     >
-      <div className="absolute -inset-1 rounded-xl bg-[var(--bg-surface)]/70 ring-1 ring-[var(--border-subtle)] backdrop-blur-sm" />
+      <div className="absolute -inset-1 rounded-xl bg-[var(--bg-surface)]/88 ring-1 ring-[var(--border-subtle)]" />
 
       <canvas
         ref={canvasRef}

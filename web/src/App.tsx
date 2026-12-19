@@ -1526,7 +1526,7 @@ export const App: React.FC = () => {
               <div
                 key={share.id}
                 role="status"
-                className="pointer-events-auto flex w-full max-w-md items-center justify-between gap-3 rounded-2xl border border-[var(--accent)]/50 bg-[var(--bg-surface)]/96 px-4 py-2.5 shadow-2xl backdrop-blur-md"
+                className="pointer-events-auto flex w-full max-w-md items-center justify-between gap-3 rounded-2xl border border-[var(--accent)]/50 bg-[var(--bg-surface)] px-4 py-2.5 shadow-2xl"
               >
                 <div className="min-w-0">
                   <p className="truncate text-xs font-semibold text-[var(--text-primary)]">
