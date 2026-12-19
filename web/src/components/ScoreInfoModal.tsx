@@ -108,6 +108,61 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
     }
   }, [open, score]);
 
+  // When an on-screen keyboard takes the bottom of the screen, keep the whole window,
+  // Save included, inside the part still visible. Listens only while open.
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const showing = open && !!score;
+  useEffect(() => {
+    const vv = window.visualViewport;
+    const dialog = dialogRef.current;
+    if (!showing || !vv || !dialog) return;
+    let frame = 0;
+    let lastHeight = vv.height;
+    let pinned = false;
+    const unpin = () => {
+      dialog.style.marginTop = '';
+      dialog.style.marginBottom = '';
+      if (formRef.current) formRef.current.style.maxHeight = '';
+      pinned = false;
+    };
+    const fit = () => {
+      frame = 0;
+      const covered = vv.scale < 1.05 && window.innerHeight - vv.height > 80;
+      if (!covered) {
+        if (pinned) unpin();
+        lastHeight = vv.height;
+        return;
+      }
+      dialog.style.marginTop = `${Math.round(vv.offsetTop) + 8}px`;
+      dialog.style.marginBottom = 'auto';
+      if (formRef.current) {
+        formRef.current.style.maxHeight = `${Math.max(160, Math.round(vv.height) - 16)}px`;
+      }
+      pinned = true;
+      if (vv.height !== lastHeight) {
+        lastHeight = vv.height;
+        // The field being typed in stays in view in the shorter window
+        const focused = document.activeElement;
+        if (focused instanceof HTMLElement && bodyRef.current?.contains(focused)) {
+          focused.scrollIntoView({ block: 'nearest' });
+        }
+      }
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(fit);
+    };
+    vv.addEventListener('resize', schedule);
+    vv.addEventListener('scroll', schedule);
+    fit();
+    return () => {
+      vv.removeEventListener('resize', schedule);
+      vv.removeEventListener('scroll', schedule);
+      if (frame) cancelAnimationFrame(frame);
+      unpin();
+    };
+  }, [showing]);
+
   const addTag = (raw: string) => {
     const clean = raw.trim();
     if (!clean) return;
@@ -202,19 +257,24 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
       className="folio-dialog !max-w-[min(94vw,580px)]"
     >
       {score && (
-        <form onSubmit={handleSubmit} className="flex max-h-[88vh] min-h-0 flex-col">
-          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-6 pb-4">
-          <div className="flex items-center justify-between">
-            <h1 id="score-info-title" className="text-base font-semibold">
-              Score Details & Tags
-            </h1>
-            <div className="flex items-center gap-1.5">
+        <form
+          ref={formRef}
+          onSubmit={handleSubmit}
+          className="flex max-h-[88vh] min-h-0 flex-col"
+        >
+          {/* Save sits up here, always in view: an on-screen keyboard covers the bottom */}
+          <div className="flex shrink-0 flex-col border-b border-[var(--border-subtle)]">
+            <div className="flex items-center gap-1.5 py-3 pr-3 pl-6">
+              <h1 id="score-info-title" className="min-w-0 flex-1 truncate text-base font-semibold">
+                Score Details & Tags
+              </h1>
               <button
                 type="button"
                 onClick={() => setFavorite((f) => !f)}
                 title={favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+                aria-label={favorite ? 'Remove from Favorites' : 'Add to Favorites'}
                 aria-pressed={favorite}
-                className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
                   favorite
                     ? 'bg-amber-500/15 text-amber-500'
                     : 'text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]'
@@ -223,15 +283,54 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
                 <Star className={`h-4 w-4 ${favorite ? 'fill-current' : ''}`} />
               </button>
               <button
+                type="submit"
+                className="shrink-0 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold whitespace-nowrap text-[var(--accent-fg)] hover:opacity-90"
+              >
+                {confirmClose && dirty ? 'Save' : 'Save Details'}
+              </button>
+              <button
                 type="button"
                 onClick={requestClose}
                 aria-label="Close"
-                className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
+            {confirmClose && dirty ? (
+              <div className="flex items-center gap-2 bg-amber-500/10 py-1.5 pr-3 pl-6">
+                <span role="alert" className="mr-auto text-xs font-medium">
+                  Save your changes?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClose(false)}
+                  className="rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]"
+                >
+                  Keep Editing
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-lg px-3 py-1.5 text-xs font-medium text-red-500 hover:bg-red-500/10"
+                >
+                  Discard
+                </button>
+              </div>
+            ) : (
+              dirty && (
+                <span className="-mt-1.5 inline-flex items-center gap-1.5 pb-2 pl-6 text-[11px] font-medium text-amber-500">
+                  <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden />
+                  Unsaved changes
+                </span>
+              )
+            )}
           </div>
+
+          <div
+            ref={bodyRef}
+            className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-6 pt-4 pb-6"
+          >
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1 text-xs font-medium text-[var(--text-muted)] sm:col-span-2">
@@ -512,46 +611,6 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
               )
             )}
           </div>
-          </div>
-
-          {/* Always in view, however long the form gets */}
-          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-6 py-3">
-            {confirmClose && dirty ? (
-              <>
-                <span role="alert" className="mr-auto text-xs font-medium">
-                  Save your changes?
-                </span>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="rounded-xl px-4 py-2 text-xs font-medium text-red-500 hover:bg-red-500/10"
-                >
-                  Discard
-                </button>
-              </>
-            ) : (
-              <>
-                {dirty && (
-                  <span className="mr-auto inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-500">
-                    <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden />
-                    Unsaved changes
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="rounded-xl px-4 py-2 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]"
-                >
-                  Cancel
-                </button>
-              </>
-            )}
-            <button
-              type="submit"
-              className="rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90"
-            >
-              {confirmClose && dirty ? 'Save' : 'Save Details'}
-            </button>
           </div>
         </form>
       )}
