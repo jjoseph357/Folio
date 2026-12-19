@@ -60,6 +60,18 @@ export function titleFromFileName(fileName: string): string {
   return plain || fileName;
 }
 
+/**
+ * A title that may still start with IMSLP's file prefix ("IMSLP12345-PMLP678-Clara
+ * Schumann - Trio - Score", as a file sent from the share sheet arrives), without it. Only
+ * the prefix is touched: unlike a file name, a title has no extension to strip, and "Op.10"
+ * must stay as it is.
+ */
+export function stripImslpPrefix(title: string): string {
+  const rest = title.replace(/^\s*IMSLP\d*[-_ ]+(?:PMLP\d+[-_ ]+)?/i, '');
+  if (rest === title) return title;
+  return rest.replace(/_/g, ' ').replace(/\s+/g, ' ').trim() || title;
+}
+
 export interface ImslpFileLookup {
   title: string;
   composer: string;

@@ -68,7 +68,12 @@ import { ImportDialog, type BatchImportResult } from './components/ImportDialog'
 import { ExportDialog } from './components/ExportDialog';
 import { ScoreInfoModal } from './components/ScoreInfoModal';
 import { ImslpModal } from './components/ImslpModal';
-import { lookupImslpFile, parseImslpFileName, titleFromFileName } from './services/imslpFiles';
+import {
+  lookupImslpFile,
+  parseImslpFileName,
+  stripImslpPrefix,
+  titleFromFileName,
+} from './services/imslpFiles';
 import { PreviewBar } from './components/imslp/PreviewBar';
 import type { ImslpPlayRequest, ImslpScoreMeta } from './components/imslp/preview';
 import { CloudModal } from './components/CloudModal';
@@ -1202,9 +1207,19 @@ export const App: React.FC = () => {
           try {
             const { meta, bytes } = await fetchDropFile(drop.id);
             const pdf = isPdf(bytes);
+            // The server names a drop after its file, so an IMSLP download arrives as
+            // "IMSLP12345-PMLP678-…". Look it up the way a picked file is (the work number
+            // is all the lookup needs), and failing that just drop the prefix.
+            const imslpFile = pdf ? parseImslpFileName(meta.title) : null;
+            const fromImslp = imslpFile ? await lookupImslpFile(meta.title) : null;
             const { record } = await importScore(pdf ? bytes : imagesToPdf([bytes]), {
-              title: meta.title,
-              sourceKind: pdf ? 'pdf' : 'images',
+              title: fromImslp?.title || stripImslpPrefix(meta.title),
+              composer: fromImslp?.composer || '',
+              arranger: fromImslp?.meta.arranger || '',
+              instrumentation: fromImslp?.meta.instrumentation || '',
+              details: fromImslp?.meta.details,
+              tags: imslpFile ? ['IMSLP'] : undefined,
+              sourceKind: imslpFile ? 'imslp' : pdf ? 'pdf' : 'images',
             });
             // Whatever was chosen for a duplicate, this drop has been dealt with.
             await clearDrop(drop.id, key).catch(() => undefined);
