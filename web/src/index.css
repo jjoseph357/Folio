@@ -126,8 +126,11 @@ dialog.folio-dialog:modal {
 }
 
 dialog.folio-dialog::backdrop {
-  background: rgba(8, 9, 12, 0.56);
-  backdrop-filter: blur(8px);
+  /* A plain dim, no blur. Blurring the whole screen behind a window is redone on every frame
+     while anything in the window moves: when the browser draws without the graphics card
+     (hardware acceleration off or unavailable) that took ~50ms a frame at 2560×1440, so each
+     scroll in the IMSLP window lagged ~100-200ms. A touch more dim keeps the window apart. */
+  background: rgba(8, 9, 12, 0.62);
   overflow: hidden;
   overscroll-behavior: contain;
 }
