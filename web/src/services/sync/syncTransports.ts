@@ -167,6 +167,16 @@ export function dropboxTransport(opts: { fetch?: Fetch; signal?: AbortSignal } =
   }
 
   return {
+    async manifestRev() {
+      const res = await authed(`${DBX_API}/get_metadata`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: `${DBX_ROOT}/${MANIFEST_FILE}` }),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { '.tag'?: string; rev?: string };
+      return data['.tag'] === 'file' && data.rev ? data.rev : null;
+    },
     async readManifest() {
       const got = await download(`${DBX_ROOT}/${MANIFEST_FILE}`);
       if (!got) return null;
@@ -248,6 +258,32 @@ interface DriveFile {
   name: string;
   modifiedTime?: string;
   version?: string;
+  trashed?: boolean;
+  parents?: string[];
+}
+
+// Where the manifest was last seen, so a quick check asks Drive about one file instead of
+// looking for the folder and listing it.
+const DRIVE_MANIFEST_KEY = 'folio-sync-drive-manifest-v1';
+
+function rememberedManifest(): { file: string; folder: string } | null {
+  try {
+    const raw = localStorage.getItem(DRIVE_MANIFEST_KEY);
+    const parsed = raw ? (JSON.parse(raw) as { file?: unknown; folder?: unknown }) : null;
+    return parsed && typeof parsed.file === 'string' && typeof parsed.folder === 'string'
+      ? { file: parsed.file, folder: parsed.folder }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberManifest(file: string, folder: string): void {
+  try {
+    localStorage.setItem(DRIVE_MANIFEST_KEY, JSON.stringify({ file, folder }));
+  } catch {
+    // Ignore: the quick check just won't be quick.
+  }
 }
 
 export function googleDriveTransport(
@@ -373,6 +409,18 @@ export function googleDriveTransport(
   }
 
   return {
+    async manifestRev() {
+      const known = rememberedManifest();
+      if (!known) return null;
+      const res = await authed(
+        `${DRIVE}/${encodeURIComponent(known.file)}?fields=id,name,version,trashed,parents`,
+      );
+      if (!res.ok) return null;
+      const f = (await res.json()) as DriveFile;
+      // Moved, renamed or binned: the folder may have another manifest now.
+      if (f.trashed || f.name !== MANIFEST_FILE || !f.parents?.includes(known.folder)) return null;
+      return f.version ?? null;
+    },
     async readManifest() {
       const file = (await getIndex()).get(MANIFEST_FILE);
       if (!file) return null;
@@ -380,6 +428,7 @@ export function googleDriveTransport(
       // one and the next write sees a conflict instead of overwriting.
       const current = await meta(file.id);
       if (!current) return null;
+      rememberManifest(file.id, await getFolder());
       const got = await readBytes(MANIFEST_FILE);
       if (!got) return null;
       return {
@@ -401,6 +450,7 @@ export function googleDriveTransport(
         if (!current || current.version !== prevRev) throw new SyncConflictError();
       }
       const written = await writeBytes(MANIFEST_FILE, jsonBody(m));
+      rememberManifest(written.id, await getFolder());
       return written.version ?? '';
     },
     async readScore(id: string) {

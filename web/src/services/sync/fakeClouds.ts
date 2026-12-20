@@ -178,6 +178,12 @@ export class FakeDropbox {
           server_modified: new Date(file.modified).toISOString(),
         });
       }
+      case '/2/files/get_metadata': {
+        const { path } = JSON.parse(body) as { path: string };
+        const f = this.files.get(key(path));
+        if (!f) return json(409, { error_summary: 'path/not_found/..' });
+        return json(200, { '.tag': 'file', name: f.path.split('/').pop(), rev: f.rev });
+      }
       case '/2/files/delete_v2': {
         const { path } = JSON.parse(body) as { path: string };
         if (!this.files.delete(key(path))) return json(409, { error_summary: 'path_lookup/not_found/..' });
@@ -299,6 +305,7 @@ export class FakeDrive {
       id: f.id,
       name: f.name,
       mimeType: f.mimeType,
+      parents: f.parents,
       version: String(f.version),
       modifiedTime: new Date(f.modifiedTime).toISOString(),
     };

@@ -5,6 +5,8 @@
 //     (turning a page saves the score too, and that alone never costs a network call)
 //   - every 5 minutes while the app is on screen, and when the device comes back online
 // Only one tab syncs at a time (Web Locks), and nothing runs while the app is hidden.
+// When nothing changed here since the last sync, a check is one small request that asks
+// whether the cloud's manifest moved on; the library isn't read or hashed at all.
 
 import {
   deletePlaylist,
@@ -24,7 +26,14 @@ import { openDB, type IDBPDatabase } from 'idb';
 import { getUserTagLibrary, rememberUserTags } from '../../storage/tagLibrary';
 import { isCloudConnected, type CloudProvider } from '../cloudStorage';
 import { fingerprintPdf } from '../duplicates';
-import { emptyBase, scoreHash, type SyncBase, type SyncScoreDoc } from './syncCore';
+import {
+  cachedScoreHash,
+  emptyBase,
+  forgetScoreHash,
+  hashText,
+  type SyncBase,
+  type SyncScoreDoc,
+} from './syncCore';
 import {
   SyncAuthError,
   runSync,
@@ -37,6 +46,7 @@ import { syncTransportFor } from './syncTransports';
 
 const CONFIG_KEY = 'folio-sync-config-v1';
 const BASE_PREFIX = 'folio-sync-base-v1:';
+const DIRTY_KEY = 'folio-sync-dirty-v1';
 const LOCK_NAME = 'folio-library-sync';
 
 const START_DELAY_MS = 1_500;
@@ -45,6 +55,8 @@ const VISIBLE_RECHECK_MS = 60_000;
 const INTERVAL_MS = 5 * 60_000;
 const GC_EVERY_MS = 24 * 60 * 60_000;
 const GC_AGE_MS = 2 * 24 * 60 * 60_000;
+/** Progress reaches the screen at most this often (each one re-renders the sync status). */
+const PROGRESS_EVERY_MS = 250;
 
 export type LibrarySyncState =
   | { state: 'off' }
@@ -57,6 +69,10 @@ interface SyncConfig {
   provider: CloudProvider;
   lastSyncAt?: number;
   lastGcAt?: number;
+  /** The manifest's rev when this device and the cloud last matched (for the quick check). */
+  rev?: string;
+  /** Fingerprint of the tag list then (tag edits don't announce themselves). */
+  tagsKey?: string;
 }
 
 function readConfig(): SyncConfig | null {
@@ -77,6 +93,59 @@ function writeConfig(config: SyncConfig | null): void {
   } catch {
     // Ignore
   }
+}
+
+/**
+ * What this device changed since the last sync. Kept in localStorage, so it survives the app
+ * closing before sync ran and is seen by every tab (they share one library).
+ */
+interface Dirty {
+  s: string[];
+  p: boolean;
+}
+
+function readDirty(): Dirty {
+  try {
+    const raw = localStorage.getItem(DIRTY_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Partial<Dirty>) : null;
+    return { s: Array.isArray(parsed?.s) ? parsed.s : [], p: parsed?.p === true };
+  } catch {
+    return { s: [], p: false };
+  }
+}
+
+function writeDirty(d: Dirty): void {
+  try {
+    if (d.s.length === 0 && !d.p) localStorage.removeItem(DIRTY_KEY);
+    else localStorage.setItem(DIRTY_KEY, JSON.stringify(d));
+  } catch {
+    // Ignore: without it the next sync can't be a quick one (see run).
+  }
+}
+
+/** Takes these out of the dirty list, keeping anything added since. */
+function clearDirty(done: Dirty): void {
+  const now = readDirty();
+  const gone = new Set(done.s);
+  writeDirty({ s: now.s.filter((id) => !gone.has(id)), p: now.p && !done.p });
+}
+
+function addDirty(more: Dirty): void {
+  const now = readDirty();
+  const ids = new Set(now.s);
+  let changed = more.p && !now.p;
+  for (const id of more.s) {
+    if (!ids.has(id)) {
+      ids.add(id);
+      changed = true;
+    }
+  }
+  // A page turn saves the same score again and again: only a new id is written.
+  if (changed) writeDirty({ s: [...ids], p: now.p || more.p });
+}
+
+function tagsKey(): string {
+  return hashText(getUserTagLibrary([]).join('\n').toLowerCase());
 }
 
 // Each score as of the last sync, so a score edited on two devices merges item by item.
@@ -144,11 +213,17 @@ export const deviceLibrary: LocalStore = {
   listScores,
   getPdf: getScorePdf,
   getThumb: loadThumbnail,
-  saveScore: (score, pdf) =>
-    pdf
+  saveScore: (score, pdf) => {
+    // Sync sets updatedAt itself, so the remembered hash can't tell this save apart.
+    forgetScoreHash(score.id);
+    return pdf
       ? saveScoreWithPdf(score, pdf, { fromSync: true })
-      : updateScoreMeta(score, { fromSync: true }),
-  deleteScore: (id) => deleteScore(id, { fromSync: true }),
+      : updateScoreMeta(score, { fromSync: true });
+  },
+  deleteScore: (id) => {
+    forgetScoreHash(id);
+    return deleteScore(id, { fromSync: true });
+  },
   setPdfHash: setScorePdfHash,
   fingerprint: fingerprintPdf,
   listPlaylists,
@@ -158,6 +233,7 @@ export const deviceLibrary: LocalStore = {
   addTags: (tags) => {
     rememberUserTags(tags);
   },
+  hash: cachedScoreHash,
 };
 
 type Listener = () => void;
@@ -168,13 +244,12 @@ class LibrarySync {
   private onLibraryChanged: (() => void) | null = null;
   private started = false;
   private running = false;
-  private again = false;
+  /** Asked for during a run: 'manual' (Sync now) is honoured in full afterwards. */
+  private again: false | 'edit' | 'manual' = false;
   private abort: AbortController | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private interval: ReturnType<typeof setInterval> | null = null;
   private lastCheckAt = 0;
-  private dirtyScores = new Set<string>();
-  private dirtyPlaylists = false;
   private stopListening: (() => void) | null = null;
 
   constructor() {
@@ -203,16 +278,13 @@ class LibrarySync {
       this.started = true;
       this.stopListening = onLocalLibraryChange((change) => {
         if (!readConfig()) return;
-        for (const id of change.scoreIds ?? []) this.dirtyScores.add(id);
-        if (change.playlists) this.dirtyPlaylists = true;
+        addDirty({ s: change.scoreIds ?? [], p: change.playlists === true });
         this.schedule(EDIT_DELAY_MS, 'edit');
       });
       document.addEventListener('visibilitychange', this.onVisibility);
       window.addEventListener('online', this.onOnline);
       window.addEventListener('folio-cloud-signin', this.onSignIn);
-      this.interval = setInterval(() => {
-        if (document.visibilityState === 'visible') this.request('timer');
-      }, INTERVAL_MS);
+      this.armInterval();
       if (readConfig()) this.schedule(START_DELAY_MS, 'start');
     }
     return () => {
@@ -226,13 +298,26 @@ class LibrarySync {
     document.removeEventListener('visibilitychange', this.onVisibility);
     window.removeEventListener('online', this.onOnline);
     window.removeEventListener('folio-cloud-signin', this.onSignIn);
-    if (this.interval) clearInterval(this.interval);
     if (this.timer) clearTimeout(this.timer);
     this.abort?.abort();
     this.started = false;
+    this.armInterval();
+  }
+
+  /** The 5-minute check runs only while sync is on and the app is on screen. */
+  private armInterval(): void {
+    const want =
+      this.started && readConfig() !== null && document.visibilityState === 'visible';
+    if (want && !this.interval) {
+      this.interval = setInterval(() => void this.request('timer'), INTERVAL_MS);
+    } else if (!want && this.interval) {
+      clearInterval(this.interval);
+      this.interval = null;
+    }
   }
 
   private onVisibility = () => {
+    this.armInterval();
     if (document.visibilityState !== 'visible') return;
     if (Date.now() - this.lastCheckAt > VISIBLE_RECHECK_MS) this.request('visible');
   };
@@ -262,6 +347,7 @@ class LibrarySync {
     }
     writeConfig({ provider, lastSyncAt: current?.provider === provider ? current.lastSyncAt : undefined });
     this.set({ state: 'idle', provider, lastSyncAt: null, failed: 0 });
+    this.armInterval();
     void this.request('manual');
   }
 
@@ -277,8 +363,8 @@ class LibrarySync {
       void clearBaseDocs(current.provider);
     }
     writeConfig(null);
-    this.dirtyScores.clear();
-    this.dirtyPlaylists = false;
+    writeDirty({ s: [], p: false });
+    this.armInterval();
     this.set({ state: 'off' });
   }
 
@@ -286,18 +372,18 @@ class LibrarySync {
     void this.request('manual');
   }
 
-  /** True when the edits since the last sync changed anything sync carries. */
-  private async editsMatter(provider: CloudProvider): Promise<boolean> {
-    if (this.dirtyPlaylists) return true;
+  /** True when these edits changed anything sync carries. */
+  private async editsMatter(provider: CloudProvider, dirty: Dirty): Promise<boolean> {
+    if (dirty.p) return true;
     const base = baseIoFor(provider).load();
-    for (const id of this.dirtyScores) {
+    for (const id of dirty.s) {
       const score = await getScore(id);
       const known = base.scores[id];
       if (!score) {
         if (known !== undefined) return true;
         continue;
       }
-      if (known === undefined || scoreHash(score) !== known) return true;
+      if (known === undefined || cachedScoreHash(score) !== known) return true;
     }
     return false;
   }
@@ -308,7 +394,7 @@ class LibrarySync {
     const config = readConfig();
     if (!config) return;
     if (this.running) {
-      this.again = true;
+      this.again = why === 'manual' ? 'manual' : this.again || 'edit';
       return;
     }
     if (why !== 'manual' && typeof navigator !== 'undefined' && navigator.onLine === false) return;
@@ -317,10 +403,10 @@ class LibrarySync {
       return;
     }
     if (why === 'edit') {
-      const dirty = new Set(this.dirtyScores);
-      const matters = await this.editsMatter(config.provider);
-      if (!matters) {
-        for (const id of dirty) this.dirtyScores.delete(id);
+      const dirty = readDirty();
+      if (!(await this.editsMatter(config.provider, dirty))) {
+        // Only page turns and the like: nothing to send. The last sync's rev still holds.
+        clearDirty(dirty);
         return;
       }
     }
@@ -328,29 +414,58 @@ class LibrarySync {
     if (locks) {
       await locks.request(LOCK_NAME, { ifAvailable: true }, async (lock) => {
         // Another tab is syncing this library right now.
-        if (lock) await this.run(config);
+        if (lock) await this.run(why === 'manual');
       });
     } else {
-      await this.run(config);
+      await this.run(why === 'manual');
     }
     if (this.again) {
+      const next = this.again;
       this.again = false;
-      this.schedule(500, 'edit');
+      if (next === 'manual') void this.request('manual');
+      else this.schedule(500, 'edit');
     }
   }
 
-  private async run(config: SyncConfig): Promise<void> {
+  private async run(manual: boolean): Promise<void> {
+    // Read again inside the lock: another tab may have just synced.
+    const config = readConfig();
+    if (!config) return;
     const { provider } = config;
     this.running = true;
     this.lastCheckAt = Date.now();
-    this.dirtyScores.clear();
-    this.dirtyPlaylists = false;
     const abort = new AbortController();
     this.abort = abort;
-    this.set({ state: 'syncing', provider, progress: null, lastSyncAt: config.lastSyncAt ?? null });
-    const gcDue = Date.now() - (config.lastGcAt ?? 0) > GC_EVERY_MS;
+    const dirty = readDirty();
     let result: SyncResult | null = null;
+    let throttle: ReturnType<typeof setTimeout> | null = null;
     try {
+      // Nothing changed here since the last sync (page turns don't count): if the cloud
+      // hasn't moved either, one small request settles it. Sync now always looks properly.
+      const quickCheckRev =
+        !manual &&
+        config.rev &&
+        config.tagsKey === tagsKey() &&
+        !(await this.editsMatter(provider, dirty))
+          ? config.rev
+          : undefined;
+      // Until this sync finishes, the old rev no longer stands for this device's library.
+      writeConfig({ ...config, rev: undefined });
+      clearDirty(dirty);
+      if (!quickCheckRev) {
+        this.set({ state: 'syncing', provider, progress: null, lastSyncAt: config.lastSyncAt ?? null });
+      }
+      const gcDue = Date.now() - (config.lastGcAt ?? 0) > GC_EVERY_MS;
+      let shownAt = 0;
+      let shownPhase = '';
+      let latest: SyncProgress | null = null;
+      const show = () => {
+        throttle = null;
+        if (this.abort !== abort || !latest) return;
+        shownAt = performance.now();
+        shownPhase = latest.phase;
+        this.set({ state: 'syncing', provider, progress: latest, lastSyncAt: config.lastSyncAt ?? null });
+      };
       result = await runSync(
         syncTransportFor(provider, { signal: abort.signal }),
         deviceLibrary,
@@ -358,18 +473,35 @@ class LibrarySync {
         {
           signal: abort.signal,
           pdfCleanupAgeMs: gcDue ? GC_AGE_MS : undefined,
+          quickCheckRev,
           onProgress: (progress) => {
-            if (this.abort === abort) {
-              this.set({ state: 'syncing', provider, progress, lastSyncAt: config.lastSyncAt ?? null });
+            // The quick check stays quiet: nothing on screen changes for it.
+            if (quickCheckRev && progress.phase === 'checking') return;
+            latest = progress;
+            const wait = PROGRESS_EVERY_MS - (performance.now() - shownAt);
+            if (progress.phase !== shownPhase || wait <= 0) {
+              if (throttle) clearTimeout(throttle);
+              show();
+            } else {
+              throttle ??= setTimeout(show, wait);
             }
           },
         },
       );
       if (this.abort !== abort || readConfig()?.provider !== provider) return;
       const now = Date.now();
-      writeConfig({ provider, lastSyncAt: now, lastGcAt: gcDue ? now : config.lastGcAt });
+      writeConfig({
+        provider,
+        lastSyncAt: now,
+        lastGcAt: gcDue && !result.unchanged ? now : config.lastGcAt,
+        // Anything that failed is tried again next time, so the next check must look.
+        rev: result.failed === 0 && result.rev ? result.rev : undefined,
+        tagsKey: tagsKey(),
+      });
       this.set({ state: 'idle', provider, lastSyncAt: now, failed: result.failed });
     } catch (err) {
+      // What this sync was going to send is still to send.
+      addDirty(dirty);
       if (this.abort !== abort || readConfig()?.provider !== provider) return;
       if (err instanceof SyncAuthError) {
         this.set({ state: 'signin', provider, lastSyncAt: config.lastSyncAt ?? null });
@@ -387,6 +519,7 @@ class LibrarySync {
         });
       }
     } finally {
+      if (throttle) clearTimeout(throttle);
       this.running = false;
       if (this.abort === abort) this.abort = null;
       // Some of it may have arrived before a failure, so refresh either way.

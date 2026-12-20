@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { AlertCircle, CheckCircle2, Loader2, RefreshCw } from 'lucide-react';
+import { AlertCircle, CheckCircle2, CloudAlert, Loader2, RefreshCw } from 'lucide-react';
 import { googleSignInCanLast, hasLastingSignIn, type CloudProvider } from '../services/cloudStorage';
 import { librarySync, type LibrarySyncState } from '../services/sync/librarySync';
 
@@ -40,6 +40,44 @@ export function syncStatusText(s: LibrarySyncState, now = Date.now()): string {
     case 'error':
       return s.message;
   }
+}
+
+/** The floating status pill on the library: a big sync's progress, or a sign-in it needs. */
+export function LibrarySyncPill({
+  raised,
+  onOpen,
+}: {
+  /** Sit higher, above the "update ready" button. */
+  raised: boolean;
+  onOpen: (provider: CloudProvider) => void;
+}) {
+  const state = useSyncExternalStore(librarySync.subscribe, librarySync.getState);
+  const show =
+    (state.state === 'syncing' &&
+      (state.progress?.total ?? 0) >= 10 &&
+      state.progress?.phase !== 'checking') ||
+    state.state === 'signin';
+  if (!show) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(state.provider)}
+      className={`fixed right-4 z-40 inline-flex max-w-[calc(100vw-2rem)] items-center gap-1.5 rounded-full bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold shadow-xl ring-1 ring-[var(--accent)]/40 active:scale-95 ${
+        raised
+          ? 'bottom-[calc(8rem+env(safe-area-inset-bottom))]'
+          : 'bottom-[calc(5rem+env(safe-area-inset-bottom))]'
+      }`}
+    >
+      {state.state === 'syncing' ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" aria-hidden />
+      ) : (
+        <CloudAlert className="h-3.5 w-3.5 text-amber-500" aria-hidden />
+      )}
+      <span className="truncate">
+        {state.state === 'signin' ? 'Sync paused · Sign in again' : syncStatusText(state)}
+      </span>
+    </button>
+  );
 }
 
 /** Turns library sync on or off for the provider shown in the cloud window, with its status. */

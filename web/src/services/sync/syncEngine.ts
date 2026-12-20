@@ -38,11 +38,18 @@ export interface LocalStore {
   deletePlaylist(id: string): Promise<void>;
   getTags(): string[];
   addTags(tags: string[]): void;
+  /** scoreHash, possibly remembered between syncs (optional). */
+  hash?(score: ScoreRecord): string;
 }
 
 /** The sync folder in the cloud. */
 export interface SyncTransport {
   readManifest(): Promise<{ manifest: SyncManifest; rev: string } | null>;
+  /**
+   * The manifest's current rev without downloading it, or null if it can't tell cheaply
+   * (optional). Lets a sync with nothing to do stop after one small request.
+   */
+  manifestRev?(): Promise<string | null>;
   /** Writes the manifest if it is still at `prevRev` (null: must not exist yet); returns the new rev. */
   writeManifest(m: SyncManifest, prevRev: string | null): Promise<string>;
   readScore(id: string): Promise<ScoreFile | null>;
@@ -82,6 +89,13 @@ export interface SyncResult {
   failed: number;
   /** The library on this device changed (the app should reload it). */
   changedHere: boolean;
+  /**
+   * The manifest's rev once this device and the cloud matched, for the next quick check;
+   * null when another device wrote during the sync (so the next sync looks properly).
+   */
+  rev: string | null;
+  /** Nothing changed on either side: stopped after the quick check. */
+  unchanged?: boolean;
 }
 
 export interface BaseIo {
@@ -103,6 +117,11 @@ export interface SyncOptions {
   now?: () => number;
   /** Delete PDFs no score uses any more (only ones older than this, ms). */
   pdfCleanupAgeMs?: number;
+  /**
+   * The rev the last sync left the manifest at, when nothing on this device has changed
+   * since. If the cloud is still at it, there is nothing to do.
+   */
+  quickCheckRev?: string;
 }
 
 const FLUSH_EVERY = 25;
@@ -125,13 +144,22 @@ export async function runSync(
     merged: 0,
     failed: 0,
     changedHere: false,
+    rev: null,
   };
-  const base = baseIo.load();
   progress({ phase: 'checking', done: 0, total: 0 });
+  const gcDue = opts.pdfCleanupAgeMs !== undefined;
+  if (opts.quickCheckRev && transport.manifestRev && !gcDue) {
+    const now = await transport.manifestRev();
+    if (now === opts.quickCheckRev) return { ...result, rev: now, unchanged: true };
+  }
+  const base = baseIo.load();
+  const hashOf = (s: ScoreRecord) => (store.hash ? store.hash(s) : scoreHash(s));
 
   const read = await transport.readManifest();
   let manifest = read?.manifest ?? emptyManifest();
   let rev = read?.rev ?? null;
+  // Another device wrote the manifest during this sync: its changes weren't looked at.
+  let othersWrote = false;
 
   // Entries this run wrote, and base updates that wait until the manifest naming them is
   // saved (otherwise an interrupted sync could later take the old cloud copy over an edit).
@@ -187,6 +215,7 @@ export async function runSync(
             break;
           } catch (err) {
             if (!(err instanceof SyncConflictError) || attempt >= 4) throw err;
+            othersWrote = true;
             const fresh = await transport.readManifest();
             manifest = fresh?.manifest ?? emptyManifest();
             rev = fresh?.rev ?? null;
@@ -306,9 +335,17 @@ export async function runSync(
     result.changedHere = true;
   }
   const byId = new Map(scores.map((s) => [s.id, s]));
-  const local = new Map(
-    scores.map((s) => [s.id, { h: scoreHash(s), t: s.updatedAt ?? s.addedAt ?? 0 }]),
-  );
+  // Hashing writes out every stroke: let the screen draw now and then, so a big library
+  // with lots of ink never freezes a frame (hashes are remembered after the first time).
+  const local = new Map<string, { h: string; t: number }>();
+  let sliceAt = performance.now();
+  for (const s of scores) {
+    local.set(s.id, { h: hashOf(s), t: s.updatedAt ?? s.addedAt ?? 0 });
+    if (performance.now() - sliceAt > 10) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      sliceAt = performance.now();
+    }
+  }
   const plan = planSync(local, manifest.scores, base.scores);
 
   // Quick ones first.
@@ -331,7 +368,6 @@ export async function runSync(
       (m.action === 'push' || m.action === 'merge') &&
       !pdfsNamed.has(byId.get(m.id)?.pdfHash ?? ''),
   );
-  const gcDue = opts.pdfCleanupAgeMs !== undefined;
   const pdfs = needsPdfList || gcDue ? await transport.listPdfs() : new Map<string, number>();
 
   // Receiving before sending, so a library spread over several devices fills in fast.
@@ -512,6 +548,7 @@ export async function runSync(
       }
     }
   }
+  result.rev = othersWrote || opts.signal?.aborted ? null : rev;
   return result;
 }
 

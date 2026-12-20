@@ -98,6 +98,24 @@ describe('Dropbox transport', () => {
     expect(dbx.requests).toEqual(['POST /2/files/download']);
   });
 
+  it('a check with nothing changed is one small request', async () => {
+    const d = new Device();
+    d.add('a', 'Berceuse', [1]);
+    const first = await runSync(dropboxTransport(), d, d.baseIo);
+    expect(first.rev).toBeTruthy();
+    dbx.requests = [];
+    const quiet = await runSync(dropboxTransport(), d, d.baseIo, { quickCheckRev: first.rev! });
+    expect(quiet.unchanged).toBe(true);
+    expect(dbx.requests).toEqual(['POST /2/files/get_metadata']);
+    // Another device moved the manifest on: a proper sync follows.
+    const other = new Device();
+    await runSync(dropboxTransport(), other, other.baseIo);
+    other.edit('a', { title: 'Berceuse, Op. 57' }, 9000);
+    await runSync(dropboxTransport(), other, other.baseIo);
+    const got = await runSync(dropboxTransport(), d, d.baseIo, { quickCheckRev: first.rev! });
+    expect(got.received).toBe(1);
+  });
+
   it('an edit to a score sends the score and the manifest, not its PDF again', async () => {
     const d = new Device();
     d.add('a', 'Berceuse', [1]);
@@ -186,6 +204,31 @@ describe('Google Drive transport', () => {
     expect(read?.rev).toBe(rev);
     await theirs.writeManifest(emptyManifest(), rev);
     await expect(mine.writeManifest(emptyManifest(), rev)).rejects.toBeInstanceOf(SyncConflictError);
+  });
+
+  it('a check with nothing changed asks about one file', async () => {
+    const d = new Device();
+    d.add('a', 'Berceuse', [1]);
+    const first = await runSync(googleDriveTransport(), d, d.baseIo);
+    expect(first.rev).toBeTruthy();
+    drive.requests = [];
+    const quiet = await runSync(googleDriveTransport(), d, d.baseIo, {
+      quickCheckRev: first.rev!,
+    });
+    expect(quiet.unchanged).toBe(true);
+    expect(drive.requests).toHaveLength(1);
+    expect(drive.requests[0]).toMatch(/^GET \/drive\/v3\/files\/f\d+$/);
+    // Another device moved the manifest on: a proper sync follows.
+    const other = new Device();
+    await runSync(googleDriveTransport(), other, other.baseIo);
+    other.edit('a', { title: 'Berceuse, Op. 57' }, 9000);
+    await runSync(googleDriveTransport(), other, other.baseIo);
+    const got = await runSync(googleDriveTransport(), d, d.baseIo, { quickCheckRev: first.rev! });
+    expect(got.received).toBe(1);
+    // The manifest moved out of the folder: the check can't vouch for it.
+    const manifest = [...drive.files.values()].find((f) => f.name === 'manifest.json')!;
+    manifest.parents = ['elsewhere'];
+    expect(await googleDriveTransport().manifestRev!()).toBeNull();
   });
 
   it('asks to sign in again when the hour is up', async () => {

@@ -1,12 +1,13 @@
-import { useEffect, useSyncExternalStore } from 'react';
-import { librarySync, type LibrarySyncState } from '../services/sync/librarySync';
+import { useEffect } from 'react';
+import { librarySync } from '../services/sync/librarySync';
 
-/** Library sync's state, and sync started once the library has loaded. */
-export function useLibrarySync(ready: boolean, onLibraryChanged: () => void): LibrarySyncState {
-  const state = useSyncExternalStore(librarySync.subscribe, librarySync.getState);
+/**
+ * Starts library sync once the library has loaded. It doesn't watch sync's state: the few
+ * places that show it (LibrarySyncPill, LibrarySyncCard) do, so progress re-renders only them.
+ */
+export function useStartLibrarySync(ready: boolean, onLibraryChanged: () => void): void {
   useEffect(() => {
     if (!ready) return;
     return librarySync.start(onLibraryChanged);
   }, [ready, onLibraryChanged]);
-  return state;
 }

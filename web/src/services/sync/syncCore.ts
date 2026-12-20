@@ -105,18 +105,44 @@ export function scoreDoc(score: ScoreRecord): SyncScoreDoc {
 }
 
 /** JSON with object keys sorted, so equal content always gives the same text. */
+// Written for speed (ink is thousands of small objects), but its output must never change:
+// every device's sync state is made of these hashes.
 export function stableStringify(value: unknown): string {
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'null';
   if (value === null || typeof value !== 'object') {
     return JSON.stringify(value) ?? 'null';
   }
   if (Array.isArray(value)) {
-    return `[${value.map((v) => (v === undefined ? 'null' : stableStringify(v))).join(',')}]`;
+    let out = '[';
+    for (let i = 0; i < value.length; i++) {
+      if (i > 0) out += ',';
+      const v: unknown = value[i];
+      out += v === undefined ? 'null' : stableStringify(v);
+    }
+    return out + ']';
   }
   const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj)
-    .filter((k) => obj[k] !== undefined)
-    .sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(',')}}`;
+  const keys = Object.keys(obj);
+  if (keys.length > 1) keys.sort();
+  let out = '{';
+  for (const k of keys) {
+    const v = obj[k];
+    if (v === undefined) continue;
+    if (out.length > 1) out += ',';
+    out += quotedKey(k) + stableStringify(v);
+  }
+  return out + '}';
+}
+
+// The same few keys (x, y, pressure…) come up millions of times.
+const keyText = new Map<string, string>();
+function quotedKey(k: string): string {
+  let q = keyText.get(k);
+  if (q === undefined) {
+    q = `${JSON.stringify(k)}:`;
+    if (keyText.size < 512) keyText.set(k, q);
+  }
+  return q;
 }
 
 /** A fast 53-bit fingerprint of a string (cyrb53), as 14 hex digits. */
@@ -142,6 +168,40 @@ export function scoreHash(score: ScoreRecord | SyncScoreDoc): string {
   const doc = 'lastCursor' in score ? scoreDoc(score) : score;
   const { id: _id, ...rest } = doc;
   return hashText(stableStringify(rest));
+}
+
+// Hashing a score means writing out all its ink, so each hash is kept until the score is
+// saved again. Every save from the app stamps updatedAt, and the counts catch two saves in
+// the same millisecond; sync's own saves forget the entry (forgetScoreHash).
+const hashMemory = new Map<string, { key: string; h: string }>();
+
+function hashKey(s: ScoreRecord): string | null {
+  if (!s.updatedAt) return null;
+  const a = s.annotations;
+  return [
+    s.updatedAt,
+    s.pdfHash ?? '',
+    a?.strokes?.length ?? 0,
+    a?.stickers?.length ?? 0,
+    a?.textLabels?.length ?? 0,
+    s.jumpMarkers?.length ?? 0,
+    s.practiceLog?.length ?? 0,
+  ].join('|');
+}
+
+/** scoreHash, remembered until the score is saved again. */
+export function cachedScoreHash(score: ScoreRecord): string {
+  const key = hashKey(score);
+  if (key === null) return scoreHash(score);
+  const known = hashMemory.get(score.id);
+  if (known?.key === key) return known.h;
+  const h = scoreHash(score);
+  hashMemory.set(score.id, { key, h });
+  return h;
+}
+
+export function forgetScoreHash(id: string): void {
+  hashMemory.delete(id);
 }
 
 export function playlistHash(p: PlaylistRecord): string {

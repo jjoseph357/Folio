@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  cachedScoreHash,
+  forgetScoreHash,
   hashText,
   matchJoiningScores,
   parseManifest,
@@ -88,6 +90,30 @@ describe('fingerprints', () => {
     expect(stableStringify({ b: 1, a: [2, { d: 3, c: undefined }] })).toBe(
       stableStringify({ a: [2, { d: 3 }], b: 1 }),
     );
+  });
+
+  it('never changes its text: every device keeps its sync state as these hashes', () => {
+    expect(
+      stableStringify({ b: undefined, '2': 2, '10': 1, a: [1, undefined, NaN, -0, 'é"'], c: { z: 1, y: [] } }),
+    ).toBe('{"10":1,"2":2,"a":[1,null,null,0,"é\\""],"c":{"y":[],"z":1}}');
+    const inked = makeScore('g', 'Golden', {
+      annotations: {
+        strokes: [
+          {
+            id: 'k',
+            page: 1,
+            tool: 'pen',
+            color: '#000',
+            width: 2,
+            opacity: 1,
+            points: [{ x: 0.5, y: 1.25, pressure: 0.3 }],
+          },
+        ],
+        stickers: [],
+        textLabels: [],
+      },
+    });
+    expect(scoreHash(inked)).toBe('1d9df78f1ae26f');
   });
 
   it('ignores what belongs to one device, and the id', () => {
@@ -476,8 +502,55 @@ describe('runSync between two devices', () => {
       m.scores.b = { h: 'hb', t: 1, pdf: 'x', n: 'B' };
       cloud.manifest = { manifest: m, rev: `r${++cloud.revN}` };
     };
-    await ipad.sync(cloud);
+    const r = await ipad.sync(cloud);
     expect(Object.keys(cloud.manifest!.manifest.scores).sort()).toEqual(['a', 'b', 'c']);
+    // The PC's score wasn't looked at, so the next sync mustn't take the quick way.
+    expect(r.rev).toBeNull();
+    const after = await ipad.sync(cloud, { quickCheckRev: cloud.manifest!.rev });
+    expect(after.unchanged).toBeUndefined();
+  });
+
+  it('gives the rev to check next time, and stops at the check when nothing moved', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'A', [1]);
+    const first = await ipad.sync(cloud);
+    expect(first.rev).toBe(cloud.manifest!.rev);
+    let reads = 0;
+    const read = cloud.readManifest.bind(cloud);
+    cloud.readManifest = () => (reads++, read());
+    Object.assign(cloud, { manifestRev: async () => cloud.manifest?.rev ?? null });
+    const quiet = await ipad.sync(cloud, { quickCheckRev: first.rev! });
+    expect(quiet).toMatchObject({ unchanged: true, rev: first.rev });
+    expect(reads).toBe(0);
+    // Another device changes the cloud: the check sees it and syncs properly.
+    await pc.sync(cloud);
+    pc.edit('a', { title: 'A minor' }, 9000);
+    await pc.sync(cloud);
+    const got = await ipad.sync(cloud, { quickCheckRev: first.rev! });
+    expect(got.received).toBe(1);
+    expect(ipad.titles()).toEqual(['A minor']);
+    // Cleaning up old PDFs always looks properly.
+    const gc = await ipad.sync(cloud, { quickCheckRev: got.rev!, pdfCleanupAgeMs: 1 });
+    expect(gc.unchanged).toBeUndefined();
+  });
+
+  it('remembers a score\'s hash until it is saved again', () => {
+    const s = makeScore('h1', 'Etude', { updatedAt: 5 });
+    expect(cachedScoreHash(s)).toBe(scoreHash(s));
+    // Same stamp and counts: the remembered hash (the app always stamps a save).
+    expect(cachedScoreHash({ ...s, title: 'Changed' })).toBe(scoreHash(s));
+    const saved = { ...s, title: 'Changed', updatedAt: 6 };
+    expect(cachedScoreHash(saved)).toBe(scoreHash(saved));
+    // A new stroke in the same millisecond is still noticed.
+    const inked = {
+      ...saved,
+      annotations: { ...saved.annotations, strokes: [{ id: 'k' } as never] },
+    };
+    expect(cachedScoreHash(inked)).toBe(scoreHash(inked));
+    // Sync's own saves forget it.
+    forgetScoreHash('h1');
+    const pulled = { ...inked, title: 'From the cloud' };
+    expect(cachedScoreHash(pulled)).toBe(scoreHash(pulled));
   });
 
   it('a sign-in running out stops the sync but keeps what finished', async () => {
