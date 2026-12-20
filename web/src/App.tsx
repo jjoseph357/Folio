@@ -32,7 +32,12 @@ import {
   isLibraryBackupFile,
 } from './services/libraryBackup';
 import { inspectAndThumbnailPdf } from './engine/pdfRenderer';
-import { evictScoreEngine, seedScoreBytes, warmScore } from './engine/enginePool';
+import {
+  evictScoreEngine,
+  prepareOpeningPages,
+  seedScoreBytes,
+  warmScore,
+} from './engine/enginePool';
 import { deleteScorePassageTemplates } from './services/handsFree';
 import {
   consumePendingReopenProvider,
@@ -515,6 +520,27 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
       window.clearTimeout(t);
+    };
+  }, [ready, activeScoreId, scores]);
+
+  // Scores most likely to be opened next that have no opening pages saved (they came by
+  // sync or a backup) get them drawn once, in the background, a few seconds after the
+  // library settles, so their first open is instant too.
+  useEffect(() => {
+    if (!ready || activeScoreId !== null || scores.length === 0) return;
+    const likelyNext = [...scores]
+      .sort(
+        (a, b) =>
+          Math.max(b.lastOpenedAt, b.addedAt) - Math.max(a.lastOpenedAt, a.addedAt),
+      )
+      .slice(0, 24);
+    let stop: (() => void) | null = null;
+    const t = window.setTimeout(() => {
+      stop = prepareOpeningPages(likelyNext);
+    }, 3000);
+    return () => {
+      window.clearTimeout(t);
+      stop?.();
     };
   }, [ready, activeScoreId, scores]);
 

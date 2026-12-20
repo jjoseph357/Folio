@@ -1,6 +1,6 @@
-import { getScorePdf } from '../storage/db';
-import { clampFlipStep, type ScoreRecord } from '../types/score';
-import { visibleSpread } from '../wasm/engine';
+import { getScorePdf, hasCachedPageRecord } from '../storage/db';
+import { clampFlipStep, type LayoutConfig, type ScoreRecord } from '../types/score';
+import { stepForward, visibleSpread } from '../wasm/engine';
 import { computeFitCssWidth, PdfRenderEngine } from './pdfRenderer';
 
 interface PoolEntry {
@@ -125,6 +125,17 @@ function estimateStageFitWidth(score: ScoreRecord, visibleCount: number): number
 }
 
 /**
+ * The pages a score opens on: the spread at its cursor, then the spread after it, so
+ * the first page turn after opening is ready too.
+ */
+export function landingPagesFor(pageCount: number, layout: LayoutConfig, cursor: number): number[] {
+  const safeLayout = { ...layout, flipStep: clampFlipStep(layout.pagesPerView, layout.flipStep) };
+  const shown = visibleSpread(pageCount, safeLayout, cursor);
+  const next = visibleSpread(pageCount, safeLayout, stepForward(pageCount, safeLayout, shown.cursor));
+  return [...new Set([...shown.slots, ...next.slots].map((s) => s.pageNumber))];
+}
+
+/**
  * Pre-warms a score's EXACT landing pages (based on `score.lastCursor` and `score.layout`):
  * 1. Hydrates the last-viewed spread from IndexedDB disk cache into GPU ImageBitmaps (~3-8ms).
  * 2. Loads PDF.js and rasterizes any uncached landing pages so clicking opens instantaneously.
@@ -141,6 +152,7 @@ export function warmScore(score: ScoreRecord, renderIfUncached = true): void {
 
   // Step 1: Instant disk-cache hydration (~3-8ms, zero PDF.js parsing needed)
   entry.engine.hydratePagesFromDisk(landingPages).catch(() => undefined);
+  entry.engine.setLandingPages(landingPagesFor(score.pageCount, score.layout, score.lastCursor));
 
   // Step 2: Background PDF.js load + landing spread render (if not already cached)
   if (renderIfUncached) {
@@ -163,4 +175,75 @@ export function evictScoreEngine(scoreId: string): void {
   if (pinnedScoreId === scoreId) {
     pinnedScoreId = null;
   }
+}
+
+const preparedThisVisit = new Set<string>();
+
+function idlePause(): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(() => {
+      if (typeof requestIdleCallback === 'function') {
+        requestIdleCallback(() => resolve(), { timeout: 2000 });
+      } else {
+        resolve();
+      }
+    }, 400);
+  });
+}
+
+/**
+ * Draws and saves the opening pages of scores that have none saved: ones that came by
+ * sync or from a library backup, or whose saved pages are from an older version. Done
+ * once per score, one score at a time while the app sits idle on the library, so the
+ * first open of each is as instant as every later one. Returns a stop function.
+ */
+export function prepareOpeningPages(scores: ScoreRecord[]): () => void {
+  let stopped = false;
+  let drawing: PdfRenderEngine | null = null;
+  void (async () => {
+    for (const score of scores) {
+      if (stopped || document.hidden) return;
+      if (preparedThisVisit.has(score.id) || pool.has(score.id) || score.pageCount < 1) continue;
+      preparedThisVisit.add(score.id);
+      const pages = landingPagesFor(score.pageCount, score.layout, score.lastCursor);
+      const saved = await Promise.all(pages.map((p) => hasCachedPageRecord(score.id, p)));
+      if (saved.every(Boolean)) continue;
+      await idlePause();
+      if (stopped || document.hidden) {
+        preparedThisVisit.delete(score.id);
+        return;
+      }
+      const bytes = await getScorePdf(score.id).catch(() => null);
+      if (!bytes || stopped) continue;
+      const engine = new PdfRenderEngine(score.id);
+      drawing = engine;
+      try {
+        await engine.ensureLoaded(bytes);
+        engine.setLandingPages(pages);
+        const safeLayout = {
+          ...score.layout,
+          flipStep: clampFlipStep(score.layout.pagesPerView, score.layout.flipStep),
+        };
+        const shownCount = visibleSpread(score.pageCount, safeLayout, score.lastCursor).slots.length;
+        const fitW = estimateStageFitWidth(score, shownCount);
+        for (const p of pages) {
+          if (stopped) break;
+          await engine.renderPage(p, fitW, 'prefetch');
+        }
+        if (stopped) preparedThisVisit.delete(score.id);
+        else await engine.saveLandingPages();
+      } catch {
+        // Left for the reader to draw when the score is opened, or for next time
+        if (stopped) preparedThisVisit.delete(score.id);
+      } finally {
+        drawing = null;
+        engine.destroy();
+      }
+    }
+  })();
+  return () => {
+    stopped = true;
+    // A score is opening: stop this page mid-draw so it has the PDF worker to itself.
+    drawing?.destroy();
+  };
 }

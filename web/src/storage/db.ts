@@ -549,7 +549,10 @@ export async function putThumbRecord(record: CachedThumbRecord): Promise<void> {
   }
 }
 
-const MAX_DISK_CACHED_PAGES = 160;
+// Each score keeps only the pages it opens on (see keepOnlyCachedPages), so this is a
+// safety cap, not the working limit: 160 used to push out the opening pages of most of
+// a 100-score library, and those scores then drew their first page from scratch.
+const MAX_DISK_CACHED_PAGES = 400;
 let pageCacheWritesSincePrune = 0;
 
 export async function getCachedPageRecord(
@@ -561,6 +564,32 @@ export async function getCachedPageRecord(
     return await db.get('pageCache', `${scoreId}:${pageNumber}`);
   } catch {
     return undefined;
+  }
+}
+
+/** Whether this page is saved, without reading its picture. */
+export async function hasCachedPageRecord(scoreId: string, pageNumber: number): Promise<boolean> {
+  try {
+    const db = await getPageCacheDb();
+    return (await db.getKey('pageCache', `${scoreId}:${pageNumber}`)) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/** Drops this score's saved pages other than `keep`: a score only needs the pages it opens on. */
+export async function keepOnlyCachedPages(scoreId: string, keep: number[]): Promise<void> {
+  try {
+    const db = await getPageCacheDb();
+    const kept = new Set(keep.map((p) => `${scoreId}:${p}`));
+    const tx = db.transaction('pageCache', 'readwrite');
+    const keys = await tx.store.index('by-score').getAllKeys(scoreId);
+    await Promise.all([
+      ...keys.filter((k) => !kept.has(k)).map((k) => tx.store.delete(k)),
+      tx.done,
+    ]);
+  } catch {
+    // Best-effort disk cache
   }
 }
 

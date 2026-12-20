@@ -106,6 +106,28 @@ test.describe('page turns', () => {
     await key(page, 'ArrowRight', PAGES);
     await expectPages(page, [PAGES - 1, PAGES]);
   });
+
+  test('the page the reader rests on, and the one after, are what the score keeps saved', async ({ page }) => {
+    await key(page, 'ArrowRight', 4);
+    await expectPages(page, [5]);
+    const savedPages = () =>
+      page.evaluate(
+        () =>
+          new Promise<number[]>((resolve) => {
+            const open = indexedDB.open('folio-page-cache-v1');
+            open.onsuccess = () => {
+              const db = open.result;
+              const all = db.transaction('pageCache').objectStore('pageCache').getAll();
+              all.onsuccess = () => {
+                db.close();
+                resolve((all.result as { pageNumber: number }[]).map((r) => r.pageNumber).sort((a, b) => a - b));
+              };
+            };
+          }),
+      );
+    // Saved once the reader has stayed put for a moment; the opening pages it had are dropped.
+    await expect.poll(savedPages, { timeout: 10_000 }).toEqual([5, 6]);
+  });
 });
 
 test.describe('half-page turns', () => {

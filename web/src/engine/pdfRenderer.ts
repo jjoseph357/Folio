@@ -2,6 +2,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/types/src/display/api';
 import {
   getCachedPageRecord,
+  keepOnlyCachedPages,
   getScoreThumbnails,
   putCachedPageRecord,
   putThumbRecord,
@@ -27,10 +28,29 @@ interface CacheEntry {
   lastUsed: number;
 }
 
+let webpEncodes: boolean | null = null;
+
+/**
+ * The picture format pages and thumbnails are saved in. Safari can read webp but not
+ * write it: asked for webp it quietly writes a PNG instead, which takes far longer to
+ * make and is several times bigger. It gets JPEG.
+ */
+function pictureType(): 'image/webp' | 'image/jpeg' {
+  if (webpEncodes === null) {
+    try {
+      const probe = document.createElement('canvas');
+      probe.width = 1;
+      probe.height = 1;
+      webpEncodes = probe.toDataURL('image/webp').startsWith('data:image/webp');
+    } catch {
+      webpEncodes = false;
+    }
+  }
+  return webpEncodes ? 'image/webp' : 'image/jpeg';
+}
+
 function encodeCanvasThumbnail(canvas: HTMLCanvasElement, quality = 0.9): string {
-  const webp = canvas.toDataURL('image/webp', quality);
-  if (webp.startsWith('data:image/webp')) return webp;
-  return canvas.toDataURL('image/jpeg', quality);
+  return canvas.toDataURL(pictureType(), quality);
 }
 
 /** Same name PDF.js gives its own cancellations, so callers treat both alike. */
@@ -42,19 +62,24 @@ function renderCancelled(): Error {
 
 function canvasToBlobAsync(canvas: HTMLCanvasElement, quality = 0.88): Promise<Blob | null> {
   return new Promise((resolve) => {
-    canvas.toBlob(
-      (blob) => {
-        if (blob) {
-          resolve(blob);
-          return;
-        }
-        canvas.toBlob((jpg) => resolve(jpg), 'image/jpeg', quality);
-      },
-      'image/webp',
-      quality,
-    );
+    canvas.toBlob((blob) => resolve(blob), pictureType(), quality);
   });
 }
+
+/** Runs `fn` when the browser is idle (Safari has no requestIdleCallback). */
+function whenIdle(fn: () => void, timeout: number): void {
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(fn, { timeout });
+  } else {
+    window.setTimeout(fn, 80);
+  }
+}
+
+/**
+ * Widest page picture worth saving to disk: a normal-size page, not a zoomed one.
+ * Wide enough for a full-height page on an iPad Pro or a 1440p screen.
+ */
+const MAX_SAVED_PAGE_WIDTH = 2400;
 
 const BASE_PREFIX = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
 
@@ -297,6 +322,11 @@ export class PdfRenderEngine {
   private activeThumbTasks = new Set<RenderTask>();
   private prefetchGeneration = 0;
   private pageAspects = new Map<number, number>();
+  /** Calls waiting for the pages on screen to finish drawing (see whenShownPagesDrawn). */
+  private shownPagesWaiters: Array<() => void> = [];
+  /** The pages this score opens on, the only ones saved to disk (see setLandingPages). */
+  private landingPages: number[] | null = null;
+  private landingTimer: number | null = null;
   private destroyed = false;
 
   constructor(scoreId: string | null = null) {
@@ -601,6 +631,7 @@ export class PdfRenderEngine {
       leave();
       if (priority === 'urgent') {
         this.activeMainRenders = Math.max(0, this.activeMainRenders - 1);
+        if (this.activeMainRenders === 0) this.releaseShownPagesWaiters();
       }
       this.prefetchTaskKeys.delete(key);
       this.inFlight.delete(key);
@@ -900,16 +931,15 @@ export class PdfRenderEngine {
         return !best || best.width < this.desiredPixelWidth(fw) * 0.9;
       });
 
-      // 2. Render the top 4 priority pages (next & prev spreads) quickly, 2 concurrently
+      // 2. Render the top 4 priority pages (the spread on screen, then next & previous) one
+      // at a time, each only once the pages on screen are drawn. PDF.js decodes in one
+      // worker, so drawing the next page alongside the one being read only slows that one
+      // down; one after the other, the page on screen sharpens first and the next follows.
       const hot = remaining.slice(0, 4);
-      for (let i = 0; i < hot.length; i += 2) {
+      for (const p of hot) {
+        await this.whenShownPagesDrawn();
         if (this.destroyed || gen !== this.prefetchGeneration) return;
-        const batch = hot.slice(i, i + 2);
-        await Promise.all(
-          batch.map((p) =>
-            this.renderPage(p, fitWidthFor(p), 'prefetch').catch(() => undefined),
-          ),
-        );
+        await this.renderPage(p, fitWidthFor(p), 'prefetch').catch(() => undefined);
       }
 
       // 3. Render deeper lookahead pages gently during idle windows to protect battery
@@ -933,7 +963,10 @@ export class PdfRenderEngine {
 
   destroy(): void {
     this.destroyed = true;
+    if (this.landingTimer !== null) window.clearTimeout(this.landingTimer);
+    this.landingTimer = null;
     this.destroyDocument();
+    this.releaseShownPagesWaiters();
   }
 
   private destroyDocument(): void {
@@ -1001,95 +1034,152 @@ export class PdfRenderEngine {
     }
   }
 
-  private scheduleDiskPersist(rendered: RenderedPage): void {
-    if (!this.scoreId || this.destroyed) return;
-    // Skip tiny thumbnails or huge zoomed renders; cache crisp 1x viewport pages (<= 1900px wide)
-    if (rendered.width < 320 || rendered.width > 1900) return;
-    const prevWidth = this.diskPersistedWidths.get(rendered.pageNumber) ?? 0;
-    if (prevWidth >= rendered.width * 0.92) return;
-    this.diskPersistedWidths.set(rendered.pageNumber, rendered.width);
+  /**
+   * The pages this score opens on: the spread the reader is on (where the score opens
+   * next time) and the one after it. Once the reader has rested there a moment they are
+   * saved to disk and the score's other saved pages are dropped, so every score in the
+   * library keeps its opening pages and they show at once, with nothing to draw.
+   */
+  setLandingPages(pages: number[]): void {
+    if (!this.scoreId || this.destroyed || pages.length === 0) return;
+    const next = [...new Set(pages)].sort((a, b) => a - b);
+    const prev = this.landingPages;
+    if (prev && prev.length === next.length && prev.every((p, i) => p === next[i])) return;
+    this.landingPages = next;
+    this.scheduleLandingSave();
+  }
 
+  private scheduleLandingSave(): void {
+    if (this.landingTimer !== null) window.clearTimeout(this.landingTimer);
+    // Waits for the reader to stay put, so quick page turns save nothing.
+    this.landingTimer = window.setTimeout(() => {
+      this.landingTimer = null;
+      whenIdle(() => void this.saveLandingPages(), 1000);
+    }, 1500);
+  }
+
+  /** Saves the opening pages (see setLandingPages) that are drawn and not yet on disk. */
+  async saveLandingPages(): Promise<void> {
     const scoreId = this.scoreId;
-    const run = () => {
-      if (this.destroyed || this.isClosedBitmap(rendered.bitmap)) return;
-      const canvas = document.createElement('canvas');
-      canvas.width = rendered.width;
-      canvas.height = rendered.height;
-      const ctx = canvas.getContext('2d', { alpha: false });
-      if (!ctx) return;
-      try {
-        ctx.drawImage(rendered.bitmap, 0, 0, rendered.width, rendered.height);
-      } catch {
-        canvas.width = 0;
-        canvas.height = 0;
-        return;
-      }
-      canvas.toBlob(
-        (blob) => {
-          if (blob) {
-            putCachedPageRecord({
-              key: `${scoreId}:${rendered.pageNumber}`,
-              scoreId,
-              pageNumber: rendered.pageNumber,
-              width: rendered.width,
-              height: rendered.height,
-              aspectRatio: rendered.aspectRatio,
-              blob,
-              updatedAt: Date.now(),
-            }).catch(() => undefined);
-          }
-
-          // Also quietly populate the Spatial Overview & Layout thumbnail cache from this bitmap (zero extra PDF.js work!)
-          if (!this.destroyed && !this.thumbCache.has(rendered.pageNumber)) {
-            const thumbW = Math.min(380, rendered.width);
-            const thumbH = Math.max(1, Math.round(thumbW / Math.max(0.2, rendered.aspectRatio)));
-            const tc = document.createElement('canvas');
-            tc.width = thumbW;
-            tc.height = thumbH;
-            const tCtx = tc.getContext('2d', { alpha: false });
-            if (tCtx) {
-              tCtx.fillStyle = '#ffffff';
-              tCtx.fillRect(0, 0, thumbW, thumbH);
-              tCtx.imageSmoothingEnabled = true;
-              tCtx.imageSmoothingQuality = 'high';
-              tCtx.drawImage(canvas, 0, 0, thumbW, thumbH);
-              tc.toBlob(
-                (tBlob) => {
-                  tc.width = 0;
-                  tc.height = 0;
-                  if (tBlob && !this.destroyed) {
-                    const url = URL.createObjectURL(tBlob);
-                    this.thumbBlobUrls.add(url);
-                    this.thumbCache.set(rendered.pageNumber, { pxWidth: thumbW, url });
-                    putThumbRecord({
-                      key: `${scoreId}:${rendered.pageNumber}`,
-                      scoreId,
-                      pageNumber: rendered.pageNumber,
-                      pxWidth: thumbW,
-                      blob: tBlob,
-                      updatedAt: Date.now(),
-                    }).catch(() => undefined);
-                  }
-                },
-                'image/webp',
-                0.86,
-              );
-            }
-          }
-
-          canvas.width = 0;
-          canvas.height = 0;
-        },
-        'image/webp',
-        0.95,
-      );
-    };
-
-    if (typeof requestIdleCallback === 'function') {
-      requestIdleCallback(run, { timeout: 600 });
-    } else {
-      window.setTimeout(run, 80);
+    const pages = this.landingPages;
+    if (!scoreId || !pages || this.destroyed) return;
+    for (const p of pages) {
+      const best = this.bestSavablePage(p);
+      if (!best || (this.diskPersistedWidths.get(p) ?? 0) >= best.width * 0.92) continue;
+      await this.savePageToDisk(scoreId, best);
+      if (this.destroyed || this.landingPages !== pages) return;
     }
+    for (const p of [...this.diskPersistedWidths.keys()]) {
+      if (!pages.includes(p)) this.diskPersistedWidths.delete(p);
+    }
+    await keepOnlyCachedPages(scoreId, pages);
+  }
+
+  /** This page's widest drawn picture that is a normal page size, not a zoomed one. */
+  private bestSavablePage(pageNumber: number): RenderedPage | null {
+    let best: RenderedPage | null = null;
+    for (const entry of this.cache.values()) {
+      const r = entry.rendered;
+      if (r.pageNumber !== pageNumber || this.isClosedBitmap(r.bitmap)) continue;
+      if (r.width < 320 || r.width > MAX_SAVED_PAGE_WIDTH) continue;
+      if (!best || r.width > best.width) best = r;
+    }
+    return best;
+  }
+
+  private async savePageToDisk(scoreId: string, rendered: RenderedPage): Promise<void> {
+    const canvas = document.createElement('canvas');
+    canvas.width = rendered.width;
+    canvas.height = rendered.height;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+    try {
+      ctx.drawImage(rendered.bitmap, 0, 0, rendered.width, rendered.height);
+    } catch {
+      canvas.width = 0;
+      canvas.height = 0;
+      return;
+    }
+    const blob = await canvasToBlobAsync(canvas, 0.92);
+    canvas.width = 0;
+    canvas.height = 0;
+    if (!blob || this.destroyed) return;
+    this.diskPersistedWidths.set(rendered.pageNumber, rendered.width);
+    await putCachedPageRecord({
+      key: `${scoreId}:${rendered.pageNumber}`,
+      scoreId,
+      pageNumber: rendered.pageNumber,
+      width: rendered.width,
+      height: rendered.height,
+      aspectRatio: rendered.aspectRatio,
+      blob,
+      updatedAt: Date.now(),
+    });
+  }
+
+  private afterRender(rendered: RenderedPage): void {
+    if (!this.scoreId || this.destroyed) return;
+    if (this.landingPages?.includes(rendered.pageNumber)) this.scheduleLandingSave();
+    if (!this.thumbCache.has(rendered.pageNumber)) {
+      whenIdle(() => this.thumbnailFromRender(rendered), 600);
+    }
+  }
+
+  /** Fills the page overview's picture from a page just drawn, with no extra PDF.js work. */
+  private thumbnailFromRender(rendered: RenderedPage): void {
+    const scoreId = this.scoreId;
+    if (!scoreId || this.destroyed || this.isClosedBitmap(rendered.bitmap)) return;
+    if (this.thumbCache.has(rendered.pageNumber)) return;
+    const thumbW = Math.min(380, rendered.width);
+    const thumbH = Math.max(1, Math.round(thumbW / Math.max(0.2, rendered.aspectRatio)));
+    const tc = document.createElement('canvas');
+    tc.width = thumbW;
+    tc.height = thumbH;
+    const tCtx = tc.getContext('2d', { alpha: false });
+    if (!tCtx) return;
+    tCtx.fillStyle = '#ffffff';
+    tCtx.fillRect(0, 0, thumbW, thumbH);
+    tCtx.imageSmoothingEnabled = true;
+    tCtx.imageSmoothingQuality = 'high';
+    try {
+      tCtx.drawImage(rendered.bitmap, 0, 0, thumbW, thumbH);
+    } catch {
+      tc.width = 0;
+      tc.height = 0;
+      return;
+    }
+    tc.toBlob(
+      (tBlob) => {
+        tc.width = 0;
+        tc.height = 0;
+        if (!tBlob || this.destroyed) return;
+        const url = URL.createObjectURL(tBlob);
+        this.thumbBlobUrls.add(url);
+        this.thumbCache.set(rendered.pageNumber, { pxWidth: thumbW, url });
+        putThumbRecord({
+          key: `${scoreId}:${rendered.pageNumber}`,
+          scoreId,
+          pageNumber: rendered.pageNumber,
+          pxWidth: thumbW,
+          blob: tBlob,
+          updatedAt: Date.now(),
+        }).catch(() => undefined);
+      },
+      pictureType(),
+      0.86,
+    );
+  }
+
+  /** Resolves once no page on screen is still drawing (at once if none is). */
+  private whenShownPagesDrawn(): Promise<void> {
+    if (this.activeMainRenders === 0 || this.destroyed) return Promise.resolve();
+    return new Promise((resolve) => this.shownPagesWaiters.push(resolve));
+  }
+
+  private releaseShownPagesWaiters(): void {
+    const waiters = this.shownPagesWaiters;
+    this.shownPagesWaiters = [];
+    for (const resolve of waiters) resolve();
   }
 
   private async rasterizePage(
@@ -1156,7 +1246,7 @@ export class PdfRenderEngine {
       if (rendered.width > 2000) {
         this.pruneZoomedCache();
       }
-      this.scheduleDiskPersist(rendered);
+      this.afterRender(rendered);
     } else {
       this.disposeBitmap(bitmap);
     }

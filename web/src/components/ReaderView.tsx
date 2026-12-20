@@ -29,6 +29,7 @@ import {
   acquireScoreEngine,
   ensureScoreLoaded,
   getCachedPdfBytes,
+  landingPagesFor,
   releasePinnedScore,
 } from '../engine/enginePool';
 import {
@@ -760,6 +761,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         pageTargetW,
         pageMaxH,
       );
+      // Where the score will open next time: kept on disk so that open is instant.
+      engine.setLandingPages(landingPagesFor(score.pageCount, safeLayout, spread.cursor));
     }, 35);
     return () => window.clearTimeout(t);
   }, [
