@@ -82,6 +82,8 @@ import { MetronomePanel } from './MetronomePanel';
 import { PageOverviewModal } from './PageOverviewModal';
 import { safeUuid } from '../utils/uuid';
 
+/** The ink layer for pen and pencil, saved only when the player picks one. */
+const INK_LAYER_KEY = 'folio-ink-layer-v2';
 /** Half-page turns on or off; one setting for every score. */
 const HALF_PAGE_KEY = 'folio-half-page-v1';
 
@@ -318,13 +320,23 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [strokeColor, setStrokeColor] = useState('#dc2626');
   const [strokeWidth, setStrokeWidth] = useState(0.0042);
   const [strokeOpacity, setStrokeOpacity] = useState(1.0);
+  // Pen and pencil draw over the score unless the player picked "behind" (then that sticks).
+  // Only a real choice is saved: the old key was written on every open, so it can't tell.
   const [inkLayer, setInkLayer] = useState<InkLayer>(() => {
     try {
-      return localStorage.getItem('folio-ink-layer-v1') === 'over' ? 'over' : 'behind';
+      return localStorage.getItem(INK_LAYER_KEY) === 'behind' ? 'behind' : 'over';
     } catch {
-      return 'behind';
+      return 'over';
     }
   });
+  const chooseInkLayer = useCallback((layer: InkLayer) => {
+    setInkLayer(layer);
+    try {
+      localStorage.setItem(INK_LAYER_KEY, layer);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
   const [eraserMode, setEraserMode] = useState<EraserMode>('area');
   const [eraserRadius, setEraserRadius] = useState(0.022);
   const [pencilOnly, setPencilOnly] = useState<boolean>(() => {
@@ -334,14 +346,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       return false;
     }
   });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('folio-ink-layer-v1', inkLayer);
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [inkLayer]);
 
   useEffect(() => {
     try {
@@ -2718,7 +2722,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           opacity={strokeOpacity}
           onOpacityChange={setStrokeOpacity}
           inkLayer={inkLayer}
-          onInkLayerChange={setInkLayer}
+          onInkLayerChange={chooseInkLayer}
           eraserMode={eraserMode}
           onEraserModeChange={setEraserMode}
           eraserRadius={eraserRadius}

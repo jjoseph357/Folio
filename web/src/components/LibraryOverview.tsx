@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { LibraryCoveredContext } from './libraryCover';
 import { loadThumbnail } from '../storage/db';
 
 /**
@@ -175,7 +176,11 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     measure();
   }, [measure, order, gridKey, topInset, bottomInset]);
 
+  // Not while a score is open over the library: nothing to measure then. Observing again
+  // on the way back measures once, in case the screen turned meanwhile.
+  const covered = useContext(LibraryCoveredContext);
   useEffect(() => {
+    if (covered) return;
     const grid = gridRef.current;
     const rail = railRef.current;
     if (!grid || !rail) return;
@@ -188,7 +193,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       window.removeEventListener('resize', measure);
     };
     // A change of sort can put the cards in a different grid element.
-  }, [gridRef, measure, gridKey]);
+  }, [gridRef, measure, gridKey, covered]);
 
   useEffect(() => {
     let frame = 0;

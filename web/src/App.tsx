@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { takeInviteFromUrl } from './utils/friendInvite';
 import { holdUpdates, setUpdateIdleCheck, useUpdateReady, applyUpdate } from './services/appUpdate';
 import {
@@ -63,6 +63,8 @@ import type {
   ScoreRecord,
 } from './types/score';
 import { LibraryView } from './components/LibraryView';
+import { LibraryCoveredContext } from './components/libraryCover';
+import { keepUnchangedScores } from './utils/keepUnchanged';
 import { ReaderView } from './components/ReaderView';
 import { ImportDialog, type BatchImportResult } from './components/ImportDialog';
 import { ExportDialog } from './components/ExportDialog';
@@ -108,6 +110,21 @@ import {
   type DuplicateAsk,
   type DuplicateChoice,
 } from './components/DuplicateDialog';
+
+/**
+ * The library stays built and laid out while a score is open over it, only not drawn, so going
+ * back draws it once instead of building it all again. While covered (`frozen`) it ignores new
+ * props, so nothing in it runs while you read; it catches up once, on the way back.
+ */
+const KeptLibrary = memo(
+  function KeptLibrary({
+    frozen: _frozen,
+    ...props
+  }: React.ComponentProps<typeof LibraryView> & { frozen: boolean }) {
+    return <LibraryView {...props} />;
+  },
+  (_prev, next) => next.frozen,
+);
 
 interface ScoreRecordMeta {
   title: string;
@@ -462,7 +479,8 @@ export const App: React.FC = () => {
       listScores(),
       listPlaylists(),
     ]);
-    setScores(updatedScores);
+    // Scores that didn't change keep their object, so their cards don't draw again.
+    setScores((prev) => keepUnchangedScores(prev, updatedScores));
     setPlaylists(updatedPlaylists);
   }, []);
 
@@ -1257,6 +1275,15 @@ export const App: React.FC = () => {
     };
   }, [serverOnline, ready, importScore, refreshLibrary, showToast]);
 
+  // The page under an open score holds still: its scroll is the library's spot.
+  const covering = imslpPreview !== null || (activeScoreId !== null && scores.some((s) => s.id === activeScoreId));
+  useLayoutEffect(() => {
+    if (!covering) return;
+    const root = document.documentElement;
+    root.classList.add('folio-reading');
+    return () => root.classList.remove('folio-reading');
+  }, [covering]);
+
   if (bootError) {
     return (
       <div className="flex h-full items-center justify-center p-6 text-center">
@@ -1279,71 +1306,15 @@ export const App: React.FC = () => {
   }
 
   const activeScore = scores.find((s) => s.id === activeScoreId) ?? null;
+  const readerOpen = imslpPreview !== null || activeScore !== null;
 
   return (
     <>
-      {/* Keyed by score id: a new preview gets a fresh reader, while importing a preview
-          (same id) carries on in the same reader without reloading. */}
-      {imslpPreview ? (
-        <ReaderView
-          key={`reader:${imslpPreview.score.id}`}
-          score={imslpPreview.score}
-          playlists={playlists}
-          availableTags={availableTags}
-          onTagsChanged={bumpTags}
-          onUpdateScore={(updated) =>
-            setImslpPreview((prev) =>
-              prev && prev.score.id === updated.id ? { ...prev, score: updated } : prev,
-            )
-          }
-          onOpenThemes={() => setThemePickerOpen(true)}
-          onPresenceChange={() => undefined}
-          onBack={handleExitImslpPreview}
-          backLabel="Back to IMSLP"
-          headerAccessory={
-            <PreviewBar
-              kind={imslpPreview.kind}
-              edition={imslpPreview.edition}
-              samplePages={imslpPreview.samplePages}
-              importing={previewImporting}
-              error={previewError}
-              onImport={handleImportImslpPreview}
-              onLoadFullPdf={handlePreviewFullPdf}
-            />
-          }
-        />
-      ) : activeScore ? (
-        <ReaderView
-          key={`reader:${activeScore.id}`}
-          score={activeScore}
-          playlists={playlists}
-          availableTags={availableTags}
-          onTagsChanged={bumpTags}
-          onUpdateScore={handleUpdateScore}
-          onShareScore={() => handleOpenShare(activeScore)}
-          onOpenThemes={() => setThemePickerOpen(true)}
-          onPresenceChange={(page) => {
-            if (!serverOnline) return;
-            updateLivePresence(
-              identity.userId,
-              page === null
-                ? null
-                : {
-                    scoreTitle: activeScore.title,
-                    composer: activeScore.composer,
-                    page,
-                    totalPages: activeScore.pageCount,
-                    updatedAt: Date.now(),
-                  },
-            );
-          }}
-          onBack={() => {
-            setActiveScoreId(null);
-            refreshLibrary();
-          }}
-        />
-      ) : (
-        <LibraryView
+      {/* Under an open score the library keeps its layout and scroll but isn't drawn,
+          focused or read out, and the page doesn't scroll (folio-reading in index.css). */}
+      <LibraryCoveredContext value={readerOpen}>
+        <KeptLibrary
+          frozen={readerOpen}
           scores={scores}
           playlists={playlists}
           settings={settings}
@@ -1382,6 +1353,78 @@ export const App: React.FC = () => {
           }}
           onQuickDropFiles={handleQuickDropFiles}
         />
+      </LibraryCoveredContext>
+
+      {/* Keyed by score id: a new preview gets a fresh reader, while importing a preview
+          (same id) carries on in the same reader without reloading. */}
+      {readerOpen && (
+        <div className="fixed inset-0">
+          {imslpPreview ? (
+            <ReaderView
+              key={`reader:${imslpPreview.score.id}`}
+              score={imslpPreview.score}
+              playlists={playlists}
+              availableTags={availableTags}
+              onTagsChanged={bumpTags}
+              onUpdateScore={(updated) =>
+                setImslpPreview((prev) =>
+                  prev && prev.score.id === updated.id ? { ...prev, score: updated } : prev,
+                )
+              }
+              onOpenThemes={() => setThemePickerOpen(true)}
+              onPresenceChange={() => undefined}
+              onBack={handleExitImslpPreview}
+              backLabel="Back to IMSLP"
+              headerAccessory={
+                <PreviewBar
+                  kind={imslpPreview.kind}
+                  edition={imslpPreview.edition}
+                  samplePages={imslpPreview.samplePages}
+                  importing={previewImporting}
+                  error={previewError}
+                  onImport={handleImportImslpPreview}
+                  onLoadFullPdf={handlePreviewFullPdf}
+                />
+              }
+            />
+          ) : activeScore ? (
+            <ReaderView
+              key={`reader:${activeScore.id}`}
+              score={activeScore}
+              playlists={playlists}
+              availableTags={availableTags}
+              onTagsChanged={bumpTags}
+              onUpdateScore={handleUpdateScore}
+              onShareScore={() => handleOpenShare(activeScore)}
+              onOpenThemes={() => setThemePickerOpen(true)}
+              onPresenceChange={(page) => {
+                if (!serverOnline) return;
+                updateLivePresence(
+                  identity.userId,
+                  page === null
+                    ? null
+                    : {
+                        scoreTitle: activeScore.title,
+                        composer: activeScore.composer,
+                        page,
+                        totalPages: activeScore.pageCount,
+                        updatedAt: Date.now(),
+                      },
+                );
+              }}
+              onBack={() => {
+                setActiveScoreId(null);
+                // The library already has every change made while reading; reading it again
+                // waits until the library is back on screen, so going back is one quick frame.
+                if (typeof requestIdleCallback === 'function') {
+                  requestIdleCallback(() => void refreshLibrary(), { timeout: 1500 });
+                } else {
+                  window.setTimeout(() => void refreshLibrary(), 300);
+                }
+              }}
+            />
+          ) : null}
+        </div>
       )}
 
       <ImportDialog

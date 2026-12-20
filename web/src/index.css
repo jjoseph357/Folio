@@ -185,6 +185,28 @@ html.folio-covered .score-card {
   content-visibility: hidden;
 }
 
+/* A score open over the library (App): the page keeps the library's scroll but doesn't move.
+   The gutter stays, so the library behind keeps its width and needn't be laid out again. */
+html.folio-reading {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+
+/* Under it the library isn't drawn or worked on at all, but the browser keeps all it had
+   worked out, and the library keeps its last height (so the page keeps its scroll): going
+   back only draws it again. */
+.folio-library {
+  contain-intrinsic-height: auto 100vh;
+}
+html.folio-reading .folio-library {
+  content-visibility: hidden;
+}
+@supports not (content-visibility: hidden) {
+  html.folio-reading .folio-library {
+    visibility: hidden;
+  }
+}
+
 /* Apple Pencil & touch canvas isolation (zero accidental scroll or browser zoom while drawing) */
 .ink-surface {
   touch-action: none;

@@ -1,6 +1,7 @@
 import React, {
   startTransition,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -45,6 +46,7 @@ import { getThemeLabel, type ThemeId } from '../themes/themes';
 import { AnnotatedThumbnail } from './AnnotatedThumbnail';
 import { InstallAppBanner } from './InstallAppBanner';
 import { LibraryOverview, type OverviewItem } from './LibraryOverview';
+import { LibraryCoveredContext } from './libraryCover';
 import { groupComposers, UNKNOWN_COMPOSER } from '../utils/composerNames';
 import { loadThumbnail } from '../storage/db';
 import {
@@ -1071,6 +1073,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   // Layout bits the sticky bars and the overview map need.
   const rootRef = useRef<HTMLDivElement | null>(null);
+  // A score is open over the library: it isn't drawn, so nothing here measures, observes or
+  // takes keys until it's back; each effect below that does measures again on the way back.
+  const covered = useContext(LibraryCoveredContext);
   const headerRef = useRef<HTMLElement | null>(null);
   const stickyBarRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
@@ -1086,6 +1091,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [overviewVisible, setOverviewVisible] = useState<boolean | null>(null);
 
   useLayoutEffect(() => {
+    if (covered) return;
     const header = headerRef.current;
     const bar = stickyBarRef.current;
     if (!header) return;
@@ -1099,7 +1105,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     ro.observe(header);
     if (bar) ro.observe(bar);
     return () => ro.disconnect();
-  }, [scores.length > 0]);
+  }, [scores.length > 0, covered]);
 
   // The top bars stay put with position: fixed rather than sticky. Safari on iPad works out
   // whether a sticky bar is on screen from where it would sit unstuck; in a fast swipe far from
@@ -1110,6 +1116,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   // turns fixed, in the very spot where it was stuck, so the switch doesn't show, and a
   // placeholder keeps its room in the page.
   useEffect(() => {
+    if (covered) return;
     const slot = barSlotRef.current;
     const bar = stickyBarRef.current;
     if (!slot || !bar) return;
@@ -1150,11 +1157,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       ro.disconnect();
       window.removeEventListener('resize', onResize);
     };
-  }, [scores.length > 0]);
+  }, [scores.length > 0, covered]);
 
-  // Come back to the same spot in the library after reading a score.
+  // Come back to the same spot in the library after reading a score. A score opens over the
+  // library (covered) or, the first time, before it was built: either way the spot is saved
+  // on the way out and put back on the way in, around the score just read if it moved.
   const restoreScrollRef = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
+    if (covered) return;
     const root = rootRef.current;
     const memory = savedLibraryScroll;
     let stop = () => {};
@@ -1262,7 +1272,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       }
       savedLibraryScroll = { y: window.scrollY, anchors };
     };
-  }, []);
+  }, [covered]);
 
   const recentScores = useMemo(() => {
     if (settings.recentLimit <= 0) return [];
@@ -1600,6 +1610,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (step[0] !== from || step[1] !== to) startTransition(() => setNearRange(step));
   });
   useEffect(() => {
+    if (covered) return;
     let frame = 0;
     // With a mouse, the pointer stays put while cards scroll under it, so every card that
     // passes it would turn hovered: repainted, its buttons faded in, its score warmed. In a
@@ -1649,11 +1660,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       if (calm) clearTimeout(calm);
       gridRef.current?.style.removeProperty('pointer-events');
     };
-  }, [nextNearRange]);
+  }, [nextNearRange, covered]);
 
   // Off-screen cards hold the space of a real card, so the page doesn't change height
   // as you scroll and they fill in. Measured from a card that is on screen.
   useLayoutEffect(() => {
+    if (covered) return;
     const root = rootRef.current;
     const grid = gridRef.current;
     if (!root || !grid) return;
@@ -1682,7 +1694,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     ro.observe(grid);
     return () => ro.disconnect();
     // Grouped and ungrouped sorts lay the cards out in different grid elements.
-  }, [filtered.length > 0, sortGroups !== null]);
+  }, [filtered.length > 0, sortGroups !== null, covered]);
 
   const selectedScores = useMemo(
     () => scores.filter((s) => selectedIds.has(s.id)),
@@ -1759,6 +1771,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   // Keyboard shortcuts: / to search, Esc to stop selecting, Cmd/Ctrl+A to select all.
   useEffect(() => {
+    if (covered) return;
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector('dialog[open]')) return;
       const typing = isTypingTarget(e.target);
@@ -1785,7 +1798,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectMode, filtered, exitSelectMode, bulkMenu]);
+  }, [selectMode, filtered, exitSelectMode, bulkMenu, covered]);
 
   // Scores that drop out of view (search, filters) drop out of the selection too, so an
   // action never touches something you can't see.
@@ -1919,7 +1932,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       // Set from the first frame: the cards' guessed height has to be right before
       // anything measures them, or the spot we come back to lands short.
       style={savedCardHeight ? ({ '--score-card-h': savedCardHeight } as React.CSSProperties) : undefined}
-      className="relative flex min-h-full flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+      className="folio-library relative flex min-h-full flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
     >
       {/* Compact single-row header */}
       <header ref={headerRef} className="safe-pt fixed inset-x-0 top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
