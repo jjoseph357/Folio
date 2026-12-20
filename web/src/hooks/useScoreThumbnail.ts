@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { loadThumbnail, peekThumbnail } from '../storage/db';
+import { loadThumbnail, peekThumbnail, watchThumbnail } from '../storage/db';
 
 /**
- * A score's first-page picture, read from the library only once something shows it.
+ * A score's cover picture (its first page, or the first of its own page order), read from
+ * the library only once something shows it.
  * Returns the data URL, null when the score has none, or undefined while it's being read.
  * `given` is a picture already in hand (a score not saved yet, such as an IMSLP preview).
  */
@@ -24,6 +25,16 @@ export function useScoreThumbnail(
       live = false;
     };
   }, [scoreId, given, known]);
+
+  // A new cover picture (the page order changed) replaces the old one where it's shown.
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    if (given || !scoreId) return;
+    return watchThumbnail(scoreId, () => {
+      setRead(null);
+      redraw((n) => n + 1);
+    });
+  }, [scoreId, given]);
 
   return url;
 }

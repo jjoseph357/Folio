@@ -28,13 +28,12 @@ interface ScoreInfoModalProps {
   onClose: () => void;
 }
 
+// Built once: toLocaleDateString makes a new formatter on every call, which is slow.
+let dateFormat: Intl.DateTimeFormat | null = null;
 function formatDate(ts: number): string {
   if (!ts) return '—';
-  return new Date(ts).toLocaleDateString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
+  dateFormat ??= new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  return dateFormat.format(ts);
 }
 
 export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({

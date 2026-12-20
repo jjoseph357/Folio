@@ -99,13 +99,16 @@ interface CelebrationState {
   subtitle: string;
 }
 
+// Built once: toLocaleString makes a new formatter on every call, which is slow.
+let dateTimeFormat: Intl.DateTimeFormat | null = null;
 function formatDateTime(ts: number): string {
-  return new Date(ts).toLocaleString(undefined, {
+  dateTimeFormat ??= new Intl.DateTimeFormat(undefined, {
     month: 'short',
     day: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
   });
+  return dateTimeFormat.format(ts);
 }
 
 export const MetronomePanel: React.FC<MetronomePanelProps> = ({

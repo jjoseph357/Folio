@@ -264,11 +264,44 @@ const THUMB_MEMORY_LIMIT = 300;
 const thumbMemory = new Map<string, string | null>();
 
 function rememberThumbnail(id: string, url: string | null): void {
+  const before = thumbMemory.get(id);
   thumbMemory.delete(id);
   thumbMemory.set(id, url);
   if (thumbMemory.size > THUMB_MEMORY_LIMIT) {
     thumbMemory.delete(thumbMemory.keys().next().value!);
   }
+  // A card already showing this score's picture shows the new one.
+  if (before !== undefined && before !== url) {
+    for (const fn of thumbWatchers.get(id) ?? []) fn();
+  }
+}
+
+const thumbWatchers = new Map<string, Set<() => void>>();
+
+/** Calls `fn` whenever a picture of this score already shown is replaced. */
+export function watchThumbnail(id: string, fn: () => void): () => void {
+  let set = thumbWatchers.get(id);
+  if (!set) thumbWatchers.set(id, (set = new Set()));
+  set.add(fn);
+  return () => {
+    set.delete(fn);
+    if (set.size === 0) thumbWatchers.delete(id);
+  };
+}
+
+/**
+ * Replaces a score's cover picture and nothing else: the score itself isn't saved again,
+ * so this alone never makes sync send it. Does nothing for a score that isn't in the
+ * library (such as a preview).
+ */
+export async function saveCoverPicture(id: string, url: string): Promise<boolean> {
+  const db = await getDb();
+  const tx = db.transaction(['scores', 'thumbs'], 'readwrite');
+  const exists = (await tx.objectStore('scores').count(id)) > 0;
+  if (exists) await tx.objectStore('thumbs').put(url, id);
+  await tx.done;
+  if (exists) rememberThumbnail(id, url);
+  return exists;
 }
 
 /**

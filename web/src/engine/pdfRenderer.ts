@@ -775,6 +775,74 @@ export class PdfRenderEngine {
     }
   }
 
+  /**
+   * A library cover picture of one page, the size import makes them (as a data URL, like
+   * every saved picture). Taken from the page already drawn in memory when there is one, so
+   * it usually costs one small downscale; otherwise the page is drawn once, small.
+   */
+  async renderCoverPicture(pageNumber: number, pxWidth = 440): Promise<string> {
+    if (this.destroyed) return '';
+    let source: ImageBitmap | HTMLCanvasElement | null = null;
+    let aspect = 0;
+    for (const entry of this.cache.values()) {
+      const r = entry.rendered;
+      if (entry.pageNumber === pageNumber && r.width >= pxWidth * 0.9 && !this.isClosedBitmap(r.bitmap)) {
+        source = r.bitmap;
+        aspect = r.aspectRatio || r.width / Math.max(1, r.height);
+        break;
+      }
+    }
+    let rendered: HTMLCanvasElement | null = null;
+    if (!source) {
+      if (!this.doc && this.loadPromise) await this.loadPromise.catch(() => undefined);
+      if (!this.doc || this.destroyed || pageNumber > this.doc.numPages) return '';
+      const page = await this.doc.getPage(pageNumber);
+      try {
+        const base = page.getViewport({ scale: 1 });
+        const vp = page.getViewport({ scale: pxWidth / Math.max(1, base.width) });
+        rendered = document.createElement('canvas');
+        rendered.width = Math.max(1, Math.round(vp.width));
+        rendered.height = Math.max(1, Math.round(vp.height));
+        const ctx = rendered.getContext('2d', { alpha: false });
+        if (!ctx) return '';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, rendered.width, rendered.height);
+        const task = page.render({ canvas: rendered, canvasContext: ctx, viewport: vp });
+        this.activeThumbTasks.add(task);
+        try {
+          await task.promise;
+        } finally {
+          this.activeThumbTasks.delete(task);
+        }
+      } catch {
+        return '';
+      } finally {
+        page.cleanup();
+      }
+      if (this.destroyed) return '';
+      source = rendered;
+      aspect = rendered.width / Math.max(1, rendered.height);
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = pxWidth;
+    canvas.height = Math.max(1, Math.round(pxWidth / Math.max(0.2, aspect)));
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return '';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    const url = encodeCanvasThumbnail(canvas, 0.88);
+    canvas.width = 0;
+    canvas.height = 0;
+    if (rendered) {
+      rendered.width = 0;
+      rendered.height = 0;
+    }
+    return url;
+  }
+
   schedulePrefetch(
     pagesByPriority: number[],
     keepAlive: number[],

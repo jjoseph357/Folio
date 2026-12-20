@@ -140,11 +140,13 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
     };
   }, []);
 
+  // The preview plays only while it shows: a hidden one still decodes every camera frame.
   useEffect(() => {
     const video = previewVideoRef.current;
     if (!video) return;
-    video.srcObject = cameraStream;
-    if (cameraStream) {
+    const stream = open ? cameraStream : null;
+    if (video.srcObject !== stream) video.srcObject = stream;
+    if (stream) {
       video.play().catch(() => undefined);
     }
   }, [cameraStream, open]);

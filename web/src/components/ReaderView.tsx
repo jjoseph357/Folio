@@ -78,9 +78,12 @@ import { TextLabelModal } from './TextLabelModal';
 import { ExportDialog } from './ExportDialog';
 import { HandsFreeModal } from './HandsFreeModal';
 import { ScoreInfoModal } from './ScoreInfoModal';
+import { OpenedOnce } from './OpenedOnce';
 import { MetronomePanel } from './MetronomePanel';
 import { PageOverviewModal } from './PageOverviewModal';
 import { safeUuid } from '../utils/uuid';
+import { coverPageOf, picturePage, tagPicturePage } from '../utils/coverPage';
+import { saveCoverPicture } from '../storage/db';
 
 /** The ink layer for pen and pencil, saved only when the player picks one. */
 const INK_LAYER_KEY = 'folio-ink-layer-v2';
@@ -174,8 +177,37 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 }) => {
   // Acquire warm pooled engine synchronously (0ms on revisit or pre-warmed score!)
   const engine = useMemo(() => acquireScoreEngine(score.id), [score.id]);
-  // Shown on page 1 until the page itself is drawn (in memory already when opened from its card).
-  const firstPagePicture = useScoreThumbnail(score.id, score.thumbnailDataUrl) ?? undefined;
+  // Shown on its page until the page itself is drawn (in memory already when opened from its
+  // card). It's the score's cover: page 1, or the first page of its own page order.
+  const coverPicture = useScoreThumbnail(score.id, score.thumbnailDataUrl) ?? undefined;
+  const coverPicturePage = picturePage(coverPicture);
+  // The library shows each score by the page it starts on. When the page order starts on
+  // another page than the cover shows, a new cover is made from that page (usually already
+  // drawn), once the reader has nothing else to do. Sync sends it along with the score.
+  const coverPage = coverPageOf(score);
+  useEffect(() => {
+    if (coverPicture === undefined || coverPicturePage === coverPage) return;
+    let cancelled = false;
+    let handle = 0;
+    const later = (fn: () => void, ms: number) => {
+      handle =
+        typeof requestIdleCallback === 'function'
+          ? requestIdleCallback(fn, { timeout: ms })
+          : window.setTimeout(fn, Math.min(ms, 400));
+    };
+    const make = async () => {
+      if (cancelled) return;
+      const url = await engine.renderCoverPicture(coverPage);
+      if (cancelled || !url) return;
+      await saveCoverPicture(score.id, tagPicturePage(url, coverPage)).catch(() => false);
+    };
+    later(() => void make(), 3000);
+    return () => {
+      cancelled = true;
+      if (typeof cancelIdleCallback === 'function') cancelIdleCallback(handle);
+      window.clearTimeout(handle);
+    };
+  }, [engine, score.id, coverPage, coverPicture, coverPicturePage]);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const spreadContainerRef = useRef<HTMLDivElement | null>(null);
   const pageStripRef = useRef<HTMLDivElement | null>(null);
@@ -2224,7 +2256,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               ) => (
               <PageCanvas
                                 pageNumber={pageNumber}
-                previewSrc={pageNumber === 1 ? firstPagePicture : undefined}
+                previewSrc={pageNumber === coverPicturePage ? coverPicture : undefined}
                 engine={engine}
                 docReady={docReady}
                 targetCssWidth={pageTargetW}
@@ -2789,16 +2821,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         onClose={() => setMetronomeOpen(false)}
       />
 
-      <ScoreInfoModal
-        open={infoOpen}
-        score={score}
-        playlists={playlists}
-        availableTags={availableTags}
-        onTagsChanged={onTagsChanged}
-        onSave={onUpdateScore}
-        onClose={() => setInfoOpen(false)}
-      />
+      {/* Each built the first time it opens, so opening a score builds only what shows. */}
+      <OpenedOnce open={infoOpen}>
+        <ScoreInfoModal
+          open={infoOpen}
+          score={score}
+          playlists={playlists}
+          availableTags={availableTags}
+          onTagsChanged={onTagsChanged}
+          onSave={onUpdateScore}
+          onClose={() => setInfoOpen(false)}
+        />
+      </OpenedOnce>
 
+      <OpenedOnce open={handsFreeOpen}>
       <HandsFreeModal
         open={handsFreeOpen}
         currentPage={spread.slots[0]?.pageNumber ?? 1}
@@ -2834,7 +2870,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         onDeleteVoiceTemplate={handleDeleteVoiceTemplate}
         onClose={() => setHandsFreeOpen(false)}
       />
+      </OpenedOnce>
 
+      <OpenedOnce open={editingJump !== null || pendingJumpPos !== null}>
       <JumpMarkerModal
         open={editingJump !== null || pendingJumpPos !== null}
         totalPages={score.pageCount}
@@ -2847,7 +2885,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           setPendingJumpPos(null);
         }}
       />
+      </OpenedOnce>
 
+      <OpenedOnce open={editingTextLabel !== null || pendingTextPos !== null}>
       <TextLabelModal
         open={editingTextLabel !== null || pendingTextPos !== null}
         initial={editingTextLabel}
@@ -2859,14 +2899,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           setPendingTextPos(null);
         }}
       />
+      </OpenedOnce>
 
       {pdfBytes && (
-        <ExportDialog
-          open={exportOpen}
-          score={score}
-          pdfBytes={pdfBytes}
-          onClose={() => setExportOpen(false)}
-        />
+        <OpenedOnce open={exportOpen}>
+          <ExportDialog
+            open={exportOpen}
+            score={score}
+            pdfBytes={pdfBytes}
+            onClose={() => setExportOpen(false)}
+          />
+        </OpenedOnce>
       )}
     </div>
   );

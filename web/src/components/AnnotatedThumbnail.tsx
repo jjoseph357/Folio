@@ -3,6 +3,7 @@ import { FileMusic } from 'lucide-react';
 import { drawPageAnnotationsOnCtx } from '../engine/inkRenderer';
 import { useScoreThumbnail } from '../hooks/useScoreThumbnail';
 import type { PageAnnotations } from '../types/score';
+import { picturePage } from '../utils/coverPage';
 
 interface AnnotatedThumbnailProps {
   /** The score whose saved picture to show (read from the library when first shown). */
@@ -12,6 +13,7 @@ interface AnnotatedThumbnailProps {
   alt: string;
   annotations?: PageAnnotations;
   annotationsVisible?: boolean;
+  /** The page shown; for a score's cover, left out: the page the picture itself shows. */
   pageNumber?: number;
   className?: string;
   /** On screen from the start: load and draw it straight away rather than lazily. */
@@ -28,13 +30,15 @@ export const AnnotatedThumbnail: React.FC<AnnotatedThumbnailProps> = ({
   alt,
   annotations,
   annotationsVisible = true,
-  pageNumber = 1,
+  pageNumber: givenPage,
   className = '',
   eager = false,
 }) => {
   // undefined while the saved picture is being read: the card stays blank paper meanwhile
   // (a few milliseconds) rather than flashing the no-picture icon.
   const src = useScoreThumbnail(scoreId, givenSrc);
+  // The marks drawn over the picture are those of the page it shows.
+  const pageNumber = givenPage ?? picturePage(src);
   const behindCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overCanvasRef = useRef<HTMLCanvasElement | null>(null);
 

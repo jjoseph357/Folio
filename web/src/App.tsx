@@ -85,6 +85,7 @@ import { SocialModal } from './components/SocialModal';
 import { ShareModal } from './components/ShareModal';
 import { ConfirmDeleteDialog } from './components/ConfirmDeleteDialog';
 import { ThemePickerModal } from './components/ThemePickerModal';
+import { OpenedOnce } from './components/OpenedOnce';
 import { LibraryBackupModal } from './components/LibraryBackupModal';
 import { BulkShareDialog } from './components/BulkShareDialog';
 import { buildZip } from './utils/zip';
@@ -1562,12 +1563,15 @@ export const App: React.FC = () => {
         />
       )}
 
-      <ThemePickerModal
-        open={themePickerOpen}
-        activeTheme={theme}
-        onSelectTheme={setTheme}
-        onClose={() => setThemePickerOpen(false)}
-      />
+      {/* Hundreds of swatches: built the first time it opens, not with every library. */}
+      <OpenedOnce open={themePickerOpen}>
+        <ThemePickerModal
+          open={themePickerOpen}
+          activeTheme={theme}
+          onSelectTheme={setTheme}
+          onClose={() => setThemePickerOpen(false)}
+        />
+      </OpenedOnce>
 
       <LibraryBackupModal
         open={backupOpen}

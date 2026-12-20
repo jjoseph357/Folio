@@ -2,6 +2,7 @@ import React, {
   startTransition,
   useCallback,
   useContext,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -204,6 +205,13 @@ type NearRange = readonly [number, number];
 function isTypingTarget(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
   return el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+}
+
+// One collator for every sort: localeCompare can build one per comparison.
+let collator: Intl.Collator | null = null;
+function titleOrder(): Intl.Collator {
+  collator ??= new Intl.Collator();
+  return collator;
 }
 
 // One formatter for every card: building one per call is slow across a large library.
@@ -633,7 +641,6 @@ const ScoreCard = React.memo(function ScoreCard({
               alt={`${score.title} first page preview`}
               annotations={score.annotations}
               annotationsVisible={score.annotationsVisible}
-              pageNumber={1}
             />
           </div>
 
@@ -1356,8 +1363,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     [scores, sortBy],
   );
 
+  // The search box shows each letter at once; the grid follows as soon as it's built, and a
+  // letter typed meanwhile starts the grid over instead of waiting behind it.
+  const listQuery = useDeferredValue(query);
   const filtered = useMemo(() => {
-    const q = normalizeForSearch(query.trim());
+    const q = normalizeForSearch(listQuery.trim());
     const pages = pageCountQuery(q);
     const matches = makeSearchMatcher(q);
     const searchText = q && pages === null ? getSearchText(scores) : null;
@@ -1386,7 +1396,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     // dir flips the order; scores missing what's sorted on (no composer, no year) stay
     // last either way, and ties fall back to the title.
     const dir = reversed ? -1 : 1;
-    const byTitle = (a: ScoreRecord, b: ScoreRecord) => a.title.localeCompare(b.title);
+    const byTitle = (a: ScoreRecord, b: ScoreRecord) => titleOrder().compare(a.title, b.title);
     const unknownLast = (aMissing: boolean, bMissing: boolean) =>
       aMissing === bMissing ? 0 : aMissing ? 1 : -1;
 
@@ -1424,7 +1434,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- getSearchText is a cache over `scores`
-  }, [scores, collection, activeTag, query, sortBy, reversed, composerGroups]);
+  }, [scores, collection, activeTag, listQuery, sortBy, reversed, composerGroups]);
 
   // Sorted by composer, the grid is split into a section per composer.
   const sortGroups = useMemo(() => {
@@ -1585,7 +1595,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   // After every change to the page (and after lining it up again, above): cards on screen
   // are filled in before it paints, the ones around it just after.
+  // Not while a score covers the library: measuring it then would lay out the whole hidden
+  // library just as the score opens.
   useLayoutEffect(() => {
+    if (covered) return;
     const next = nextNearRange('visible');
     if (next) setNearRange(next);
   });
@@ -1596,6 +1609,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   // above, and onScroll). Shrinking happens in one go: taking cards off is cheap.
   const nearTargetRef = useRef<NearRange | null>(null);
   useEffect(() => {
+    if (covered) return;
     const next = nextNearRange('soon');
     if (next) nearTargetRef.current = next;
     const target = nearTargetRef.current;
@@ -2202,7 +2216,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           alt=""
                           annotations={score.annotations}
                           annotationsVisible={score.annotationsVisible}
-                          pageNumber={1}
                         />
                         {score.favorite && (
                           <Star className="absolute top-1.5 left-1.5 h-3.5 w-3.5 fill-amber-400 text-amber-400 drop-shadow" />
