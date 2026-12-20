@@ -19,7 +19,9 @@ import {
   type ScoreFile,
   type SyncBase,
   type SyncManifest,
+  type SyncScoreDoc,
 } from './syncCore';
+import { mergeScoreDocs } from './syncMerge';
 
 /** This device's library, as sync sees it. */
 export interface LocalStore {
@@ -74,6 +76,8 @@ export interface SyncResult {
   received: number;
   deletedHere: number;
   deletedThere: number;
+  /** Scores changed on both sides, merged and sent back. */
+  merged: number;
   /** Scores that could not be moved this time (retried next sync). */
   failed: number;
   /** The library on this device changed (the app should reload it). */
@@ -83,6 +87,13 @@ export interface SyncResult {
 export interface BaseIo {
   load(): SyncBase;
   save(base: SyncBase): void;
+  /**
+   * Each score as of the last sync, so a score changed on both sides merges item by item
+   * (without it, both sides' markings are joined). Optional.
+   */
+  loadDoc?(id: string): Promise<SyncScoreDoc | null>;
+  /** Keeps these versions (null: forget the score). Called before save(). */
+  saveDocs?(docs: Map<string, SyncScoreDoc | null>): Promise<void>;
 }
 
 export interface SyncOptions {
@@ -111,6 +122,7 @@ export async function runSync(
     received: 0,
     deletedHere: 0,
     deletedThere: 0,
+    merged: 0,
     failed: 0,
     changedHere: false,
   };
@@ -126,6 +138,24 @@ export async function runSync(
   const touchedScores: Record<string, ScoreEntry> = {};
   const touchedPlaylists: Record<string, PlaylistEntry> = {};
   let pendingBase: Array<() => void> = [];
+  // Versions of scores to remember along with the base (for merging next time).
+  const keepDocs = baseIo.saveDocs !== undefined;
+  let pendingDocs = new Map<string, SyncScoreDoc | null>();
+  const setScoreBase = (id: string, h: string, doc: SyncScoreDoc) => {
+    base.scores[id] = h;
+    if (keepDocs) pendingDocs.set(id, doc);
+  };
+  const dropScoreBase = (id: string) => {
+    delete base.scores[id];
+    if (keepDocs) pendingDocs.set(id, null);
+  };
+  const loadBaseDoc = async (id: string): Promise<SyncScoreDoc | null> => {
+    const h = base.scores[id];
+    if (h === undefined || !baseIo.loadDoc) return null;
+    const doc = await baseIo.loadDoc(id).catch(() => null);
+    // Saved by a sync that didn't finish saving the base: not the version the base names.
+    return doc && scoreHash(doc) === h ? doc : null;
+  };
   let tagsToSend: string[] | null = null;
   let manifestMissing = read === null;
 
@@ -176,6 +206,12 @@ export async function runSync(
       throw err;
     }
     for (const apply of pend) apply();
+    if (pendingDocs.size > 0) {
+      const docs = pendingDocs;
+      pendingDocs = new Map();
+      // Losing these only means the next merge of these scores joins instead of merging.
+      await baseIo.saveDocs!(docs).catch(() => undefined);
+    }
     baseIo.save(base);
   };
   let flushing: Promise<void> = Promise.resolve();
@@ -207,7 +243,7 @@ export async function runSync(
     result.changedHere = true;
   }
   const localPl = new Map(playlists.map((p) => [p.id, { h: playlistHash(p), t: 0 }]));
-  for (const { id, action } of planSync(localPl, manifest.playlists, base.playlists)) {
+  for (const { id, action } of planSync(localPl, manifest.playlists, base.playlists, 'newer')) {
     const L = localPl.get(id);
     const R = manifest.playlists[id];
     if (action === 'push') {
@@ -279,8 +315,8 @@ export async function runSync(
   const moves: typeof plan = [];
   for (const item of plan) {
     const { id, action } = item;
-    if (action === 'adopt') base.scores[id] = local.get(id)!.h;
-    else if (action === 'forget') delete base.scores[id];
+    if (action === 'adopt') setScoreBase(id, local.get(id)!.h, scoreDoc(byId.get(id)!));
+    else if (action === 'forget') dropScoreBase(id);
     else moves.push(item);
   }
 
@@ -291,7 +327,9 @@ export async function runSync(
     Object.values(manifest.scores).flatMap((e) => (!e.del && e.pdf ? [e.pdf] : [])),
   );
   const needsPdfList = moves.some(
-    (m) => m.action === 'push' && !pdfsNamed.has(byId.get(m.id)?.pdfHash ?? ''),
+    (m) =>
+      (m.action === 'push' || m.action === 'merge') &&
+      !pdfsNamed.has(byId.get(m.id)?.pdfHash ?? ''),
   );
   const gcDue = opts.pdfCleanupAgeMs !== undefined;
   const pdfs = needsPdfList || gcDue ? await transport.listPdfs() : new Map<string, number>();
@@ -304,32 +342,83 @@ export async function runSync(
   let lastFlush = now();
   const uploading = new Map<string, Promise<void>>();
 
+  /** Sends one score (its PDF first, if the cloud hasn't got it). */
+  const pushOne = async (
+    id: string,
+    doc: SyncScoreDoc,
+    h: string,
+    t: number,
+    thumb: string | null,
+  ) => {
+    const pdfHash = doc.pdfHash;
+    if (!pdfHash) throw new Error('PDF missing');
+    const name = pdfFileName(pdfHash);
+    if (!pdfsNamed.has(pdfHash) && !pdfs.has(name)) {
+      // Two scores can share a PDF: send it once.
+      let up = uploading.get(name);
+      if (!up) {
+        up = (async () => {
+          const bytes = await store.getPdf(id);
+          if (!bytes) throw new Error('PDF missing');
+          await transport.writePdf(pdfHash, bytes);
+          pdfs.set(name, now());
+        })();
+        uploading.set(name, up);
+        up.catch(() => uploading.delete(name));
+      }
+      await up;
+    }
+    await transport.writeScore(id, { v: MANIFEST_VERSION, doc, t, thumb });
+    touchedScores[id] = { h, t, pdf: pdfHash, n: doc.title };
+    pendingBase.push(() => setScoreBase(id, h, doc));
+  };
+
   const runOne = async (id: string, action: string) => {
     if (action === 'push') {
       const s = byId.get(id)!;
       const L = local.get(id)!;
-      if (!s.pdfHash) throw new Error('PDF missing');
-      const name = pdfFileName(s.pdfHash);
-      if (!pdfsNamed.has(s.pdfHash) && !pdfs.has(name)) {
-        // Two scores can share a PDF: send it once.
-        let up = uploading.get(name);
-        if (!up) {
-          up = (async () => {
-            const bytes = await store.getPdf(id);
-            if (!bytes) throw new Error('PDF missing');
-            await transport.writePdf(s.pdfHash!, bytes);
-            pdfs.set(name, now());
-          })();
-          uploading.set(name, up);
-          up.catch(() => uploading.delete(name));
-        }
-        await up;
-      }
-      const thumb = await store.getThumb(id);
-      await transport.writeScore(id, { v: MANIFEST_VERSION, doc: scoreDoc(s), t: L.t, thumb });
-      touchedScores[id] = { h: L.h, t: L.t, pdf: s.pdfHash, n: s.title };
-      pendingBase.push(() => (base.scores[id] = L.h));
+      await pushOne(id, scoreDoc(s), L.h, L.t, await store.getThumb(id));
       result.sent++;
+    } else if (action === 'merge') {
+      // Changed on both sides: keep both sets of changes, here and in the cloud.
+      const s = byId.get(id)!;
+      const L = local.get(id)!;
+      const R = manifest.scores[id];
+      const file = await transport.readScore(id);
+      if (!file) throw new Error('Score file missing in the cloud');
+      const merged = mergeScoreDocs(
+        await loadBaseDoc(id),
+        scoreDoc(s),
+        { ...file.doc, id },
+        L.t >= file.t,
+      );
+      const h = scoreHash(merged);
+      const t = Math.max(now(), L.t + 1, (R?.t ?? file.t) + 1);
+      const pdfChanged = merged.pdfHash !== s.pdfHash;
+      const thumb = pdfChanged ? (file.thumb ?? null) : await store.getThumb(id);
+      if (h !== L.h) {
+        let pdf: Uint8Array | null = null;
+        if (pdfChanged) {
+          if (!merged.pdfHash) throw new Error('PDF missing in the cloud');
+          pdf = await transport.readPdf(merged.pdfHash);
+          if (!pdf) throw new Error('PDF missing in the cloud');
+        }
+        await store.saveScore(
+          {
+            ...merged,
+            id,
+            lastOpenedAt: s.lastOpenedAt,
+            lastCursor: s.lastCursor,
+            updatedAt: t,
+            thumbnailDataUrl: thumb ?? undefined,
+          },
+          pdf,
+        );
+        result.changedHere = true;
+      }
+      if (R && h === R.h) setScoreBase(id, h, merged);
+      else await pushOne(id, merged, h, t, thumb);
+      result.merged++;
     } else if (action === 'pull') {
       const R = manifest.scores[id];
       const file = await transport.readScore(id);
@@ -350,17 +439,17 @@ export async function runSync(
         if (!pdf) throw new Error('PDF missing in the cloud');
       }
       await store.saveScore(record, pdf);
-      base.scores[id] = R.h;
+      setScoreBase(id, R.h, { ...file.doc, id });
       result.received++;
       result.changedHere = true;
     } else if (action === 'push-delete') {
       await transport.deleteScore(id);
       touchedScores[id] = { h: '', t: now(), del: true };
-      pendingBase.push(() => delete base.scores[id]);
+      pendingBase.push(() => dropScoreBase(id));
       result.deletedThere++;
     } else if (action === 'pull-delete') {
       await store.deleteScore(id);
-      delete base.scores[id];
+      dropScoreBase(id);
       result.deletedHere++;
       result.changedHere = true;
     }
@@ -373,7 +462,10 @@ export async function runSync(
       const item = queue.shift();
       if (!item) return;
       progress({
-        phase: item.action === 'push' || item.action === 'push-delete' ? 'sending' : 'receiving',
+        phase:
+          item.action === 'push' || item.action === 'push-delete' || item.action === 'merge'
+            ? 'sending'
+            : 'receiving',
         done,
         total,
       });

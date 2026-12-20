@@ -20,10 +20,11 @@ import {
   setScorePdfHash,
   updateScoreMeta,
 } from '../../storage/db';
+import { openDB, type IDBPDatabase } from 'idb';
 import { getUserTagLibrary, rememberUserTags } from '../../storage/tagLibrary';
 import { isCloudConnected, type CloudProvider } from '../cloudStorage';
 import { fingerprintPdf } from '../duplicates';
-import { emptyBase, scoreHash, type SyncBase } from './syncCore';
+import { emptyBase, scoreHash, type SyncBase, type SyncScoreDoc } from './syncCore';
 import {
   SyncAuthError,
   runSync,
@@ -78,9 +79,44 @@ function writeConfig(config: SyncConfig | null): void {
   }
 }
 
+// Each score as of the last sync, so a score edited on two devices merges item by item.
+// Its own small database, keyed `${provider}:${score id}`; read only when merging.
+let baseDocsDb: Promise<IDBPDatabase> | null = null;
+function getBaseDocsDb(): Promise<IDBPDatabase> {
+  baseDocsDb ??= openDB('folio-sync-base', 1, {
+    upgrade(db) {
+      db.createObjectStore('docs');
+    },
+  });
+  return baseDocsDb;
+}
+
+/** Forgets the remembered versions for one provider. */
+async function clearBaseDocs(provider: CloudProvider): Promise<void> {
+  try {
+    const db = await getBaseDocsDb();
+    await db.delete('docs', IDBKeyRange.bound(`${provider}:`, `${provider}:\uffff`));
+  } catch {
+    // Ignore: a stale copy is never used (its fingerprint won't match the base).
+  }
+}
+
 function baseIoFor(provider: CloudProvider): BaseIo {
   const key = `${BASE_PREFIX}${provider}`;
   return {
+    async loadDoc(id: string): Promise<SyncScoreDoc | null> {
+      const db = await getBaseDocsDb();
+      return ((await db.get('docs', `${provider}:${id}`)) as SyncScoreDoc | undefined) ?? null;
+    },
+    async saveDocs(docs: Map<string, SyncScoreDoc | null>): Promise<void> {
+      const db = await getBaseDocsDb();
+      const tx = db.transaction('docs', 'readwrite');
+      for (const [id, doc] of docs) {
+        if (doc) void tx.store.put(doc, `${provider}:${id}`);
+        else void tx.store.delete(`${provider}:${id}`);
+      }
+      await tx.done;
+    },
     load(): SyncBase {
       try {
         const raw = localStorage.getItem(key);
@@ -218,7 +254,11 @@ class LibrarySync {
     const current = readConfig();
     if (current?.provider !== provider) {
       this.abort?.abort();
-      if (current) localStorage.removeItem(`${BASE_PREFIX}${current.provider}`);
+      if (current) {
+        localStorage.removeItem(`${BASE_PREFIX}${current.provider}`);
+        void clearBaseDocs(current.provider);
+      }
+      void clearBaseDocs(provider);
     }
     writeConfig({ provider, lastSyncAt: current?.provider === provider ? current.lastSyncAt : undefined });
     this.set({ state: 'idle', provider, lastSyncAt: null, failed: 0 });
@@ -232,7 +272,10 @@ class LibrarySync {
   disable(): void {
     const current = readConfig();
     this.abort?.abort();
-    if (current) localStorage.removeItem(`${BASE_PREFIX}${current.provider}`);
+    if (current) {
+      localStorage.removeItem(`${BASE_PREFIX}${current.provider}`);
+      void clearBaseDocs(current.provider);
+    }
     writeConfig(null);
     this.dirtyScores.clear();
     this.dirtyPlaylists = false;

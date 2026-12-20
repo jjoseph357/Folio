@@ -13,3 +13,9 @@ enabled = true
 binding = "DB"
 database_name = "folio-db"
 database_id = "5dc6edb9-4303-4229-b182-638b27feb287"
+
+# Google sign-in that lasts (see src/googleOAuth.ts). The client ID is public; the secret is
+# set apart with `npx wrangler secret put GOOGLE_CLIENT_SECRET` and never kept in this file.
+[vars]
+GOOGLE_CLIENT_ID = "503693634250-u9jsdsmvp9nkd7tsoe68cri83bbia9jf.apps.googleusercontent.com"
+GOOGLE_REDIRECT_URIS = "https://jjoseph357.github.io/Folio/"

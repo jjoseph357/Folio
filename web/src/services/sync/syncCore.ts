@@ -8,8 +8,9 @@
 //
 // Each device remembers the fingerprints as of its last sync (the "base"). Comparing this
 // device, the cloud and the base tells which side changed, so an edit is never overwritten
-// by an older copy (a three-way merge). When both sides changed the same score, the newer
-// edit wins. A score deleted on one device and edited on another is kept.
+// by an older copy (a three-way merge). When both sides changed the same score, the two
+// versions are merged (syncMerge.ts), so markings made on each device are all kept. A score
+// deleted on one device and edited on another is kept.
 //
 // This file is the pure part: no storage, no network. See syncEngine.ts.
 
@@ -158,6 +159,8 @@ export type SyncAction =
   | 'push-delete'
   /** Deleted in the cloud: delete it here too. */
   | 'pull-delete'
+  /** Changed on both sides: merge the two versions and send the result. */
+  | 'merge'
   /** Same on both sides: just remember that. */
   | 'adopt'
   /** Gone on both sides: forget it. */
@@ -176,17 +179,19 @@ interface Side {
 /**
  * Decides, for every item on either side, what sync does. `local` holds the items on this
  * device, `remote` the cloud's entries (tombstones included), `base` the fingerprints as of
- * the last sync. Items with nothing to do are left out.
+ * the last sync. Items with nothing to do are left out. An item changed on both sides is
+ * merged, or with `bothChanged: 'newer'` (playlists) the newer version wins.
  */
 export function planSync(
   local: ReadonlyMap<string, Side>,
   remote: Readonly<Record<string, { h: string; t: number; del?: true }>>,
   base: Readonly<Record<string, string>>,
+  bothChanged: 'merge' | 'newer' = 'merge',
 ): PlannedItem[] {
   const ids = new Set<string>([...local.keys(), ...Object.keys(remote), ...Object.keys(base)]);
   const out: PlannedItem[] = [];
   for (const id of ids) {
-    const action = decide(local.get(id), remote[id], base[id]);
+    const action = decide(local.get(id), remote[id], base[id], bothChanged);
     if (action) out.push({ id, action });
   }
   return out;
@@ -196,6 +201,7 @@ function decide(
   L: Side | undefined,
   R: { h: string; t: number; del?: true } | undefined,
   B: string | undefined,
+  bothChanged: 'merge' | 'newer',
 ): SyncAction | null {
   const remoteLive = R && !R.del ? R : undefined;
   if (L) {
@@ -208,7 +214,8 @@ function decide(
     if (L.h === remoteLive!.h) return B === L.h ? null : 'adopt';
     if (L.h === B) return 'pull';
     if (remoteLive!.h === B) return 'push';
-    // Changed on both sides: the newer edit wins.
+    // Changed on both sides.
+    if (bothChanged === 'merge') return 'merge';
     return L.t > remoteLive!.t ? 'push' : 'pull';
   }
   // Not on this device.

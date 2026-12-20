@@ -1,3 +1,4 @@
+import type { GoogleOAuthEnv } from './googleOAuth';
 import {
   CODE_RE,
   DAY,
@@ -16,7 +17,7 @@ import {
   usageQuery,
 } from './safety';
 
-export interface Env {
+export interface Env extends GoogleOAuthEnv {
   DB: D1Database;
 }
 

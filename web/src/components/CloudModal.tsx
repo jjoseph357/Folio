@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import {
   connectCloudProvider,
+  prepareCloudSignIn,
   disconnectCloud,
   downloadCloudFile,
   fetchCloudAccount,
@@ -134,6 +135,11 @@ export const CloudModal: React.FC<CloudModalProps> = ({
   useEffect(() => {
     if (initialProvider) setProvider(initialProvider);
   }, [initialProvider]);
+
+  // Asks the server ahead of the tap whether a Google sign-in can last.
+  useEffect(() => {
+    if (open) prepareCloudSignIn(provider);
+  }, [open, provider]);
 
   const cancelPendingSignIn = () => {
     authAbortRef.current?.abort();

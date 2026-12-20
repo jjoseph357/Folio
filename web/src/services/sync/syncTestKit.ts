@@ -1,6 +1,6 @@
 // Test helpers for sync: a device's library kept in memory. Imported by tests only.
 import type { PlaylistRecord, ScoreRecord } from '../../types/score';
-import { emptyBase, hashText, type SyncBase } from './syncCore';
+import { emptyBase, hashText, type SyncBase, type SyncScoreDoc } from './syncCore';
 import { runSync, type LocalStore, type SyncTransport } from './syncEngine';
 
 export class Device implements LocalStore {
@@ -10,11 +10,20 @@ export class Device implements LocalStore {
   playlists = new Map<string, PlaylistRecord>();
   tags: string[] = [];
   base: SyncBase = emptyBase();
+  /** Each score as of the last sync (for merging). */
+  baseDocs = new Map<string, SyncScoreDoc>();
   saves = 0;
   baseIo = {
     load: () => structuredClone(this.base),
     save: (b: SyncBase) => {
       this.base = structuredClone(b);
+    },
+    loadDoc: async (id: string) => structuredClone(this.baseDocs.get(id) ?? null),
+    saveDocs: async (docs: Map<string, SyncScoreDoc | null>) => {
+      for (const [id, doc] of docs) {
+        if (doc) this.baseDocs.set(id, structuredClone(doc));
+        else this.baseDocs.delete(id);
+      }
     },
   };
 

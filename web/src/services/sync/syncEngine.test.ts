@@ -130,9 +130,13 @@ describe('planSync', () => {
     expect(plan([['a', 'y', 1]], { a: { h: 'x', t: 1 } }, { a: 'x' })).toEqual({ a: 'push' });
     expect(plan([['a', 'x', 1]], { a: { h: 'y', t: 1 } }, { a: 'x' })).toEqual({ a: 'pull' });
   });
-  it('both changed: the newer edit wins', () => {
-    expect(plan([['a', 'y', 5]], { a: { h: 'z', t: 9 } }, { a: 'x' })).toEqual({ a: 'pull' });
-    expect(plan([['a', 'y', 9]], { a: { h: 'z', t: 5 } }, { a: 'x' })).toEqual({ a: 'push' });
+  it('both changed: merged (scores) or the newer edit wins (playlists)', () => {
+    expect(plan([['a', 'y', 5]], { a: { h: 'z', t: 9 } }, { a: 'x' })).toEqual({ a: 'merge' });
+    expect(plan([['a', 'y', 9]], { a: { h: 'z', t: 5 } }, {})).toEqual({ a: 'merge' });
+    const newer = (L: [string, string, number], R: { h: string; t: number }) =>
+      planSync(new Map([[L[0], { h: L[1], t: L[2] }]]), { a: R }, { a: 'x' }, 'newer')[0].action;
+    expect(newer(['a', 'y', 5], { h: 'z', t: 9 })).toBe('pull');
+    expect(newer(['a', 'y', 9], { h: 'z', t: 5 })).toBe('push');
   });
   it('deletes go across, but an edit beats a delete', () => {
     expect(plan([], { a: { h: 'x', t: 1 } }, { a: 'x' })).toEqual({ a: 'push-delete' });
@@ -277,6 +281,116 @@ describe('runSync between two devices', () => {
     expect(await pc.sync(cloud)).toMatchObject({ deletedHere: 1 });
     expect(pc.titles()).toEqual(['B']);
     expect(cloud.scores.has('a')).toBe(false);
+  });
+
+  const stroke = (id: string, page: number) => ({
+    id,
+    page,
+    tool: 'pen' as const,
+    color: '#000',
+    width: 2,
+    opacity: 1,
+    points: [{ x: 0.1, y: 0.1, pressure: 0.5 }],
+  });
+  const ink = (...strokes: ReturnType<typeof stroke>[]) => ({
+    annotations: { strokes, stickers: [], textLabels: [] },
+  });
+  const strokeIds = (d: Device, id = 'a') =>
+    d.scores.get(id)!.annotations.strokes.map((s) => s.id).sort();
+
+  it('markings made on two devices before they sync are all kept', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'A', [1]);
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    // Page 3 marked on the iPad, page 7 on the phone, then both sync.
+    ipad.edit('a', ink(stroke('p3', 3)), 2000);
+    pc.edit('a', ink(stroke('p7', 7)), 3000);
+    await ipad.sync(cloud);
+    expect(await pc.sync(cloud)).toMatchObject({ merged: 1 });
+    await ipad.sync(cloud);
+    expect(strokeIds(ipad)).toEqual(['p3', 'p7']);
+    expect(strokeIds(pc)).toEqual(['p3', 'p7']);
+    // Settled: nothing more moves.
+    expect(await ipad.sync(cloud)).toMatchObject({ sent: 0, received: 0, merged: 0 });
+    expect(await pc.sync(cloud)).toMatchObject({ sent: 0, received: 0, merged: 0 });
+  });
+
+  it('merging: a marking erased on one device and untouched on the other stays erased', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'A', [1], ink(stroke('old', 1), stroke('keep', 2)));
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    ipad.edit('a', ink(stroke('keep', 2)), 2000); // erased 'old'
+    pc.edit('a', ink(stroke('old', 1), stroke('keep', 2), stroke('new', 5)), 3000);
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    await ipad.sync(cloud);
+    expect(strokeIds(ipad)).toEqual(['keep', 'new']);
+    expect(strokeIds(pc)).toEqual(['keep', 'new']);
+  });
+
+  it('merging: a marking changed on one device beats erasing it on the other', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'A', [1], ink(stroke('s', 1)));
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    ipad.edit('a', ink(), 2000); // erased
+    pc.edit('a', ink({ ...stroke('s', 1), color: '#f00' }, stroke('t', 4)), 1500); // recolored
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    await ipad.sync(cloud);
+    for (const d of [ipad, pc]) {
+      expect(strokeIds(d)).toEqual(['s', 't']);
+      expect(d.scores.get('a')!.annotations.strokes.find((x) => x.id === 's')!.color).toBe('#f00');
+    }
+  });
+
+  it('merging: a new title on one device and new markings on the other are both kept', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'Old title', [1], { tags: ['Jazz'] });
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    ipad.edit('a', { title: 'New title', tags: ['Jazz', 'Gig'] }, 2000);
+    pc.edit('a', { ...ink(stroke('m', 2)), tags: [] }, 3000); // took off Jazz
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    await ipad.sync(cloud);
+    for (const d of [ipad, pc]) {
+      const s = d.scores.get('a')!;
+      expect(s.title).toBe('New title');
+      expect(strokeIds(d)).toEqual(['m']);
+      expect(s.tags).toEqual(['Gig']);
+    }
+  });
+
+  it('merging without a remembered version joins both, losing nothing', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'A', [1], ink(stroke('x', 1)));
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    pc.baseDocs.clear(); // e.g. synced by an older Folio
+    ipad.edit('a', ink(), 2000); // erased x
+    pc.edit('a', ink(stroke('x', 1), stroke('y', 2)), 3000);
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    await ipad.sync(cloud);
+    expect(strokeIds(ipad)).toEqual(['x', 'y']);
+    expect(strokeIds(pc)).toEqual(['x', 'y']);
+  });
+
+  it('a remembered version that does not match the last sync is not used', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.add('a', 'A', [1], ink(stroke('x', 1)));
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    // A stale copy (as if saving the base was cut off): it must not erase 'x'.
+    pc.baseDocs.set('a', { ...pc.baseDocs.get('a')!, ...ink(stroke('x', 1), stroke('z', 9)) });
+    ipad.edit('a', ink(stroke('x', 1), stroke('i', 2)), 2000);
+    pc.edit('a', ink(stroke('p', 3)), 3000); // erased x here
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    expect(strokeIds(pc)).toEqual(['i', 'p', 'x']);
   });
 
   it('a score deleted on one device but edited on the other is kept', async () => {

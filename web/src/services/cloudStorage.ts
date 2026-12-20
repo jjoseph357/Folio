@@ -1,3 +1,5 @@
+import { apiUrl, isRemoteEdgeBackend } from './apiBase';
+
 export type CloudProvider = 'google-drive' | 'dropbox';
 
 export interface CloudFile {
@@ -32,7 +34,7 @@ function getStoredToken(provider: CloudProvider): string | null {
     const parsed = JSON.parse(raw) as StoredToken;
     if (Date.now() > parsed.expiresAt) {
       localStorage.removeItem(`${TOKEN_PREFIX}${provider}`);
-      // A Dropbox sign-in renews itself, so its account stays known.
+      // A sign-in that renews itself keeps its account known.
       if (!getRefresh(provider)) localStorage.removeItem(`${ACCOUNT_PREFIX}${provider}`);
       return null;
     }
@@ -42,17 +44,38 @@ function getStoredToken(provider: CloudProvider): string | null {
   }
 }
 
-// ── Dropbox sign-in that lasts (PKCE with a refresh token) ──────────────────────
-// Dropbox gives a browser app a refresh token without any secret (PKCE), so Folio can
-// renew the 4-hour access token itself and sync keeps working without signing in again.
-// Google offers no such thing to a browser-only app: its sign-ins last an hour.
+// ── Sign-ins that last (a refresh token) ────────────────────────────────────────
+// Dropbox gives a browser app a refresh token without any secret (PKCE). Google gives one
+// only in exchange for the app's client secret, so Folio's server does Google's two
+// exchanges (worker/src/googleOAuth.ts) and keeps nothing. Either way Folio renews the
+// short access token itself and sync keeps working without signing in again. Without the
+// server (or before its secret is set up), a Google sign-in lasts an hour.
 const REFRESH_PREFIX = 'folio-oauth-refresh-v1-';
 const PKCE_KEY = 'folio-oauth-pkce-v1';
+const GOOGLE_CONFIG_KEY = 'folio-google-signin-v1';
+const GOOGLE_SCOPES =
+  'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile';
 
 interface StoredRefresh {
   token: string;
   clientId: string;
 }
+
+interface PkceState {
+  verifier: string;
+  clientId: string;
+  redirectUri: string;
+  provider?: CloudProvider;
+}
+
+interface TokenReply {
+  access_token: string;
+  expires_in?: number;
+  refresh_token?: string;
+}
+
+/** The service said no to a code or refresh token (used, expired or revoked). */
+class TokenRefused extends Error {}
 
 function getRefresh(provider: CloudProvider): StoredRefresh | null {
   try {
@@ -69,12 +92,21 @@ function base64Url(bytes: Uint8Array): string {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-async function dropboxAuthUrl(clientId: string, redirectUri: string): Promise<string> {
+/** Starts a PKCE sign-in: remembers the secret half, returns the public half. */
+async function startPkce(provider: CloudProvider, clientId: string, redirectUri: string): Promise<string> {
   const verifier = base64Url(crypto.getRandomValues(new Uint8Array(48)));
   const challenge = base64Url(
     new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))),
   );
-  localStorage.setItem(PKCE_KEY, JSON.stringify({ verifier, clientId, redirectUri }));
+  localStorage.setItem(
+    PKCE_KEY,
+    JSON.stringify({ verifier, clientId, redirectUri, provider } satisfies PkceState),
+  );
+  return challenge;
+}
+
+async function dropboxAuthUrl(clientId: string, redirectUri: string): Promise<string> {
+  const challenge = await startPkce('dropbox', clientId, redirectUri);
   return `https://www.dropbox.com/oauth2/authorize?client_id=${encodeURIComponent(
     clientId,
   )}&redirect_uri=${encodeURIComponent(
@@ -82,58 +114,156 @@ async function dropboxAuthUrl(clientId: string, redirectUri: string): Promise<st
   )}&response_type=code&code_challenge=${challenge}&code_challenge_method=S256&token_access_type=offline&state=dropbox`;
 }
 
-async function dropboxTokenRequest(body: Record<string, string>): Promise<{
-  access_token: string;
-  expires_in?: number;
-  refresh_token?: string;
-}> {
+interface GoogleSignInConfig {
+  enabled: boolean;
+  clientId: string | null;
+  at: number;
+}
+
+let googleConfigLoading: Promise<GoogleSignInConfig | null> | null = null;
+
+/** Whether Folio's server can make Google sign-ins last. Remembered for a day. */
+function googleSignInConfig(): Promise<GoogleSignInConfig | null> {
+  if (!isRemoteEdgeBackend()) return Promise.resolve(null);
+  let cached: GoogleSignInConfig | null = null;
+  try {
+    const raw = localStorage.getItem(GOOGLE_CONFIG_KEY);
+    cached = raw ? (JSON.parse(raw) as GoogleSignInConfig) : null;
+  } catch {
+    // Ignore
+  }
+  // A "no" is checked again sooner, so setting the server up takes effect quickly.
+  const maxAge = cached?.enabled ? 24 * 3600_000 : 10 * 60_000;
+  if (cached && Date.now() - cached.at < maxAge) return Promise.resolve(cached);
+  googleConfigLoading ??= fetch(apiUrl('/api/oauth/google/config'), {
+    signal: AbortSignal.timeout(5000),
+  })
+    .then(async (res) => {
+      if (!res.ok) return cached;
+      const data = (await res.json()) as { enabled?: boolean; clientId?: string | null };
+      const config = { enabled: data.enabled === true, clientId: data.clientId ?? null, at: Date.now() };
+      localStorage.setItem(GOOGLE_CONFIG_KEY, JSON.stringify(config));
+      return config;
+    })
+    .catch(() => cached)
+    .finally(() => {
+      googleConfigLoading = null;
+    });
+  return googleConfigLoading;
+}
+
+/** True when, as last checked, a Google sign-in made now would last. */
+export function googleSignInCanLast(): boolean {
+  try {
+    const raw = localStorage.getItem(GOOGLE_CONFIG_KEY);
+    return raw ? (JSON.parse(raw) as GoogleSignInConfig).enabled === true : false;
+  } catch {
+    return false;
+  }
+}
+
+/** Checks ahead of time, so tapping "Connect Google Drive" doesn't wait for it. */
+export function prepareCloudSignIn(provider: CloudProvider): void {
+  if (provider === 'google-drive') void googleSignInConfig();
+}
+
+async function googleAuthUrl(clientId: string, redirectUri: string): Promise<string> {
+  const common = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(
+    clientId,
+  )}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${encodeURIComponent(
+    GOOGLE_SCOPES,
+  )}&state=google-drive`;
+  const config = await googleSignInConfig();
+  if (config?.enabled && config.clientId === clientId) {
+    const challenge = await startPkce('google-drive', clientId, redirectUri);
+    // consent: Google sends a refresh token only when the consent screen is shown.
+    return `${common}&response_type=code&code_challenge=${challenge}&code_challenge_method=S256&access_type=offline&prompt=${encodeURIComponent(
+      'select_account consent',
+    )}`;
+  }
+  return `${common}&response_type=token&prompt=select_account`;
+}
+
+async function dropboxTokenRequest(body: Record<string, string>): Promise<TokenReply> {
   const res = await fetch('https://api.dropboxapi.com/oauth2/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(body).toString(),
   });
+  if (res.status === 400 || res.status === 401) {
+    throw new TokenRefused('Dropbox sign-in did not complete. Please try again.');
+  }
   if (!res.ok) throw new Error('Dropbox sign-in did not complete. Please try again.');
   return res.json();
 }
 
-/** Trades the code from Dropbox's sign-in page for tokens. */
-async function exchangeDropboxCode(code: string): Promise<string> {
-  const raw = localStorage.getItem(PKCE_KEY);
-  if (!raw) throw new Error('Dropbox sign-in expired. Please try again.');
-  const { verifier, clientId, redirectUri } = JSON.parse(raw) as {
-    verifier: string;
-    clientId: string;
-    redirectUri: string;
-  };
-  const data = await dropboxTokenRequest({
-    code,
-    grant_type: 'authorization_code',
-    code_verifier: verifier,
-    client_id: clientId,
-    redirect_uri: redirectUri,
+/** Google's exchanges, through Folio's server (it adds the client secret). */
+async function googleTokenRequest(
+  path: '/api/oauth/google/token' | '/api/oauth/google/refresh',
+  body: Record<string, string>,
+): Promise<TokenReply> {
+  const res = await fetch(apiUrl(path), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
   });
+  if (res.status === 400) {
+    throw new TokenRefused('Google sign-in did not complete. Please try again.');
+  }
+  if (!res.ok) throw new Error('Google sign-in did not complete. Please try again.');
+  return res.json();
+}
+
+/** Trades the code from the sign-in page for tokens. */
+async function exchangeCode(provider: CloudProvider, code: string): Promise<string> {
+  const raw = localStorage.getItem(PKCE_KEY);
+  const pkce = raw ? (JSON.parse(raw) as PkceState) : null;
+  if (!pkce || (pkce.provider ?? 'dropbox') !== provider) {
+    throw new Error('Sign-in expired. Please try again.');
+  }
+  const data =
+    provider === 'dropbox'
+      ? await dropboxTokenRequest({
+          code,
+          grant_type: 'authorization_code',
+          code_verifier: pkce.verifier,
+          client_id: pkce.clientId,
+          redirect_uri: pkce.redirectUri,
+        })
+      : await googleTokenRequest('/api/oauth/google/token', {
+          code,
+          code_verifier: pkce.verifier,
+          redirect_uri: pkce.redirectUri,
+        });
   localStorage.removeItem(PKCE_KEY);
-  storeToken('dropbox', data.access_token, Math.max(60, (data.expires_in ?? 14_400) - 120));
+  storeToken(provider, data.access_token, tokenLifetime(provider, data));
   if (data.refresh_token) {
     localStorage.setItem(
-      `${REFRESH_PREFIX}dropbox`,
-      JSON.stringify({ token: data.refresh_token, clientId } satisfies StoredRefresh),
+      `${REFRESH_PREFIX}${provider}`,
+      JSON.stringify({ token: data.refresh_token, clientId: pkce.clientId } satisfies StoredRefresh),
     );
   }
   return data.access_token;
 }
 
-let pendingDropboxExchange: Promise<string> | null = null;
-let refreshing: Promise<string | null> | null = null;
+/** Seconds to keep a token: a little under its life, so it is renewed before it is refused. */
+function tokenLifetime(provider: CloudProvider, data: TokenReply): number {
+  const life = data.expires_in ?? (provider === 'dropbox' ? 14_400 : 3_600);
+  return Math.max(60, life - 120);
+}
+
+const pendingExchanges = new Map<CloudProvider, Promise<string>>();
+const refreshing = new Map<CloudProvider, Promise<string | null>>();
 
 /**
- * A usable access token: the saved one, or for Dropbox a renewed one. Null when signed out
- * (or, for Google Drive, when the hour is up).
+ * A usable access token: the saved one, or a renewed one when the sign-in lasts. Null when
+ * signed out (or when a sign-in that doesn't last has run out).
  */
 export async function getFreshToken(provider: CloudProvider): Promise<string | null> {
-  if (provider === 'dropbox' && pendingDropboxExchange) {
+  const pending = pendingExchanges.get(provider);
+  if (pending) {
     try {
-      await pendingDropboxExchange;
+      await pending;
     } catch {
       // Falls through to whatever is saved.
     }
@@ -141,30 +271,37 @@ export async function getFreshToken(provider: CloudProvider): Promise<string | n
   const token = getStoredToken(provider);
   if (token) return token;
   const refresh = getRefresh(provider);
-  if (!refresh || provider !== 'dropbox') return null;
-  if (!refreshing) {
-    refreshing = (async () => {
+  if (!refresh) return null;
+  let renewal = refreshing.get(provider);
+  if (!renewal) {
+    renewal = (async () => {
       try {
-        const data = await dropboxTokenRequest({
-          grant_type: 'refresh_token',
-          refresh_token: refresh.token,
-          client_id: refresh.clientId,
-        });
-        storeToken('dropbox', data.access_token, Math.max(60, (data.expires_in ?? 14_400) - 120));
+        const data =
+          provider === 'dropbox'
+            ? await dropboxTokenRequest({
+                grant_type: 'refresh_token',
+                refresh_token: refresh.token,
+                client_id: refresh.clientId,
+              })
+            : await googleTokenRequest('/api/oauth/google/refresh', {
+                refresh_token: refresh.token,
+              });
+        storeToken(provider, data.access_token, tokenLifetime(provider, data));
         return data.access_token;
-      } catch {
-        // Revoked (or offline): offline keeps the refresh token for next time.
-        if (navigator.onLine) localStorage.removeItem(`${REFRESH_PREFIX}dropbox`);
+      } catch (err) {
+        // Revoked: signed out. Offline or the server busy: kept for next time.
+        if (err instanceof TokenRefused) localStorage.removeItem(`${REFRESH_PREFIX}${provider}`);
         return null;
       } finally {
-        refreshing = null;
+        refreshing.delete(provider);
       }
     })();
+    refreshing.set(provider, renewal);
   }
-  return refreshing;
+  return renewal;
 }
 
-/** Throws away a token the service refused, so the next call renews it (Dropbox). */
+/** Throws away a token the service refused, so the next call renews it. */
 export function dropStaleToken(provider: CloudProvider): void {
   try {
     localStorage.removeItem(`${TOKEN_PREFIX}${provider}`);
@@ -173,7 +310,7 @@ export function dropStaleToken(provider: CloudProvider): void {
   }
 }
 
-/** True when this provider's sign-in renews itself (Dropbox), false when it runs out. */
+/** True when this provider's sign-in renews itself, false when it runs out. */
 export function hasLastingSignIn(provider: CloudProvider): boolean {
   return Boolean(getRefresh(provider));
 }
@@ -203,7 +340,7 @@ export function isCloudConnected(provider: CloudProvider): boolean {
   return (
     Boolean(getStoredToken(provider)) ||
     Boolean(getRefresh(provider)) ||
-    (provider === 'dropbox' && pendingDropboxExchange !== null)
+    pendingExchanges.has(provider)
   );
 }
 
@@ -283,35 +420,38 @@ export function handleOAuthCallbackIfPresent(): CloudProvider | null {
     return null;
   }
 
-  // Dropbox (PKCE) comes back with ?code=… instead of a token.
+  // A lasting sign-in (PKCE) comes back with ?code=… instead of a token.
   const code = searchParams?.get('code');
-  if (code && searchParams?.get('state') === 'dropbox') {
+  const codeState = searchParams?.get('state');
+  if (code && (codeState === 'dropbox' || codeState === 'google-drive')) {
+    const provider: CloudProvider = codeState;
     window.history.replaceState(null, '', window.location.pathname);
     if (window.opener && window.opener !== window) {
       try {
         window.opener.postMessage(
-          { type: 'folio-oauth-code', provider: 'dropbox', code },
+          { type: 'folio-oauth-code', provider, code },
           window.location.origin,
         );
         window.close();
-        return 'dropbox';
+        return provider;
       } catch {
         // Fall through to same-window handling
       }
     }
-    pendingDropboxExchange = exchangeDropboxCode(code);
-    pendingDropboxExchange
+    const exchange = exchangeCode(provider, code);
+    pendingExchanges.set(provider, exchange);
+    exchange
       .catch(() => undefined)
       .finally(() => {
-        pendingDropboxExchange = null;
+        pendingExchanges.delete(provider);
         window.dispatchEvent(new Event('folio-cloud-signin'));
       });
     try {
-      sessionStorage.setItem(REOPEN_CLOUD_KEY, 'dropbox');
+      sessionStorage.setItem(REOPEN_CLOUD_KEY, provider);
     } catch {
       // Ignore
     }
-    return 'dropbox';
+    return provider;
   }
 
   const hash = window.location.hash;
@@ -369,20 +509,12 @@ export function connectCloudProvider(
   }
 
   const redirectUri = getOAuthRedirectUri();
-  const googleUrl =
-    provider === 'google-drive'
-      ? `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(
-          trimmed,
-        )}&redirect_uri=${encodeURIComponent(
-          redirectUri,
-        )}&response_type=token&prompt=select_account&scope=${encodeURIComponent(
-          'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile',
-        )}&state=google-drive`
-      : '';
-  // Dropbox's address needs a hash worked out first (async), and a popup must open during
-  // the tap: so the popup opens blank and is sent to the address once it's ready.
+  // The address may need a server check and a hash worked out first (async), and a popup
+  // must open during the tap: so the popup opens blank and is sent there once it's ready.
   const authUrlReady: Promise<string> =
-    provider === 'google-drive' ? Promise.resolve(googleUrl) : dropboxAuthUrl(trimmed, redirectUri);
+    provider === 'google-drive'
+      ? googleAuthUrl(trimmed, redirectUri)
+      : dropboxAuthUrl(trimmed, redirectUri);
 
   // On standalone iOS/iPadOS PWA or touch-only browsers, same-tab redirect is far more reliable than popups
   const isStandalone =
@@ -406,12 +538,8 @@ export function connectCloudProvider(
   }
 
   return new Promise((resolve, reject) => {
-    const popup = window.open(
-      provider === 'google-drive' ? googleUrl : '',
-      `folio-oauth-${provider}`,
-      'width=520,height=660',
-    );
-    if (popup && provider === 'dropbox') {
+    const popup = window.open('', `folio-oauth-${provider}`, 'width=520,height=660');
+    if (popup) {
       authUrlReady.then(
         (url) => {
           try {
@@ -453,14 +581,14 @@ export function connectCloudProvider(
 
     const onMessage = (ev: MessageEvent) => {
       if (ev.origin !== window.location.origin) return;
-      if (ev.data?.type === 'folio-oauth-code' && provider === 'dropbox') {
+      if (ev.data?.type === 'folio-oauth-code' && ev.data?.provider === provider) {
         const code = String(ev.data.code ?? '');
         settled = true;
         window.removeEventListener('message', onMessage);
         window.clearInterval(poll);
         window.clearTimeout(timeoutTimer);
         options?.signal?.removeEventListener('abort', onAbort);
-        exchangeDropboxCode(code).then(resolve, reject);
+        exchangeCode(provider, code).then(resolve, reject);
         return;
       }
       if (ev.data?.type === 'folio-oauth' && ev.data?.provider === provider) {
@@ -557,11 +685,11 @@ export async function fetchCloudAccount(provider: CloudProvider): Promise<CloudA
   }
 }
 
-/** A Dropbox token the service refused while a refresh token can still renew it. */
+/** A token the service refused while a refresh token can still renew it. */
 class StaleToken extends Error {}
 
 function signInRefused(provider: CloudProvider, message: string): never {
-  if (provider === 'dropbox' && getRefresh('dropbox')) {
+  if (getRefresh(provider)) {
     dropStaleToken(provider);
     throw new StaleToken(message);
   }

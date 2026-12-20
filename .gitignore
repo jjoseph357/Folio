@@ -17,3 +17,5 @@
 .env.*.local
 .DS_Store
 Thumbs.db
+/web/test-results
+/web/playwright-report

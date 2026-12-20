@@ -27,6 +27,7 @@ import {
   handleCompletePackage,
   handleGetPackagePart,
 } from './social';
+import { handleGoogleConfig, handleGoogleRefresh, handleGoogleToken } from './googleOAuth';
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -61,6 +62,17 @@ export default {
     try {
       if (method === 'GET' && path === '/api/health') {
         return withCors(Response.json({ ok: true, service: 'folio-api-worker' }));
+      }
+
+      // ── Google sign-in that lasts (holds the client secret) ───────────────
+      if (method === 'GET' && path === '/api/oauth/google/config') {
+        return withCors(handleGoogleConfig(env));
+      }
+      if (method === 'POST' && path === '/api/oauth/google/token') {
+        return withCors(await handleGoogleToken(request, env));
+      }
+      if (method === 'POST' && path === '/api/oauth/google/refresh') {
+        return withCors(await handleGoogleRefresh(request, env));
       }
 
       // ── IMSLP Proxy ───────────────────────────────────────────────────────

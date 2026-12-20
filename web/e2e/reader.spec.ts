@@ -1,0 +1,320 @@
+// The reader in a real Chrome: page turns, half-page turns, ink and auto-scroll.
+// Touch and pen input go through Chrome's own input pipeline (DevTools protocol), so the app
+// sees real pointer events with pointerType "touch" or "pen". This is emulation on a desktop
+// Chrome, not an iPad: Safari's own quirks are not covered here.
+import { expect, test, type Page } from '@playwright/test';
+import {
+  blockOutside,
+  expectPages,
+  fingerDrag,
+  importAndOpen,
+  line,
+  openFirstScore,
+  pageBox,
+  penStroke,
+  savedStrokes,
+  setLayout,
+  shown,
+} from './fixtures';
+
+const PAGES = 8;
+let pageErrors: string[] = [];
+
+test.beforeEach(async ({ page }) => {
+  pageErrors = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await blockOutside(page);
+});
+
+test.afterEach(() => {
+  expect(pageErrors, 'errors thrown in the page').toEqual([]);
+});
+
+/** Keys go to the window: make sure no button has focus (Space would press it). */
+async function key(page: Page, k: string, times = 1) {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  for (let i = 0; i < times; i++) await page.keyboard.press(k);
+}
+
+/** Painted ink pixels on a page (the committed ink layers, not the PDF or the live layer). */
+function inkPixels(page: Page, n: number): Promise<number> {
+  return page.evaluate((n) => {
+    const canvases = [...document.querySelectorAll<HTMLCanvasElement>(`[data-page="${n}"] canvas`)].slice(1);
+    let count = 0;
+    for (const c of canvases) {
+      if (c.classList.contains('ink-surface') || c.width === 0) continue;
+      const data = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+      for (let i = 3; i < data.length; i += 4) if (data[i] > 0) count++;
+    }
+    return count;
+  }, n);
+}
+
+test.describe('page turns', () => {
+  test.beforeEach(async ({ page }) => {
+    await importAndOpen(page, PAGES);
+    await setLayout(page, 1);
+  });
+
+  test('arrow keys, Page Down/Up and Space turn; nothing goes past either end', async ({ page }) => {
+    await expectPages(page, [1]);
+    await key(page, 'ArrowRight');
+    await expectPages(page, [2]);
+    await key(page, 'PageDown');
+    await expectPages(page, [3]);
+    await key(page, ' ');
+    await expectPages(page, [4]);
+    await key(page, 'ArrowLeft');
+    await expectPages(page, [3]);
+    await key(page, 'PageUp');
+    await expectPages(page, [2]);
+    await key(page, 'ArrowLeft', 5);
+    await expectPages(page, [1]);
+    await expect(page.getByLabel('Previous spread')).toHaveCount(0);
+    await key(page, 'ArrowRight', PAGES + 3);
+    await expectPages(page, [PAGES]);
+    await expect(page.getByLabel('Next spread')).toHaveCount(0);
+  });
+
+  test('a click on the right of the page turns forward, on the left back; so do the side buttons', async ({ page }) => {
+    const vp = page.viewportSize()!;
+    await page.mouse.click(vp.width * 0.75, vp.height * 0.35);
+    await expectPages(page, [2]);
+    await page.mouse.click(vp.width * 0.2, vp.height * 0.35);
+    await expectPages(page, [1]);
+    await page.getByLabel('Next spread').click();
+    await expectPages(page, [2]);
+    await page.getByLabel('Previous spread').click();
+    await expectPages(page, [1]);
+  });
+
+  test('two pages side by side turn by the flip step and stop at the last spread', async ({ page }) => {
+    await setLayout(page, 2, 1);
+    await expectPages(page, [1, 2]);
+    await key(page, 'ArrowRight');
+    await expectPages(page, [2, 3]);
+    await key(page, 'ArrowLeft', 3);
+    await setLayout(page, 2, 2);
+    await expectPages(page, [1, 2]);
+    await key(page, 'ArrowRight');
+    await expectPages(page, [3, 4]);
+    await key(page, 'ArrowRight', PAGES);
+    await expectPages(page, [PAGES - 1, PAGES]);
+  });
+});
+
+test.describe('half-page turns', () => {
+  test('a turn shows the next page\'s top half over this page\'s bottom half first', async ({ page }) => {
+    await importAndOpen(page, PAGES);
+    await setLayout(page, 1);
+    await page.getByLabel('Page Layout & Visual Flip Timeline').click();
+    await page.locator('dialog[open]').getByRole('button', { name: 'Half Page' }).click();
+    await page.keyboard.press('Escape');
+
+    await key(page, 'ArrowRight');
+    await expect.poll(() => shown(page)).toEqual({ pages: expect.any(Array), top: 2, bottom: 1 });
+    await key(page, 'ArrowRight');
+    await expect.poll(() => shown(page)).toEqual({ pages: [2], top: null, bottom: null });
+    await key(page, 'ArrowLeft');
+    await expect.poll(() => shown(page)).toEqual({ pages: expect.any(Array), top: 2, bottom: 1 });
+    await key(page, 'ArrowLeft');
+    await expect.poll(() => shown(page)).toEqual({ pages: [1], top: null, bottom: null });
+    // Four quick turns are two whole pages.
+    await key(page, 'ArrowRight', 4);
+    await expect.poll(() => shown(page)).toEqual({ pages: [3], top: null, bottom: null });
+    // The last page never splits.
+    await key(page, 'ArrowRight', 2 * PAGES);
+    await expect.poll(() => shown(page)).toEqual({ pages: [PAGES], top: null, bottom: null });
+
+    // Two pages on screen: no half-page turns.
+    await page.getByLabel('Page Layout & Visual Flip Timeline').click();
+    const dialog = page.locator('dialog[open]');
+    await dialog.getByRole('button', { name: '2', exact: true }).click();
+    await expect(dialog.getByRole('button', { name: 'Half Page' })).toBeDisabled();
+  });
+});
+
+test.describe('touch (iPad-sized, touch screen emulated)', () => {
+  test.use({ hasTouch: true });
+
+  test('a swipe turns the page, a tap on either side too, and a slow drag does not', async ({ page }) => {
+    await importAndOpen(page, PAGES);
+    await setLayout(page, 1);
+    const cdp = await page.context().newCDPSession(page);
+    const vp = page.viewportSize()!;
+    const y = vp.height * 0.4;
+    await fingerDrag(cdp, line([vp.width * 0.7, y], [vp.width * 0.35, y], 8));
+    await expectPages(page, [2]);
+    await fingerDrag(cdp, line([vp.width * 0.35, y], [vp.width * 0.7, y], 8));
+    await expectPages(page, [1]);
+    await fingerDrag(cdp, [[vp.width * 0.8, y]]);
+    await expectPages(page, [2]);
+    await fingerDrag(cdp, [[vp.width * 0.15, y]]);
+    await expectPages(page, [1]);
+    // Mostly vertical: a scroll gesture, not a turn.
+    await fingerDrag(cdp, line([vp.width * 0.6, y], [vp.width * 0.55, y + 200], 8));
+    await page.waitForTimeout(300);
+    await expectPages(page, [1]);
+  });
+
+  test('with Pencil Only on, a finger never draws but the pen does, and a finger tap still turns', async ({ page }) => {
+    await importAndOpen(page, PAGES);
+    await setLayout(page, 1);
+    const cdp = await page.context().newCDPSession(page);
+    await page.getByRole('button', { name: 'Pen', exact: true }).click();
+    await page.getByLabel('Draw with Finger & Pencil (Tap for Pencil Only)').click();
+    await expect(page.getByLabel('Apple Pencil Only (Palm Rejection On)')).toHaveAttribute('aria-pressed', 'true');
+
+    const box = await pageBox(page, 1);
+    const y = box.y + box.height * 0.3;
+    // A resting palm / finger dragging across the page.
+    await fingerDrag(cdp, line([box.x + box.width * 0.2, y], [box.x + box.width * 0.5, y + 4], 10), {
+      radius: 24,
+    });
+    await page.waitForTimeout(400);
+    expect(await savedStrokes(page)).toHaveLength(0);
+
+    await penStroke(cdp, line([box.x + box.width * 0.2, y], [box.x + box.width * 0.6, y + 10]));
+    await expect.poll(async () => (await savedStrokes(page)).length).toBe(1);
+
+    // Pen just lifted: a finger tap right away is a palm, later it turns the page.
+    await page.waitForTimeout(450);
+    await fingerDrag(cdp, [[page.viewportSize()!.width * 0.85, y]]);
+    await expectPages(page, [2]);
+    expect(await savedStrokes(page)).toHaveLength(1);
+  });
+});
+
+test.describe('ink', () => {
+  test('a pen stroke is drawn, saved, and still there after reloading', async ({ page }) => {
+    await importAndOpen(page, PAGES);
+    await setLayout(page, 1);
+    const cdp = await page.context().newCDPSession(page);
+    await page.getByRole('button', { name: 'Pen', exact: true }).click();
+    const box = await pageBox(page, 1);
+    const y = box.y + box.height * 0.3;
+    // A wave (a straight line is saved as just its two ends).
+    const wave = line([box.x + box.width * 0.2, y], [box.x + box.width * 0.7, y], 30).map(
+      ([x, yy], i): [number, number] => [x, yy + 18 * Math.sin(i / 3)],
+    );
+    await penStroke(cdp, wave);
+
+    await expect.poll(async () => (await savedStrokes(page)).length).toBe(1);
+    const [stroke] = await savedStrokes(page);
+    expect(stroke.page).toBe(1);
+    expect(stroke.points.length).toBeGreaterThan(3);
+    await expect.poll(() => inkPixels(page, 1)).toBeGreaterThan(200);
+
+    await page.reload();
+    if (!(await page.locator('[data-page]').first().isVisible().catch(() => false))) {
+      await page.locator('[data-score-id], [data-page]').first().waitFor({ timeout: 30_000 });
+      if (await page.locator('[data-score-id]').count()) await openFirstScore(page);
+    }
+    await expect.poll(async () => (await savedStrokes(page)).length).toBe(1);
+    await expect.poll(() => inkPixels(page, 1)).toBeGreaterThan(200);
+  });
+
+  test('the eraser removes what it passes over and leaves the rest', async ({ page }) => {
+    await importAndOpen(page, PAGES);
+    await setLayout(page, 1);
+    const cdp = await page.context().newCDPSession(page);
+    await page.getByRole('button', { name: 'Pen', exact: true }).click();
+    const box = await pageBox(page, 1);
+    const x0 = box.x + box.width * 0.25;
+    const x1 = box.x + box.width * 0.65;
+    const yTop = box.y + box.height * 0.25;
+    const yLow = box.y + box.height * 0.7;
+    await penStroke(cdp, line([x0, yTop], [x1, yTop]));
+    await penStroke(cdp, line([x0, yLow], [x1, yLow]));
+    await expect.poll(async () => (await savedStrokes(page)).length).toBe(2);
+
+    await page.getByRole('button', { name: 'Eraser', exact: true }).click();
+    await penStroke(cdp, line([x0 - 30, yTop], [x1 + 30, yTop], 40));
+
+    await expect
+      .poll(async () => {
+        const strokes = (await savedStrokes(page)) as Array<{ points: Array<{ y: number }> }>;
+        return strokes.map((s) => s.points.every((p) => p.y > 0.5));
+      })
+      .toEqual([true]);
+  });
+});
+
+test.describe('auto-scroll', () => {
+  test('turns at its pace, pauses, restarts its count after a manual turn, and stops at the end', async ({ page }) => {
+    await page.clock.install();
+    await importAndOpen(page, 6);
+    await setLayout(page, 1);
+    await page.getByLabel('Auto-Scroll').click();
+    const pill = page.getByRole('group', { name: 'Auto-scroll' });
+    await expect(pill).toBeVisible();
+    await expect(pill.locator('[aria-live]')).toHaveText('30 s / page');
+    const faster = page.getByLabel('Faster');
+    while (await faster.isEnabled()) await faster.click();
+    await expect(pill.locator('[aria-live]')).toHaveText('3 s / page');
+
+    await page.clock.pauseAt(Date.now() + 1000);
+    await page.getByLabel('Start auto-scroll').click();
+    await page.clock.runFor(2800);
+    await expectPages(page, [1]);
+    await page.clock.runFor(300);
+    await expectPages(page, [2]);
+    await page.clock.runFor(3000);
+    await expectPages(page, [3]);
+
+    await page.getByLabel('Pause auto-scroll').click();
+    await page.clock.runFor(10_000);
+    await expectPages(page, [3]);
+
+    await page.getByLabel('Start auto-scroll').click();
+    await page.clock.runFor(2000);
+    await key(page, 'ArrowRight');
+    await expectPages(page, [4]);
+    await page.clock.runFor(2000);
+    await expectPages(page, [4]); // the count started again at the manual turn
+    await page.clock.runFor(1100);
+    await expectPages(page, [5]);
+
+    await page.clock.runFor(3100);
+    await expectPages(page, [6]);
+    await expect(page.getByLabel('Start auto-scroll')).toBeVisible(); // stopped by itself
+    await page.getByLabel('Close auto-scroll').click();
+    await expect(pill).toHaveCount(0);
+  });
+
+  test('stops when the app is hidden (screen locked, another app)', async ({ page }) => {
+    await page.clock.install();
+    await importAndOpen(page, 6);
+    await setLayout(page, 1);
+    await page.getByLabel('Auto-Scroll').click();
+    const faster = page.getByLabel('Faster');
+    while (await faster.isEnabled()) await faster.click();
+    await page.clock.pauseAt(Date.now() + 1000);
+    await page.getByLabel('Start auto-scroll').click();
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect(page.getByLabel('Start auto-scroll')).toBeVisible();
+    await page.clock.runFor(20_000);
+    await expectPages(page, [1]);
+  });
+
+  test('with half-page turns it moves half a page per step', async ({ page }) => {
+    await page.clock.install();
+    await importAndOpen(page, 6);
+    await setLayout(page, 1);
+    await page.getByLabel('Page Layout & Visual Flip Timeline').click();
+    await page.locator('dialog[open]').getByRole('button', { name: 'Half Page' }).click();
+    await page.keyboard.press('Escape');
+    await page.getByLabel('Auto-Scroll').click();
+    const faster = page.getByLabel('Faster');
+    while (await faster.isEnabled()) await faster.click();
+    await page.clock.pauseAt(Date.now() + 1000);
+    await page.getByLabel('Start auto-scroll').click();
+    await page.clock.runFor(1600);
+    await expect.poll(() => shown(page)).toEqual({ pages: expect.any(Array), top: 2, bottom: 1 });
+    await page.clock.runFor(1500);
+    await expect.poll(() => shown(page)).toEqual({ pages: [2], top: null, bottom: null });
+  });
+});

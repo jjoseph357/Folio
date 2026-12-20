@@ -6,7 +6,7 @@
 //   Dropbox      /Folio Sync/manifest.json, /Folio Sync/scores/s-<id>.json, /Folio Sync/pdfs/pdf-<hash>.pdf
 //   Google Drive one flat "Folio Sync" folder with the same file names (Drive has no paths)
 
-import { dropStaleToken, getFreshToken, type CloudProvider } from '../cloudStorage';
+import { dropStaleToken, getFreshToken, hasLastingSignIn, type CloudProvider } from '../cloudStorage';
 import {
   MANIFEST_FILE,
   SYNC_FOLDER,
@@ -20,7 +20,7 @@ import { SyncAuthError, SyncConflictError, type SyncTransport } from './syncEngi
 
 type Fetch = typeof fetch;
 
-/** Fetch with a fresh token, one renewal on 401 (Dropbox), and a few retries when busy. */
+/** Fetch with a fresh token, one renewal on 401 (lasting sign-ins), and a few retries when busy. */
 function makeAuthedFetch(provider: CloudProvider, doFetch: Fetch, signal?: AbortSignal) {
   return async function authed(url: string, init: RequestInit = {}): Promise<Response> {
     let renewed = false;
@@ -32,7 +32,7 @@ function makeAuthedFetch(provider: CloudProvider, doFetch: Fetch, signal?: Abort
       const res = await doFetch(url, { ...init, headers, signal });
       if (res.status === 401) {
         dropStaleToken(provider);
-        if (!renewed && provider === 'dropbox') {
+        if (!renewed && hasLastingSignIn(provider)) {
           renewed = true;
           continue;
         }

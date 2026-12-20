@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, RefreshCw } from 'lucide-react';
-import { hasLastingSignIn, type CloudProvider } from '../services/cloudStorage';
+import { googleSignInCanLast, hasLastingSignIn, type CloudProvider } from '../services/cloudStorage';
 import { librarySync, type LibrarySyncState } from '../services/sync/librarySync';
 
 const LABEL: Record<CloudProvider, string> = {
@@ -56,7 +56,9 @@ export function LibrarySyncCard({ provider }: { provider: CloudProvider }) {
   const onHere = state.state !== 'off' && state.provider === provider;
   const onElsewhere = state.state !== 'off' && state.provider !== provider;
   const busy = state.state === 'syncing';
-  const needsLastingDropbox = provider === 'dropbox' && onHere && !hasLastingSignIn('dropbox');
+  // Dropbox sign-ins always last; Google's do once Folio's server is set up for it.
+  const canLast = provider === 'dropbox' || googleSignInCanLast();
+  const needsNewSignIn = onHere && canLast && !hasLastingSignIn(provider);
 
   return (
     <section
@@ -126,14 +128,15 @@ export function LibrarySyncCard({ provider }: { provider: CloudProvider }) {
       <p className="text-[10.5px] leading-snug text-[var(--text-muted)]">
         Kept in a &ldquo;Folio Sync&rdquo; folder in your {label}; Folio&rsquo;s server stores
         none of it. Turn it on with the same account on each device.{' '}
-        {provider === 'google-drive'
-          ? 'Google sign-ins last an hour, so sync pauses until you sign in again. Dropbox stays signed in.'
-          : 'Dropbox stays signed in, so sync keeps going on its own.'}
+        {canLast
+          ? `${label} stays signed in, so sync keeps going on its own.`
+          : 'Google sign-ins last an hour, so sync pauses until you sign in again. Dropbox stays signed in.'}
       </p>
-      {needsLastingDropbox && (
+      {needsNewSignIn && (
         <p className="text-[10.5px] leading-snug text-amber-600">
-          This Dropbox sign-in is an older kind that runs out after a few hours. Sign out and
-          in again so sync keeps going.
+          This {label} sign-in is an older kind that runs out after{' '}
+          {provider === 'dropbox' ? 'a few hours' : 'an hour'}. Sign out and in again so sync
+          keeps going.
         </p>
       )}
     </section>

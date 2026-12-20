@@ -1,0 +1,196 @@
+// Shared helpers for the reader tests: a generated score, a page that can't reach the
+// internet, and small readers of what is on screen and what is saved.
+import { expect, type CDPSession, type Page } from '@playwright/test';
+
+/**
+ * A small PDF made here, so the tests never depend on a real score: `pages` US Letter pages,
+ * each with five-line staves and its number in large type.
+ */
+export function makeScorePdf(pages: number): Buffer {
+  const objects: string[] = [];
+  const add = (body: string) => {
+    objects.push(body);
+    return objects.length;
+  };
+  const catalog = add('');
+  const pagesObj = add('');
+  const font = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
+  const kids: number[] = [];
+  for (let n = 1; n <= pages; n++) {
+    let ops = `BT /F1 72 Tf 220 640 Td (Page ${n}) Tj ET\n2 w\n`;
+    for (let staff = 0; staff < 6; staff++) {
+      const top = 560 - staff * 85;
+      for (let line = 0; line < 5; line++) {
+        const y = top - line * 9;
+        ops += `60 ${y} m 552 ${y} l S\n`;
+      }
+    }
+    const content = add(`<< /Length ${ops.length} >>\nstream\n${ops}endstream`);
+    kids.push(
+      add(
+        `<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${content} 0 R >>`,
+      ),
+    );
+  }
+  objects[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R >>`;
+  objects[pagesObj - 1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] /Count ${pages} >>`;
+
+  let out = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  objects.forEach((body, i) => {
+    offsets.push(out.length);
+    out += `${i + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const o of offsets) out += `${String(o).padStart(10, '0')} 00000 n \n`;
+  out += `trailer\n<< /Size ${objects.length + 1} /Root ${catalog} 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+/** Lets the page reach only the local test server: no Folio server, no IMSLP, nothing else. */
+export async function blockOutside(page: Page): Promise<string[]> {
+  const blocked: string[] = [];
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+    // The app's own server calls (friends, IMSLP) have no server behind them here.
+    if (local && !url.pathname.includes('/api/')) return route.continue();
+    blocked.push(url.origin);
+    return route.abort('blockedbyclient');
+  });
+  return blocked;
+}
+
+/** Imports a generated score into an empty library and opens it in the reader. */
+export async function importAndOpen(page: Page, pages = 8, title = 'Test Etude'): Promise<void> {
+  await page.goto('./');
+  const dialog = page.getByRole('dialog', { name: 'Import Sheet Music' });
+  // An empty library may open the Import window by itself.
+  await page.getByRole('button', { name: 'Import PDFs or Images' }).or(dialog).first().waitFor();
+  if (!(await dialog.isVisible())) await page.getByRole('button', { name: 'Import PDFs or Images' }).click();
+  await dialog.locator('input[type=file]').setInputFiles({
+    name: `${title}.pdf`,
+    mimeType: 'application/pdf',
+    buffer: makeScorePdf(pages),
+  });
+  await dialog.getByRole('button', { name: 'Add to Library' }).click();
+  await page.locator('[data-score-id]').first().waitFor({ timeout: 30_000 });
+  await openFirstScore(page);
+}
+
+/** From the library, opens the first score and waits for its pages. */
+export async function openFirstScore(page: Page): Promise<void> {
+  // An empty library opens the Import window by itself; it may still be closing.
+  await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => (d as HTMLDialogElement).close()));
+  await page.locator('[data-score-id]').first().click();
+  await page.locator('[data-page]').first().waitFor({ timeout: 30_000 });
+}
+
+/** Page numbers on screen, and which pages fill the top and bottom halves of a half-page turn. */
+export async function shown(page: Page): Promise<{ pages: number[]; top: number | null; bottom: number | null }> {
+  return page.evaluate(() => {
+    const els = [...document.querySelectorAll<HTMLElement>('[data-page]')];
+    const clip = (prefix: string) => {
+      const el = els.find((e) => e.parentElement?.style.clipPath.startsWith(prefix));
+      return el ? Number(el.dataset.page) : null;
+    };
+    return { pages: els.map((e) => Number(e.dataset.page)), top: clip('inset(0'), bottom: clip('inset(50%') };
+  });
+}
+
+export async function expectPages(page: Page, pages: number[]): Promise<void> {
+  await expect.poll(async () => (await shown(page)).pages).toEqual(pages);
+}
+
+/** Opens the layout window and picks how many pages are on screen (and optionally the flip step). */
+export async function setLayout(page: Page, pagesPerView: number, flipStep?: number): Promise<void> {
+  await page.getByLabel('Page Layout & Visual Flip Timeline').click();
+  const dialog = page.locator('dialog[open]');
+  await dialog.getByRole('button', { name: String(pagesPerView), exact: true }).click();
+  if (flipStep) await dialog.getByRole('button', { name: `+${flipStep}`, exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+}
+
+/** The strokes saved for the first score, straight from the app's database. */
+export function savedStrokes(page: Page): Promise<Array<{ id: string; page: number; points: unknown[] }>> {
+  return page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const req = indexedDB.open('folio-sheet-music-v1');
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          const get = db.transaction('scores').objectStore('scores').getAll();
+          get.onsuccess = () => {
+            db.close();
+            const score = get.result[0];
+            resolve(score ? score.annotations.strokes : []);
+          };
+          get.onerror = () => reject(get.error);
+        };
+      }),
+  );
+}
+
+/** Centre of the first page on screen, and its size. */
+export async function pageBox(page: Page, n?: number) {
+  const sel = n ? `[data-page="${n}"]` : '[data-page]';
+  const box = await page.locator(sel).first().boundingBox();
+  if (!box) throw new Error('page not on screen');
+  return box;
+}
+
+/**
+ * Draws with a pen (as an Apple Pencil would arrive: pointerType "pen", with pressure),
+ * through Chrome's input pipeline rather than synthetic DOM events.
+ */
+export async function penStroke(
+  cdp: CDPSession,
+  points: Array<[number, number]>,
+  force = 0.6,
+): Promise<void> {
+  const send = (type: string, x: number, y: number) =>
+    cdp.send('Input.dispatchMouseEvent', {
+      type: type as 'mousePressed',
+      x,
+      y,
+      button: 'left',
+      buttons: type === 'mouseReleased' ? 0 : 1,
+      clickCount: type === 'mouseMoved' ? 0 : 1,
+      pointerType: 'pen',
+      force,
+    });
+  const [first, ...rest] = points;
+  await send('mouseMoved', first[0], first[1]);
+  await send('mousePressed', first[0], first[1]);
+  for (const [x, y] of rest) await send('mouseMoved', x, y);
+  const last = points[points.length - 1];
+  await send('mouseReleased', last[0], last[1]);
+}
+
+/** A one-finger drag (or tap, with one point) through Chrome's touch input. */
+export async function fingerDrag(
+  cdp: CDPSession,
+  points: Array<[number, number]>,
+  opts: { radius?: number; stepMs?: number } = {},
+): Promise<void> {
+  const r = opts.radius ?? 6;
+  const touch = (x: number, y: number) => [{ x, y, radiusX: r, radiusY: r, force: 0.5, id: 1 }];
+  const [first, ...rest] = points;
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: touch(...first) });
+  for (const [x, y] of rest) {
+    if (opts.stepMs) await new Promise((res) => setTimeout(res, opts.stepMs));
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: touch(x, y) });
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+}
+
+/** Points along a straight line. */
+export function line(from: [number, number], to: [number, number], steps = 16): Array<[number, number]> {
+  return Array.from({ length: steps + 1 }, (_, i) => [
+    from[0] + ((to[0] - from[0]) * i) / steps,
+    from[1] + ((to[1] - from[1]) * i) / steps,
+  ]);
+}
