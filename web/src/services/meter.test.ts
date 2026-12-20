@@ -117,10 +117,11 @@ describe('withCount', () => {
     expect(back.beatsPerMeasure).toBe(2);
   });
 
-  it('keeps the bpm within 30–300', () => {
+  it('keeps the bpm within 10–300', () => {
     expect(withCount({ ...sixEight, bpm: 120 }, 'each').bpm).toBe(300);
     const fastEach = withCount({ ...sixEight, bpm: 60 }, 'each');
-    expect(withCount({ ...fastEach, bpm: 60 }, 'grouped').bpm).toBe(30);
+    expect(withCount({ ...fastEach, bpm: 60 }, 'grouped').bpm).toBe(20);
+    expect(withCount({ ...fastEach, bpm: 24 }, 'grouped').bpm).toBe(10);
   });
 
   it('returns the same config when nothing changes', () => {

@@ -3,7 +3,8 @@ import type { BeatAccent, MeterCount, MetronomeConfig, TimeSignature } from '../
 export const METER_TOP_MIN = 1;
 export const METER_TOP_MAX = 16;
 export const METER_BOTTOMS = [2, 4, 8, 16] as const;
-export const MIN_BPM = 30;
+// Slow practice of slow music (a largo at half speed) goes well under 30.
+export const MIN_BPM = 10;
 export const MAX_BPM = 300;
 
 /** 6/8, 9/8, 12/8, 6/16…: beats that split into three. */

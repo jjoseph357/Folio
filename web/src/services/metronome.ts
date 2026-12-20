@@ -1,4 +1,5 @@
 import type { BeatAccent, MetronomeConfig, MetronomeSound } from '../types/score';
+import { MAX_BPM, MIN_BPM } from './meter';
 
 export interface MetronomeTickInfo {
   beatIndex: number;
@@ -159,7 +160,7 @@ export class MetronomeEngine {
         if (this.running) this.onTick(info);
       }, delayMs);
 
-      const secondsPerBeat = 60 / Math.max(25, Math.min(300, this.active.bpm));
+      const secondsPerBeat = 60 / Math.max(MIN_BPM, Math.min(MAX_BPM, this.active.bpm));
       this.nextNoteTime += secondsPerBeat / sub;
 
       this.sub++;

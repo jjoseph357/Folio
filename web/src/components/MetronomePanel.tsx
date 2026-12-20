@@ -370,7 +370,8 @@ export const MetronomePanel: React.FC<MetronomePanelProps> = ({
 
   const handleTapTempo = () => {
     const now = performance.now();
-    const taps = tapTimesRef.current.filter((t) => now - t < 2400);
+    // Taps as far apart as the slowest tempo still count together.
+    const taps = tapTimesRef.current.filter((t) => now - t < 60000 / MIN_BPM + 500);
     taps.push(now);
     tapTimesRef.current = taps.slice(-6);
     if (taps.length >= 2) {
@@ -438,7 +439,7 @@ export const MetronomePanel: React.FC<MetronomePanelProps> = ({
   const plotH = chartH - padT - padB;
 
   const bpms = practiceLog.map((a) => a.bpm);
-  const minBpm = bpms.length ? Math.max(20, Math.floor((Math.min(...bpms) - 10) / 10) * 10) : 60;
+  const minBpm = bpms.length ? Math.max(0, Math.floor((Math.min(...bpms) - 10) / 10) * 10) : 60;
   const maxBpm = bpms.length ? Math.ceil((Math.max(...bpms) + 12) / 10) * 10 : 140;
   const bpmSpan = Math.max(20, maxBpm - minBpm);
 

@@ -1172,23 +1172,46 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         }
         placedY = window.scrollY;
       };
-      // Any other scroll (the scrollbar, a tap on the status bar) hands the page back too.
+      // A scroll nobody asked for is the browser's own, and it's undone on the next frame.
+      // Safari moves the page by itself as it comes back: it holds the scroll inside the
+      // short page the score left until it learns the library's height, and leaving
+      // fullscreen or the toolbars resizing move it again. Those used to end the restore
+      // and leave the library wherever Safari put it. Only a touch, wheel, click or key
+      // (below) hands the page back. A scrollbar drag sends none of those, so a page that
+      // keeps moving after several corrections is someone scrolling it: let it go.
+      let frame = 0;
+      let corrections = 0;
+      const applySoon = () => {
+        if (frame) return;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          apply();
+        });
+      };
       const onScroll = () => {
-        if (Math.abs(window.scrollY - placedY) > 2) stop();
+        if (Math.abs(window.scrollY - placedY) <= 2) return;
+        if (++corrections > 6) stop();
+        else applySoon();
       };
       apply();
+      // The first frames too: Safari may not have taken the scroll until the page is drawn.
+      applySoon();
       const ro = new ResizeObserver(apply);
       ro.observe(root);
       restoreScrollRef.current = apply;
       // Hand the page back as soon as the person scrolls, or once it has settled.
       const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+      const moves = ['resize', 'fullscreenchange', 'webkitfullscreenchange'] as const;
       const timer = window.setTimeout(() => stop(), 3000);
       window.addEventListener('scroll', onScroll, { passive: true });
+      moves.forEach((t) => window.addEventListener(t, applySoon));
       stop = () => {
         settling = false;
         ro.disconnect();
         window.clearTimeout(timer);
+        cancelAnimationFrame(frame);
         window.removeEventListener('scroll', onScroll);
+        moves.forEach((t) => window.removeEventListener(t, applySoon));
         events.forEach((t) => window.removeEventListener(t, stop, true));
         restoreScrollRef.current = null;
       };
