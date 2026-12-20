@@ -162,6 +162,9 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       });
     });
     setLayout({ tiles, gridTop, gridHeight, railHeight, scale });
+    // The page may have moved since the last scroll event reached here (the library putting
+    // you back where you were, as it opens): the box showing the screen starts in place.
+    setScrollY(window.scrollY);
     setViewH(window.innerHeight);
   }, [gridRef]);
 

@@ -1,4 +1,12 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  startTransition,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { flushSync } from 'react-dom';
 import {
   ArrowLeftRight,
@@ -166,10 +174,15 @@ const savedLibraryView = {
 let lastOpenedFromLibrary: string | null = null;
 // Cards drawn in the first frame: a screenful (columns as the grid lays them out, rows
 // as tall as the smallest card), then a chunk per frame after that.
+function screenColumns(): number {
+  if (typeof window === 'undefined') return 4;
+  const w = window.innerWidth;
+  return w >= 1280 ? 5 : w >= 1024 ? 4 : w >= 640 ? 3 : 2;
+}
 function firstScreenCards(): number {
   if (typeof window === 'undefined') return 24;
   const w = window.innerWidth;
-  const cols = w >= 1280 ? 5 : w >= 1024 ? 4 : w >= 640 ? 3 : 2;
+  const cols = screenColumns();
   // A card is about its column width tall plus ~90px of text. Rounding the row count
   // up covers a grid that starts near the top; the rest is built in the next frames.
   const colW = (w - (w >= 640 ? 120 : 32) - 20 * (cols - 1)) / cols;
@@ -1162,7 +1175,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       let placedY = window.scrollY;
       // Line the card up again whenever the page around it settles: cards above it get
       // their real height as they come into view, and the list may be reloaded.
+      // When the page last changed around the card, to tell when it has settled.
+      const startedAt = performance.now();
+      let changedAt = startedAt;
       const apply = () => {
+        changedAt = performance.now();
         const anchor = findAnchor();
         if (!anchor) {
           if (Math.abs(window.scrollY - memory.y) > 1) window.scrollTo(0, memory.y);
@@ -1202,7 +1219,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       // Hand the page back as soon as the person scrolls, or once it has settled.
       const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
       const moves = ['resize', 'fullscreenchange', 'webkitfullscreenchange'] as const;
-      const timer = window.setTimeout(() => stop(), 3000);
+      // Settled: nothing built or moved for 1.5 s (at least 3 s in all). Cards keep being
+      // built for a while after coming back, and each can be a little taller or shorter
+      // than the stand-in it replaces; Safari doesn't hold the page still for that itself.
+      let timer = 0;
+      const check = () => {
+        const now = performance.now();
+        if ((now - startedAt > 3000 && now - changedAt > 1500) || now - startedAt > 15_000) stop();
+        else timer = window.setTimeout(check, 500);
+      };
+      timer = window.setTimeout(check, 3000);
       window.addEventListener('scroll', onScroll, { passive: true });
       moves.forEach((t) => window.addEventListener(t, applySoon));
       stop = () => {
@@ -1412,7 +1438,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   // around the screen (see nearRange), so its page, memory and battery use stay those of a
   // small one however many scores it holds.
   const keepAll = filtered.length <= KEEP_ALL_CARDS;
-  const [mountedCards, setMountedCards] = useState(FIRST_CARDS);
+  // Coming back from a score: where in the grid the card we line up on sits (-1: not
+  // coming back). The first frame then builds only the screen you return to (see nearRange),
+  // and the cards at the top of the library follow a chunk at a time like the rest.
+  const [returnAt] = useState(() => {
+    const memory = savedLibraryScroll;
+    if (!memory || memory.y <= 0) return -1;
+    const order = sortGroups ? sortGroups.flatMap((g) => g.scores) : filtered;
+    for (const a of memory.anchors) {
+      // With "Last Opened" the score just read has moved to the front.
+      if (a.id === lastOpenedFromLibrary) continue;
+      const at = order.findIndex((s) => s.id === a.id);
+      if (at >= 0) return at;
+    }
+    return -1;
+  });
+  const [mountedCards, setMountedCards] = useState(returnAt >= 0 ? 0 : FIRST_CARDS);
   // The overview map's little thumbnails wait until the cards have painted: the map is
   // for moving around, so it never holds up the first look at the library.
   const [railReady, setRailReady] = useState(false);
@@ -1467,13 +1508,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   // you scroll or jump to (on the overview map) is filled in before it's painted. Coming
   // back from a score, it starts as the stretch around the card we return to, so that can
   // be lined up from the first frame.
+  // Coming back, it is just that screen and a row either side: building the 60-odd cards
+  // around it as well held up the first frame by tens of milliseconds (more on an iPad), for
+  // cards nobody could see yet. They are added just after it paints, without holding up
+  // the frames after it either (see the 'soon' effect below).
   const [nearRange, setNearRange] = useState<NearRange>(() => {
-    const anchorId = savedLibraryScroll?.anchors[0]?.id;
-    if (!anchorId) return [0, FIRST_CARDS];
-    const order = sortGroups ? sortGroups.flatMap((g) => g.scores) : filtered;
-    const at = order.findIndex((s) => s.id === anchorId);
-    return at < 0 ? [0, FIRST_CARDS] : [Math.max(0, at - 30), at + 50];
+    if (returnAt < 0) return [0, FIRST_CARDS];
+    const cols = screenColumns();
+    return [Math.max(0, returnAt - cols), returnAt + FIRST_CARDS + cols];
   });
+  // The cards on screen as you come back load their pictures at once: lazily, they showed
+  // blank paper for a moment before the picture.
+  const eagerFrom = returnAt < 0 ? 0 : nearRange[0];
+  const eagerTo = returnAt < 0 ? FIRST_CARDS : eagerFrom + FIRST_CARDS + 2 * screenColumns();
   const nearRangeRef = useRef(nearRange);
   nearRangeRef.current = nearRange;
   /**
@@ -1518,11 +1565,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const next: NearRange = [firstEndingBelow(-1.5 * vh), firstStartingBelow(2.5 * vh)];
     return next[0] === from && next[1] === to ? null : next;
   }, []);
-  // The list can reload just after you come back (a score's "last opened" changes), so
-  // line the remembered card up again before that paints.
+  // After every change while coming back (the list reloading, cards being built around the
+  // screen), line the remembered card up again before it paints. Watching the library's size
+  // alone missed changes that left it the same height: a row above growing as another shrank
+  // moved the screen by a few pixels.
   useLayoutEffect(() => {
     restoreScrollRef.current?.();
-  }, [filtered, sortGroups]);
+  });
 
   // After every change to the page (and after lining it up again, above): cards on screen
   // are filled in before it paints, the ones around it just after.
@@ -1530,9 +1579,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const next = nextNearRange('visible');
     if (next) setNearRange(next);
   });
+  // Grown a chunk at a time, each as a transition: React builds them between frames and
+  // a chunk goes on the page in a few milliseconds, where the whole stretch at once (60-odd
+  // cards just after coming back) held up a frame or two. Cards that reach the screen
+  // before they're built are built at once, before that frame paints (the layout effect
+  // above, and onScroll). Shrinking happens in one go: taking cards off is cheap.
+  const nearTargetRef = useRef<NearRange | null>(null);
   useEffect(() => {
     const next = nextNearRange('soon');
-    if (next) setNearRange(next);
+    if (next) nearTargetRef.current = next;
+    const target = nearTargetRef.current;
+    if (!target) return;
+    const [from, to] = nearRangeRef.current;
+    const half = CARD_CHUNK / 2;
+    const step: NearRange = [
+      target[0] < from ? Math.max(target[0], from - half) : target[0],
+      target[1] > to ? Math.min(target[1], to + half) : target[1],
+    ];
+    if (step[0] === target[0] && step[1] === target[1]) nearTargetRef.current = null;
+    if (step[0] !== from || step[1] !== to) startTransition(() => setNearRange(step));
   });
   useEffect(() => {
     let frame = 0;
@@ -1830,7 +1895,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         selectMode={selectMode}
         hasPlaylists={playlists.length > 0}
         pickerPlaylists={playlistPickerScoreId === score.id ? playlists : null}
-        eager={i < FIRST_CARDS}
+        eager={i >= eagerFrom && i < eagerTo}
         actions={cardActions}
       />
     );
