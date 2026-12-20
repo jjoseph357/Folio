@@ -76,11 +76,16 @@ test.describe('page turns', () => {
     await expect(page.getByLabel('Next spread')).toHaveCount(0);
   });
 
-  test('a click on the right of the page turns forward, on the left back; so do the side buttons', async ({ page }) => {
+  test('a click on the right half turns forward, on the left half back; so do the side buttons', async ({ page }) => {
     const vp = page.viewportSize()!;
     await page.mouse.click(vp.width * 0.75, vp.height * 0.35);
     await expectPages(page, [2]);
     await page.mouse.click(vp.width * 0.2, vp.height * 0.35);
+    await expectPages(page, [1]);
+    // The screen splits half and half: just right of the middle turns forward, just left back.
+    await page.mouse.click(vp.width * 0.54, vp.height * 0.35);
+    await expectPages(page, [2]);
+    await page.mouse.click(vp.width * 0.46, vp.height * 0.35);
     await expectPages(page, [1]);
     await page.getByLabel('Next spread').click();
     await expectPages(page, [2]);

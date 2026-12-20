@@ -1083,6 +1083,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   // A score is open over the library: it isn't drawn, so nothing here measures, observes or
   // takes keys until it's back; each effect below that does measures again on the way back.
   const covered = useContext(LibraryCoveredContext);
+  // The search box shows each letter at once; the grid follows as soon as it's built, and a
+  // letter typed meanwhile starts the grid over instead of waiting behind it.
+  const listQuery = useDeferredValue(query);
+  // While searching, the results come first: on an iPad the keyboard covers the bottom half
+  // of the screen, and the recently played shelf above them pushed every match under it.
+  // Taken from the grid's own copy of the search, so the shelf goes in the same frame the
+  // results arrive.
+  const searching = listQuery.trim() !== '';
+  const wasSearchingRef = useRef(searching);
+  useLayoutEffect(() => {
+    const started = searching && !wasSearchingRef.current;
+    wasSearchingRef.current = searching;
+    // Starting a search from further down the library: back to the top, where the first
+    // matches are, just under the header. Not while a score covers the library.
+    if (started && !covered && window.scrollY > 0) window.scrollTo(0, 0);
+  }, [searching, covered]);
   const headerRef = useRef<HTMLElement | null>(null);
   const stickyBarRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
@@ -1302,7 +1318,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [recentScores.length > 0]);
+    // Again when the shelf comes back after a search: it's a new element then.
+  }, [recentScores.length > 0, searching]);
   const recentColumns = useMemo(() => {
     const n = recentScores.length;
     if (n === 0 || recentRowWidth <= 0) return Math.max(1, n);
@@ -1363,9 +1380,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     [scores, sortBy],
   );
 
-  // The search box shows each letter at once; the grid follows as soon as it's built, and a
-  // letter typed meanwhile starts the grid over instead of waiting behind it.
-  const listQuery = useDeferredValue(query);
   const filtered = useMemo(() => {
     const q = normalizeForSearch(listQuery.trim());
     const pages = pageCountQuery(q);
@@ -2143,10 +2157,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           railRoom ? 'sm:pr-[72px]' : ''
         }`}
       >
-        <InstallAppBanner />
+        {!searching && <InstallAppBanner />}
 
-        {/* Recently Played Shelf with Friendly "Show" Size Control */}
-        {scores.length > 0 && (
+        {/* Recently Played Shelf with Friendly "Show" Size Control. Hidden while searching. */}
+        {scores.length > 0 && !searching && (
           <section className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)]">

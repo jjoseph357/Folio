@@ -93,6 +93,8 @@ const HALF_PAGE_KEY = 'folio-half-page-v1';
 /** Auto-scroll pace (seconds per page), kept per score. */
 const AUTO_PACE_KEY = 'folio-autoscroll-v1';
 const AUTO_PACE_DEFAULT = 30;
+// Tapping a page: the left half goes back, the right half forward.
+const PREV_TAP_SHARE = 0.5;
 function readAutoPace(scoreId: string): number {
   try {
     const all = JSON.parse(localStorage.getItem(AUTO_PACE_KEY) || '{}') as Record<string, number>;
@@ -1812,7 +1814,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         performance.now() - lastPenEventAtRef.current > 380
       ) {
         const ratio = e.clientX / Math.max(1, window.innerWidth);
-        if (ratio < 0.4) goPrev();
+        if (ratio < PREV_TAP_SHARE) goPrev();
         else goNext();
       }
       return;
@@ -1846,7 +1848,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     if (Math.abs(dx) < 12 && Math.abs(dy) < 12 && dt < 350) {
       const ratio = e.clientX / Math.max(1, window.innerWidth);
       // Fast taps ALWAYS flip pages cleanly — never accidentally toggle Focus Mode!
-      if (ratio < 0.4) {
+      if (ratio < PREV_TAP_SHARE) {
         goPrev();
       } else {
         goNext();
