@@ -1,0 +1,55 @@
+# Speed benchmark
+
+`bench.mjs` measures what the speed standard (`docs/SPEED_AND_UI_STANDARD.md`) promises: opening a score, turning pages, and going back to the library, in a real library at iPad size (820 × 1180, 2× pixels, touch).
+
+It runs a headless Chrome of its own with a new, empty profile in the system temp folder. It blocks the internet (the API, IMSLP, Dropbox and Google), imports the library you give it, and deletes the profile when it finishes, even after an error. Your own browser and its data are never touched.
+
+## Running it
+
+You need a Folio backup file (`.foliolib`, from Library → Backup) with real scores in it. Keep it outside the repository: it holds your own scores and markings.
+
+```powershell
+cd web
+npx vite build
+npx vite preview --port 4173 --strictPort
+```
+
+Then, in another terminal:
+
+```powershell
+cd web
+node perf/bench.mjs "D:\path\to\library.foliolib"
+```
+
+```powershell
+$env:THROTTLE = "4"; node perf/bench.mjs "D:\path\to\library.foliolib"; Remove-Item Env:THROTTLE
+```
+
+Stop the preview server when you are done.
+
+Settings are environment variables:
+
+| Variable | Default | What it does |
+|---|---|---|
+| `APP` | `http://localhost:4173/` | the app to test |
+| `THROTTLE` | `1` | slows the CPU down this many times; `4` is about a slow iPad |
+| `COUNT` | `8` | how many scores to open (the first ones by title) |
+| `WAIT` | `0` | seconds to stay on the library first, while Folio saves each score's opening pages in the background |
+| `REOPEN` | off | also opens each score again in the same visit, then after a reload (saved pages) |
+| `TRACE` | off | `open:2` or `back:2` saves a DevTools trace of opening, or of going back from, score #2 (counting from 0) |
+| `CHROME` | found | the Chrome or Chromium to use |
+| `PORT` | `9381` | the DevTools port for that Chrome |
+
+## Reading the numbers
+
+All times are in milliseconds from the tap.
+
+- **open: on screen / picture / sharp**: the reader appears, every page shows a picture (saved or drawn), and every page is drawn at full size. The first line says how many pages are saved. A score with nothing saved yet (just imported) shows its picture only once it is drawn, so use `WAIT` or `REOPEN` to measure everyday opening.
+- **turns every 0.7 s**: a player's pace. *moved* is when the new page number was on screen, *picture* when its picture showed, *sharp* when it was drawn at full size, and *longest frame* the longest gap between frames during the turn. The longest frame should stay at or under 33 ms.
+- **turns every 0.12 s**: someone paging through quickly. Pictures may lag here, but frames must not.
+- **back**: when the library was on screen, the first frame gaps, and any main-thread tasks over 50 ms (there should be none).
+- **median / worst**: the summary to compare before and after a change.
+
+Compare runs only on the same machine, with the same library and the same `THROTTLE`. Run each at least twice, because opening times for scores never opened before vary from run to run. Put the before and after numbers in the commit message.
+
+A trace opens in Chrome DevTools → Performance → Load profile. It shows what each thread, the page-drawing workers included, was doing.

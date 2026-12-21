@@ -132,6 +132,15 @@ const KeptLibrary = memo(
   (_prev, next) => next.frozen,
 );
 
+/** Windows open over the page (modal dialogs), in page order. */
+function openModalDialogs(): HTMLDialogElement[] {
+  try {
+    return [...document.querySelectorAll<HTMLDialogElement>('dialog:modal')];
+  } catch {
+    return [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')];
+  }
+}
+
 interface ScoreRecordMeta {
   title: string;
   composer?: string;
@@ -1302,6 +1311,80 @@ export const App: React.FC = () => {
     };
   }, [serverOnline, ready, importScore, refreshLibrary, showToast]);
 
+  // Back to the library from a score. The library already has every change made while
+  // reading; reading it again waits until the library is back on screen, so going back is
+  // one quick frame. The score is remembered for Forward (below).
+  const lastLeftScoreRef = useRef<string | null>(null);
+  const handleBackToLibrary = useCallback(() => {
+    lastLeftScoreRef.current = activeScoreId;
+    setActiveScoreId(null);
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(() => void refreshLibrary(), { timeout: 1500 });
+    } else {
+      window.setTimeout(() => void refreshLibrary(), 300);
+    }
+  }, [activeScoreId, refreshLibrary]);
+
+  // Back and Forward as in a browser, on a computer: the mouse's side buttons, a keyboard's
+  // Back/Forward keys and Alt+←/→. Back closes the open window (as Esc does), else leaves the
+  // score (or an IMSLP preview); Forward from the library goes back into the score just left.
+  // The browser's own Back is held off, so Folio never leaves the page it is on.
+  const backForwardRef = useRef({ back: () => {}, forward: () => {} });
+  backForwardRef.current = {
+    back: () => {
+      const dialogs = openModalDialogs();
+      const top = dialogs[dialogs.length - 1] as (HTMLDialogElement & { requestClose?: () => void }) | undefined;
+      if (top) {
+        if (top.requestClose) top.requestClose();
+        // Older browsers: as Esc does, unless the window holds itself open.
+        else if (top.dispatchEvent(new Event('cancel', { cancelable: true }))) top.close();
+      } else if (imslpPreview) {
+        handleExitImslpPreview();
+      } else if (activeScoreId !== null) {
+        handleBackToLibrary();
+      }
+    },
+    forward: () => {
+      const id = lastLeftScoreRef.current;
+      if (activeScoreId !== null || imslpPreview || openModalDialogs().length) return;
+      if (id && scores.some((s) => s.id === id)) handleOpenScore(id);
+    },
+  };
+  useEffect(() => {
+    const BACK = 3;
+    const FORWARD = 4;
+    const hold = (e: MouseEvent) => {
+      if (e.button === BACK || e.button === FORWARD) e.preventDefault();
+    };
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button !== BACK && e.button !== FORWARD) return;
+      e.preventDefault();
+      if (e.button === BACK) backForwardRef.current.back();
+      else backForwardRef.current.forward();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const el = e.target;
+      if (el instanceof HTMLElement && (el.isContentEditable || el.matches('input, textarea, select'))) return;
+      const back = e.key === 'BrowserBack' || (e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowLeft');
+      const forward =
+        e.key === 'BrowserForward' || (e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowRight');
+      if (!back && !forward) return;
+      e.preventDefault();
+      if (back) backForwardRef.current.back();
+      else backForwardRef.current.forward();
+    };
+    window.addEventListener('mousedown', hold);
+    window.addEventListener('auxclick', hold);
+    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', hold);
+      window.removeEventListener('auxclick', hold);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
   // The page under an open score holds still: its scroll is the library's spot.
   const covering = imslpPreview !== null || (activeScoreId !== null && scores.some((s) => s.id === activeScoreId));
   // The page itself sits at the top while a score is open, and goes back to the library's
@@ -1464,16 +1547,7 @@ export const App: React.FC = () => {
                       },
                 );
               }}
-              onBack={() => {
-                setActiveScoreId(null);
-                // The library already has every change made while reading; reading it again
-                // waits until the library is back on screen, so going back is one quick frame.
-                if (typeof requestIdleCallback === 'function') {
-                  requestIdleCallback(() => void refreshLibrary(), { timeout: 1500 });
-                } else {
-                  window.setTimeout(() => void refreshLibrary(), 300);
-                }
-              }}
+              onBack={handleBackToLibrary}
             />
           ) : null}
         </div>

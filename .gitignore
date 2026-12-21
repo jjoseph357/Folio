@@ -19,3 +19,6 @@
 Thumbs.db
 /web/test-results
 /web/playwright-report
+
+# Folio libraries hold your own scores: never commit one
+*.foliolib

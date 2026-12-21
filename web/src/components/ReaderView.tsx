@@ -1417,6 +1417,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       ) {
         return;
       }
+      // Alt+←/→ are Back and Forward (App), not page turns.
+      if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return;
 
       if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
         e.preventDefault();
@@ -1749,6 +1751,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const handleStagePointerDown = (e: React.PointerEvent) => {
     if (isInteractiveTarget(e.target) || isPinchingRef.current) return;
+    // Only the main mouse button taps or swipes the page (the middle one pans): the right
+    // button opens a menu, and the side buttons are Back and Forward.
+    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) {
+      swipeStart.current = null;
+      return;
+    }
 
     const isPencilOnlyFingerNav =
       pencilOnly && e.pointerType === 'touch' && isFreehandMode;

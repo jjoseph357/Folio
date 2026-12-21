@@ -389,3 +389,45 @@ test.describe('the library under the reader', () => {
     expect(Math.abs((await page.evaluate(() => window.scrollY)) - libraryY)).toBeLessThanOrEqual(2);
   });
 });
+
+test.describe('back and forward on a computer', () => {
+  test("the mouse's back button leaves the score, forward goes back into it, and the page never leaves Folio", async ({ page }) => {
+    // A page before Folio, so a Back the app let through would leave it.
+    await page.goto('about:blank');
+    await importAndOpen(page, PAGES);
+    await setLayout(page, 1);
+    const app = page.url();
+    const cdp = await page.context().newCDPSession(page);
+    const box = await pageBox(page);
+    const click = async (button: 'back' | 'forward') => {
+      const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', button, buttons: button === 'back' ? 8 : 16, clickCount: 1, ...at });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button, buttons: 0, clickCount: 1, ...at });
+    };
+    await key(page, 'ArrowRight');
+    await expectPages(page, [2]);
+
+    // Back closes an open window first, as Esc does, and stays in the score.
+    await page.getByLabel('Page Layout & Visual Flip Timeline').click();
+    await expect(page.locator('dialog[open]')).toBeVisible();
+    await click('back');
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    await expectPages(page, [2]);
+
+    await click('back');
+    await page.locator('[data-page]').first().waitFor({ state: 'detached' });
+    await expect(page.locator('article[data-score-id]').first()).toBeVisible();
+    expect(page.url()).toBe(app);
+
+    await click('forward');
+    await expectPages(page, [2]);
+    expect(page.url()).toBe(app);
+
+    // So do Alt+← and Alt+→, which don't turn pages.
+    await key(page, 'Alt+ArrowLeft');
+    await page.locator('[data-page]').first().waitFor({ state: 'detached' });
+    await key(page, 'Alt+ArrowRight');
+    await expectPages(page, [2]);
+    expect(page.url()).toBe(app);
+  });
+});

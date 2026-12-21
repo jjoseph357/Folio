@@ -1,0 +1,126 @@
+# Folio speed, battery and interface standard
+
+Folio is something people read from while playing. A page turn that stalls or a blurry staff line costs them a bar of music. Every change keeps to this standard. It holds for people and for coding agents. `CLAUDE.md` at the repository root points here.
+
+The aim is that nothing feels slow: **every action should look done on the next frame**. The hard limit is 100 ms, about the shortest delay a person can notice. A change that makes any measure below worse is a regression, even if it adds a feature. Fix it or take the change out.
+
+## 1. Time budgets
+
+A frame is 16.7 ms on a 60 Hz screen and 8.3 ms on the iPad's 120 Hz screen. "Long task" means main-thread work over 50 ms, as the browser's `longtask` timing reports it.
+
+| Action | Must show on screen | Hard limit | Measured at cb0ed12 (full speed / 4× slower CPU) |
+|---|---|---|---|
+| Turn a page (tap, swipe, key, pedal) | the new page, the same frame | longest frame ≤ 33 ms, no long task | ≤ 30 ms / ≤ 33 ms |
+| Open a score | its first pages, first frame (from the saved picture) | sharp pages ≤ 100 ms for a score opened before | picture ≈ 8 ms, sharp from disk ≈ 38 ms |
+| Back to the library | the library, next frame | no long task | 7–10 ms / 35–51 ms |
+| First turn after opening a heavy score | the new page | ≤ 100 ms | 3–263 ms (still being improved) |
+| Typing in search, filters, sort | results, next frame | ≤ 50 ms | |
+| Opening a menu, window or panel | the window, next frame | ≤ 50 ms | |
+| Anything that takes longer (an import, a first sharp draw of a score never opened, a sync) | feedback within 100 ms: the item, a placeholder or progress | progress shown if over 1 s | |
+
+When numbers are noisy, measure at least twice. When a measure gets worse, find out why before going on.
+
+## 2. How Folio stays fast: rules to keep
+
+These are the reasons for the numbers above. Don't undo one without measuring the effect.
+
+**Nothing heavy on the main thread.**
+- Pages are drawn in background workers (`engine/pageDrawPool.ts`, `engine/pageDrawWorker.ts`). There are up to min(4, cores − 1) of them, each with its own PDF.js reader, and they draw to an `OffscreenCanvas`. The main thread only places the finished bitmap. The main-thread path in `pdfRenderer.ts` is only a fallback for browsers without `OffscreenCanvas` (Safari before 16.4).
+- Encoding (saved pages, library thumbnails, exports) also happens in workers, never during a gesture.
+- Rust/WebAssembly (`crates/folio-core`) handles spreads, repeat order, ink smoothing and PDF building.
+- Avoid reading pixels back from the GPU (`getImageData`, `toBlob` on a GPU canvas). Workers use `isOffscreenCanvasSupported: false` in PDF.js for this reason.
+
+**Show something now, sharpen later.**
+- Every score keeps its opening pages saved (memory, then disk). Opening shows them in the first frame, and sharp pages replace them when they arrive. Never show a blank page when a saved picture exists.
+- Draw priority: 0 = on screen, 1 = next spread, 2 = background. Work for pages no longer needed is cancelled. Never let background work delay what is on screen.
+- The next spread starts at once on spare workers, so the next turn is already drawn.
+
+**Leaving is free.**
+- The library stays mounted under the reader. It is hidden with `content-visibility: hidden` (`html.folio-reading .folio-library` in `index.css`), so going back doesn't rebuild it or lose its scroll position. Refreshing the library after going back waits for idle time (`requestIdleCallback`).
+- Saving the reading position and presence is debounced off the page-turn path, and flushed when the reader closes.
+
+**React.**
+- Gestures (pan, pinch, live ink) change the DOM directly within a `requestAnimationFrame` and don't re-render React while the gesture runs.
+- Large lists render lazily (`content-visibility: auto` on library cards). Callbacks passed to cards keep the same identity (`useCallback`, refs), so typing doesn't re-render every card.
+
+## 3. Battery
+
+A device that stays cool and lasts through a concert matters as much as speed.
+
+- **No polling.** React to events (`visibilitychange`, `online`, storage events, pointer and keyboard events). The only timers allowed are ones that do real work for the user: the metronome, auto-scroll, debounced saves, and sync a few seconds after an edit.
+- **Stop when hidden.** When the page is hidden, stop sync timers, the camera, the microphone and animations (`visibilitychange`).
+- **Stop when idle.** Page-drawing workers shut down after 60 s with nothing to do. Release cached engines for scores that are no longer open.
+- **Don't draw what nobody sees.** Nothing animates under the reader or under a window. Prefetch only the next spread or two, not the whole score.
+- **Draw once.** Pages are drawn at the size they are shown and then reused (memory and disk cache). Don't draw the same page twice at the same size.
+- **Network.** Make few requests and batch them; nothing is sent in the background except sync, which runs only while the app is open.
+
+## 4. Interface: clear, visible, sharp
+
+Folio is used on a music stand, at arm's length, often in poor light, by someone whose hands are busy.
+
+**Sharp, never blurry.**
+- Every canvas is sized in device pixels: CSS size × `devicePixelRatio`, rounded, and drawn at that size (`engine/pixelSize.ts`). Never let CSS scale a bitmap up. Desktop screens at 1× are drawn at 2×, and staff lines get at least 1360 px of page width per screen.
+- Keep within the 12-megapixel canvas limit on iPad (`computeClampedPixelSize`). Above that, Safari shows a blank canvas.
+- After zooming in, draw the page again at the new size. A zoomed old bitmap may show only while the new one draws.
+- Icons are vectors (lucide-react or SVG), never bitmaps. Text is real text, never part of an image.
+- A saved low-resolution picture may show only until the sharp page arrives, never in its place.
+
+**Visible.**
+- Text contrast is at least 4.5:1, and 3:1 for large text, icons and control borders (WCAG AA). Check both the light and the dark theme, and the colour themes in `themes/`.
+- Colours come from the theme tokens in `index.css` (`var(--text-primary)`, `var(--accent)` and so on), never fixed colours that break in another theme.
+- Never use colour alone to show a state. Add an icon, a label or a shape.
+- Body text is at least 14 px, and controls at least 12 px. Nothing important is grey on grey.
+- The keyboard on iPad never covers the field being typed in, or its results. Toolbars stay clear of the iPad's safe areas (`env(safe-area-inset-*)`).
+
+**Easy to hit and to understand.**
+- Touch targets are at least 44 × 44 pt, with space between neighbours. Page-turn zones split the screen half and half.
+- Every icon-only button has an `aria-label` and a tooltip (`title`) that says what it does.
+- Feedback comes within 100 ms: a button looks pressed, the change shows, or progress appears.
+- Keep things where people expect them: Back is top left in the reader, and an action's name matches what it does.
+- Destructive actions ask first or can be undone, and say what will be lost. Errors say what happened and what to do, in plain words, with no codes or stack traces.
+- The same input works the same way everywhere. Esc closes the top window. On a computer, the mouse's Back button, the keyboard's Back key and Alt+← go back (close the top window, leave the score, or leave an IMSLP preview). Forward and Alt+→ go back into the score you just left, on the page you left. The arrows, Page Up/Down and Space turn pages.
+- Every control can be reached by keyboard, with a visible focus ring (`:focus-visible`). Windows are `<dialog>` elements, so focus stays inside them and returns afterwards.
+
+**Calm and tidy.**
+- Content doesn't jump: reserve space for pictures and lists before they load. A page turn never shifts the toolbar.
+- Motion is short (≤ 200 ms) and helps show what changed; a page turn itself is instant. Honour `prefers-reduced-motion` in any new animation (see gaps below).
+- Use one spacing scale, one corner radius per kind of surface, and the existing button styles. Match the screens around the change rather than adding a new style.
+
+## 5. Checking a change
+
+Run these in `web/` before every commit:
+
+```powershell
+npx tsc -b
+npx vitest run
+npx vite build
+npx playwright test   # reader tests on the built app
+```
+
+Also check that the built app contains no local API address: `Select-String -Path dist/assets/index-*.js -Pattern '127.0.0.1:8787'` must find nothing.
+
+For anything that affects speed (opening, turning pages, going back, drawing, the library, sync):
+
+1. Run the benchmark before and after the change, on the same machine, with the same library. See `web/perf/README.md`.
+2. Run it at full speed and with `THROTTLE=4` (a slow iPad's CPU).
+3. Run each at least twice. Compare the longest frame and long tasks, not only averages.
+4. Put the before and after numbers in the commit message.
+
+For anything that changes the interface:
+
+1. Look at it at iPad size (820 × 1180, portrait and landscape) and at desktop size, in the light and the dark theme.
+2. Zoom into a screenshot: staff lines and text must be sharp, and nothing may be cut off, overlapping or covered by the keyboard.
+3. Use it by touch, by mouse and by keyboard alone.
+4. Check contrast of any new colour against its background.
+
+Reader behaviour that can be tested in Chrome gets a Playwright test in `web/e2e/` (see `reader.spec.ts` for helpers that simulate pen, touch and mouse buttons).
+
+## 6. Known gaps
+
+Fix these when you are working nearby.
+
+- New animations don't yet check `prefers-reduced-motion`.
+- The first turn after opening a heavy score that was never opened before can take up to about 260 ms while workers start.
+- A sharp first draw of a large score never opened before takes 0.1–1.4 s. The saved picture covers it for scores opened before, but not for new ones.
+- Heavy scanned scores are much worse. In the test library, the first score by title showed its first picture after 1.7 s to over 15 s across five runs. One of its pages took 5.4 s to draw, inside PDF.js's inline-image painting (`paintInlineImageXObject`). After a minute on the library, its opening pages still weren't saved, although it is the first card on screen. Saving should start with the cards on screen.
+- Apple Pencil, Safari and the feel on a real iPad can't be tested automatically. Check them by hand.

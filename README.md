@@ -4,7 +4,7 @@ A sheet music reader that runs in the browser and installs as an app on iPad, ph
 
 ## What it does
 
-- **Reading.** One to four pages on screen, side by side or stacked; turn one page or a whole spread at a time. **Half-page turns** (with one page on screen) show the top of the next page over the bottom of this one, so you can read across the turn. **Auto-scroll** turns at a pace you set for each score.
+- **Reading.** One to four pages on screen, side by side or stacked; turn one page or a whole spread at a time. **Half-page turns** (with one page on screen) show the top of the next page over the bottom of this one, so you can read across the turn. **Auto-scroll** turns at a pace you set for each score. On a computer, the mouse's **Back** button (or Alt+←) leaves a score for the library and **Forward** (or Alt+→) goes back into it, on the page you left.
 - **Repeats.** A custom page order for repeats, plus tappable D.S., D.C. and Coda jump buttons on the page.
 - **Hands-free turning** with the camera (tilt your head, look left or right, or blink) or the microphone (a passage you play, a spoken phrase, or a loud sound). It all runs on the device.
 - **Markings.** Pen, highlighter and eraser with Apple Pencil pressure and palm rejection, stickers and text. Export to PDF with the markings.
@@ -46,5 +46,7 @@ npm run dev
 ```
 
 To work against the Cloudflare API locally, run `npx wrangler dev` in `worker/` and build the app with `VITE_API_BASE=http://127.0.0.1:8787`.
+
+Every change keeps to the speed, battery and interface standard in [`docs/SPEED_AND_UI_STANDARD.md`](docs/SPEED_AND_UI_STANDARD.md). [`web/perf/`](web/perf/README.md) has the benchmark that measures it.
 
 Every push to `main` runs the unit tests, builds the app, runs the reader tests on that build and deploys it to GitHub Pages.
