@@ -38,6 +38,7 @@ import {
   seedScoreBytes,
   warmScore,
 } from './engine/enginePool';
+import { likelyToOpenNext } from './engine/savingOrder';
 import { deleteScorePassageTemplates } from './services/handsFree';
 import {
   consumePendingReopenProvider,
@@ -534,24 +535,53 @@ export const App: React.FC = () => {
 
   // Scores most likely to be opened next that have no opening pages saved (they came by
   // sync or a backup) get them drawn once, in the background, a few seconds after the
-  // library settles, so their first open is instant too.
+  // library settles, so their first open is instant too. Most likely means: the cards on
+  // screen, then the next screenful down, then the scores opened or added most recently.
+  // Scrolling, cards changing (a search, a sort, a filter, new scores) or coming back to the
+  // app looks again, without dropping the page being drawn.
+  const scoresRef = useRef(scores);
+  scoresRef.current = scores;
   useEffect(() => {
-    if (!ready || activeScoreId !== null || scores.length === 0) return;
-    const likelyNext = [...scores]
-      .sort(
-        (a, b) =>
-          Math.max(b.lastOpenedAt, b.addedAt) - Math.max(a.lastOpenedAt, a.addedAt),
-      )
-      .slice(0, 24);
-    let stop: (() => void) | null = null;
+    if (!ready || activeScoreId !== null) return;
+    const order = (): ScoreRecord[] =>
+      likelyToOpenNext(
+        scoresRef.current,
+        [...document.querySelectorAll<HTMLElement>('.folio-library article[data-score-id]')].map((card) => {
+          const r = card.getBoundingClientRect();
+          return { scoreId: card.dataset.scoreId ?? '', top: r.top, bottom: r.bottom };
+        }),
+        window.innerHeight,
+      );
+    let saver: ReturnType<typeof prepareOpeningPages> | null = null;
+    let lookTimer: number | null = null;
+    // Once things settle: not on every scroll step or keystroke.
+    const lookSoon = () => {
+      if (lookTimer !== null) window.clearTimeout(lookTimer);
+      lookTimer = window.setTimeout(() => {
+        lookTimer = null;
+        saver?.refresh();
+      }, 600);
+    };
+    const onVisible = () => {
+      if (!document.hidden) lookSoon();
+    };
     const t = window.setTimeout(() => {
-      stop = prepareOpeningPages(likelyNext);
+      saver = prepareOpeningPages(order);
     }, 3000);
+    const library = document.querySelector('.folio-library');
+    const cardsChanged = library ? new MutationObserver(lookSoon) : null;
+    if (library) cardsChanged?.observe(library, { childList: true, subtree: true });
+    window.addEventListener('scroll', lookSoon, { passive: true });
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.clearTimeout(t);
-      stop?.();
+      if (lookTimer !== null) window.clearTimeout(lookTimer);
+      cardsChanged?.disconnect();
+      window.removeEventListener('scroll', lookSoon);
+      document.removeEventListener('visibilitychange', onVisible);
+      saver?.stop();
     };
-  }, [ready, activeScoreId, scores]);
+  }, [ready, activeScoreId]);
 
   const handleWarmScore = useCallback((score: ScoreRecord) => {
     warmScore(score, true);

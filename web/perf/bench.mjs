@@ -13,6 +13,7 @@
 //   THROTTLE=4                  slow the CPU down this many times (a slow iPad: 4)
 //   COUNT=8                     how many scores to open
 //   WAIT=0                      seconds on the library first, while Folio saves opening pages
+//   WARMUP=0                    skip the first, separately counted open (one-time costs)
 //   REOPEN=1                    also open each score again (saved pages), then after a reload
 //   TRACE=open:2 | back:2       save a DevTools trace of opening / going back from score #2
 //   CHROME=<path>               Chrome or Chromium to use
@@ -250,6 +251,23 @@ try {
   await ev(HELPERS);
   const ids = await ev(`[...document.querySelectorAll('article[data-score-id]')].slice(0, ${COUNT}).map((a) => a.dataset.scoreId)`);
   const scrollTo = (sid) => ev(`window.scrollTo(0, document.querySelector('article[data-score-id="${sid}"]').getBoundingClientRect().top + scrollY - 300)`);
+
+  // The first open of a visit also pays one-time costs: the reader's code running for the first
+  // time, and the GPU setting up its first page drawing (a browser keeps that between visits,
+  // this new profile doesn't). It opens the library's last score, so that cost is counted
+  // apart from everyday opening. WARMUP=0 leaves it out.
+  if (process.env.WARMUP !== '0') {
+    const other = await ev(`[...document.querySelectorAll('article[data-score-id]')].slice(-1)[0]?.dataset.scoreId ?? null`);
+    if (other && !ids.includes(other)) {
+      await scrollTo(other);
+      await sleep(800);
+      const w = await ev(`__open('${other}')`);
+      log(`  first open of the visit (one-time costs): on screen ${w.shown}, picture ${w.picture}, sharp ${w.sharp} ms`);
+      await sleep(1500);
+      await ev(`document.querySelector('[aria-label="Back to Library"]').click()`);
+      await sleep(2500);
+    }
+  }
 
   const rows = [];
   for (const [i, sid] of ids.entries()) {

@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest';
+import { likelyToOpenNext, RECENT_TO_SAVE, type CardOnPage } from './savingOrder';
+
+const score = (id: string, lastOpenedAt = 0, addedAt = 0) => ({ id, lastOpenedAt, addedAt });
+const ids = (list: { id: string }[]) => list.map((s) => s.id);
+/** Cards 300px tall, one per row, the first at `from`. */
+const column = (scoreIds: string[], from = 0): CardOnPage[] =>
+  scoreIds.map((scoreId, i) => ({ scoreId, top: from + i * 300, bottom: from + i * 300 + 280 }));
+
+describe('likelyToOpenNext', () => {
+  it('puts the cards on screen first, in the library order, then the next screenful down', () => {
+    const scores = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((id) => score(id));
+    // A 1000px window: a-d on screen (d partly), e-g in the next screenful, h further down.
+    const order = likelyToOpenNext(scores, column(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']), 1000);
+    expect(ids(order).slice(0, 7)).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g']);
+  });
+
+  it('leaves out cards scrolled past or far below, unless recently opened', () => {
+    const scores = [score('old'), score('far'), score('seen'), score('recent', 5000)];
+    const cards = [
+      { scoreId: 'old', top: -900, bottom: -620 },
+      { scoreId: 'seen', top: 100, bottom: 380 },
+      { scoreId: 'far', top: 2500, bottom: 2780 },
+      { scoreId: 'recent', top: 5000, bottom: 5280 },
+    ];
+    const order = likelyToOpenNext(scores, cards, 1000);
+    expect(ids(order)[0]).toBe('seen');
+    expect(ids(order)[1]).toBe('recent');
+  });
+
+  it('then the scores opened or added most recently, each score once', () => {
+    const scores = [score('a', 10), score('b', 0, 30), score('c', 20), score('d', 0, 5)];
+    const order = likelyToOpenNext(scores, column(['c']), 1000);
+    expect(ids(order)).toEqual(['c', 'b', 'a', 'd']);
+  });
+
+  it('keeps to the most recent few when no card is drawn (zero height) or the library is hidden', () => {
+    const scores = Array.from({ length: RECENT_TO_SAVE + 10 }, (_, i) => score(`s${i}`, i));
+    const cards = scores.map((s) => ({ scoreId: s.id, top: 0, bottom: 0 }));
+    const order = likelyToOpenNext(scores, cards, 1000);
+    expect(order).toHaveLength(RECENT_TO_SAVE);
+    expect(order[0].id).toBe(`s${RECENT_TO_SAVE + 9}`);
+  });
+
+  it('ignores cards for scores it does not know', () => {
+    expect(ids(likelyToOpenNext([score('a')], column(['gone', 'a']), 1000))).toEqual(['a']);
+  });
+});

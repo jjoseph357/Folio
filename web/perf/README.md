@@ -35,6 +35,7 @@ Settings are environment variables:
 | `THROTTLE` | `1` | slows the CPU down this many times; `4` is about a slow iPad |
 | `COUNT` | `8` | how many scores to open (the first ones by title) |
 | `WAIT` | `0` | seconds to stay on the library first, while Folio saves each score's opening pages in the background |
+| `WARMUP` | on | `0` skips the warm-up: by default one score (the library's last) is opened first and reported on its own line |
 | `REOPEN` | off | also opens each score again in the same visit, then after a reload (saved pages) |
 | `TRACE` | off | `open:2` or `back:2` saves a DevTools trace of opening, or of going back from, score #2 (counting from 0) |
 | `CHROME` | found | the Chrome or Chromium to use |
@@ -45,6 +46,7 @@ Settings are environment variables:
 All times are in milliseconds from the tap.
 
 - **open: on screen / picture / sharp**: the reader appears, every page shows a picture (saved or drawn), and every page is drawn at full size. The first line says how many pages are saved. A score with nothing saved yet (just imported) shows its picture only once it is drawn, so use `WAIT` or `REOPEN` to measure everyday opening.
+- **first open of the visit**: the warm-up open. It also pays one-time costs: the reader's code running for the first time, and the GPU setting up its first page drawing (about 150–250 ms here). A browser keeps the GPU part between visits, but the benchmark's new profile doesn't, so this line is counted apart from the others.
 - **turns every 0.7 s**: a player's pace. *moved* is when the new page number was on screen, *picture* when its picture showed, *sharp* when it was drawn at full size, and *longest frame* the longest gap between frames during the turn. The longest frame should stay at or under 33 ms.
 - **turns every 0.12 s**: someone paging through quickly. Pictures may lag here, but frames must not.
 - **back**: when the library was on screen, the first frame gaps, and any main-thread tasks over 50 ms (there should be none).

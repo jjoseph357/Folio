@@ -193,62 +193,105 @@ function idlePause(): Promise<void> {
   });
 }
 
+/** Pages a background save draws at once: the reader keeps the other drawing workers. */
+const SAVE_PAGES_AT_ONCE = 2;
+
+export interface OpeningPagesSaver {
+  /** The order may have changed (the library scrolled, scores came or went): look again. */
+  refresh(): void;
+  /** A score is opening, or the library is gone: stop, mid-page if need be. */
+  stop(): void;
+}
+
 /**
  * Draws and saves the opening pages of scores that have none saved: ones that came by
  * sync or from a library backup, or whose saved pages are from an older version. Done
  * once per score, one score at a time while the app sits idle on the library, so the
- * first open of each is as instant as every later one. Returns a stop function.
+ * first open of each is as instant as every later one.
+ *
+ * `order` gives the scores most likely to be opened next, first; it is asked again after
+ * each score, so what is on screen now comes next without stopping the page being drawn.
  */
-export function prepareOpeningPages(scores: ScoreRecord[]): () => void {
+export function prepareOpeningPages(order: () => ScoreRecord[]): OpeningPagesSaver {
   let stopped = false;
+  let running = false;
   let drawing: PdfRenderEngine | null = null;
-  void (async () => {
-    for (const score of scores) {
-      if (stopped || document.hidden) return;
+
+  const nextScore = async (): Promise<{ score: ScoreRecord; pages: number[] } | null> => {
+    for (const score of order()) {
+      if (stopped) return null;
       if (preparedThisVisit.has(score.id) || pool.has(score.id) || score.pageCount < 1) continue;
       preparedThisVisit.add(score.id);
       const pages = landingPagesFor(score.pageCount, score.layout, score.lastCursor);
       const saved = await Promise.all(pages.map((p) => hasCachedPageRecord(score.id, p)));
-      if (saved.every(Boolean)) continue;
-      await idlePause();
-      if (stopped || document.hidden) {
-        preparedThisVisit.delete(score.id);
-        return;
-      }
-      const bytes = await getScorePdf(score.id).catch(() => null);
-      if (!bytes || stopped) continue;
-      const engine = new PdfRenderEngine(score.id);
-      // Waits behind every page the reader wants, in the shared drawing workers.
-      engine.background = true;
-      drawing = engine;
-      try {
-        await engine.ensureLoaded(bytes);
-        engine.setLandingPages(pages);
-        const safeLayout = {
-          ...score.layout,
-          flipStep: clampFlipStep(score.layout.pagesPerView, score.layout.flipStep),
-        };
-        const shownCount = visibleSpread(score.pageCount, safeLayout, score.lastCursor).slots.length;
-        const fitW = estimateStageFitWidth(score, shownCount);
-        engine.drawForPagesOnScreen(shownCount);
-        for (const p of pages) {
-          if (stopped) break;
-          await engine.renderPage(p, fitW, 'prefetch');
-        }
-        if (stopped) preparedThisVisit.delete(score.id);
-        else await engine.saveLandingPages();
-      } catch {
-        // Left for the reader to draw when the score is opened, or for next time
-        if (stopped) preparedThisVisit.delete(score.id);
-      } finally {
-        drawing = null;
-        engine.destroy();
-      }
+      if (!saved.every(Boolean)) return { score, pages };
     }
-  })();
-  return () => {
-    stopped = true;
-    // A score is opening: stop this page mid-draw so it has the PDF worker to itself.
-    drawing?.destroy();
+    return null;
+  };
+
+  const run = async () => {
+    running = true;
+    try {
+      while (!stopped && !document.hidden) {
+        const next = await nextScore();
+        if (!next) return;
+        const { score, pages } = next;
+        await idlePause();
+        if (stopped || document.hidden) {
+          preparedThisVisit.delete(score.id);
+          return;
+        }
+        const bytes = await getScorePdf(score.id).catch(() => null);
+        if (!bytes || stopped) {
+          if (stopped) preparedThisVisit.delete(score.id);
+          continue;
+        }
+        const engine = new PdfRenderEngine(score.id);
+        // Waits behind every page the reader wants, in the shared drawing workers.
+        engine.background = true;
+        drawing = engine;
+        try {
+          await engine.ensureLoaded(bytes);
+          engine.setLandingPages(pages);
+          const safeLayout = {
+            ...score.layout,
+            flipStep: clampFlipStep(score.layout.pagesPerView, score.layout.flipStep),
+          };
+          const shownCount = visibleSpread(score.pageCount, safeLayout, score.lastCursor).slots.length;
+          const fitW = estimateStageFitWidth(score, shownCount);
+          engine.drawForPagesOnScreen(shownCount);
+          const left = [...pages];
+          await Promise.all(
+            Array.from({ length: Math.min(SAVE_PAGES_AT_ONCE, left.length) }, async () => {
+              for (let p = left.shift(); p !== undefined && !stopped; p = left.shift()) {
+                await engine.renderPage(p, fitW, 'prefetch');
+              }
+            }),
+          );
+          if (stopped) preparedThisVisit.delete(score.id);
+          else await engine.saveLandingPages();
+        } catch {
+          // Left for the reader to draw when the score is opened, or for next time
+          if (stopped) preparedThisVisit.delete(score.id);
+        } finally {
+          drawing = null;
+          engine.destroy();
+        }
+      }
+    } finally {
+      running = false;
+    }
+  };
+
+  void run();
+  return {
+    refresh: () => {
+      if (!stopped && !running) void run();
+    },
+    stop: () => {
+      stopped = true;
+      // A score is opening: stop this page mid-draw so it has the drawing workers to itself.
+      drawing?.destroy();
+    },
   };
 }
