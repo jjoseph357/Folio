@@ -76,6 +76,23 @@ function whenIdle(fn: () => void, timeout: number): void {
 }
 
 /**
+ * Most PDF.js workers one score may decode with at once: one per page on screen, up to
+ * the cores this device has to spare.
+ */
+function maxDecoders(): number {
+  const cores = navigator.hardwareConcurrency || 4;
+  return Math.max(1, Math.min(4, cores - 1));
+}
+
+/** An extra copy of the PDF in its own PDF.js worker, so pages side by side decode at once. */
+interface DecoderLane {
+  doc: PDFDocumentProxy | null;
+  /** Resolves once the copy is loaded (null if it failed or was let go). */
+  ready: Promise<PDFDocumentProxy | null>;
+  busy: number;
+}
+
+/**
  * Widest page picture worth saving to disk: a normal-size page, not a zoomed one.
  * Wide enough for a full-height page on an iPad Pro or a 1440p screen.
  */
@@ -278,20 +295,31 @@ export function computeClampedPixelSize(
   return { width, height };
 }
 
+let readerPagesOnScreen = 1;
+
+/** How many pages the reader shows side by side (ReaderView sets it as it draws). */
+export function setReaderPagesOnScreen(count: number): void {
+  readerPagesOnScreen = Math.max(1, Math.round(count) || 1);
+}
+
 /**
  * Computes crisp physical pixel dimensions for a reader PDF page without sacrificing speed:
  * - Supersamples 1x desktop monitors to 2x (matching the ink renderer), and never draws
  *   below the screen's own resolution at any zoom
- * - Enforces a 1360px width floor so 2-up / 3-up views keep fine 0.5pt staff lines and lyrics sharp
+ * - Draws at least 1360px of page width per screen, for fine 0.5pt staff lines and lyrics.
+ *   Pages side by side share it by area (4 pages: 680px each), so a screen of 2, 3 or 4
+ *   pages is as much drawing as a screen of one and opens as fast
  * - Stays strictly within the 12 MP iOS/iPadOS canvas ceiling
  */
 export function computeReaderPdfPixelSize(
   cssWidth: number,
   aspectRatio: number,
+  pagesOnScreen = readerPagesOnScreen,
 ): { width: number; height: number } {
   // Never below the screen's own pixel density (3x phones included), and at least 2x.
   const effectiveDpr = Math.max(window.devicePixelRatio || 1, 2);
-  const targetCss = Math.max(cssWidth, 1360 / effectiveDpr);
+  const floorPx = 1360 / Math.sqrt(Math.max(1, pagesOnScreen));
+  const targetCss = Math.max(cssWidth, floorPx / effectiveDpr);
   return computeClampedPixelSize(targetCss, aspectRatio, effectiveDpr, 3800, 12_000_000);
 }
 
@@ -300,7 +328,7 @@ export function computeReaderPdfPixelSize(
  * - Zero-copy GPU ImageBitmap caching (24-page RAM LRU)
  * - Persistent IndexedDB disk page cache (instant 3-8ms cold opens & jumps!)
  * - Exact fit-width cache key matching (zero double-renders between prefetch & PageCanvas)
- * - Concurrent priority prefetching (next/prev spreads decode 2-at-a-time)
+ * - Pages side by side decode at once, each in its own PDF.js worker (setParallelPages)
  */
 export class PdfRenderEngine {
   readonly scoreId: string | null;
@@ -327,6 +355,13 @@ export class PdfRenderEngine {
   /** The pages this score opens on, the only ones saved to disk (see setLandingPages). */
   private landingPages: number[] | null = null;
   private landingTimer: number | null = null;
+  /** The PDF's bytes, for the extra decoders (the engine pool holds them anyway). */
+  private bytes: Uint8Array | null = null;
+  /** Pages being drawn on the main document's worker. */
+  private mainBusy = 0;
+  /** Extra decoders, one per page on screen beyond the first (see setParallelPages). */
+  private lanes: DecoderLane[] = [];
+  private laneTarget = 1;
   private destroyed = false;
 
   constructor(scoreId: string | null = null) {
@@ -345,6 +380,9 @@ export class PdfRenderEngine {
     if (this.destroyed) throw new Error('Engine destroyed');
     if (this.doc) return this.doc.numPages;
     if (this.loadPromise) return this.loadPromise;
+    this.bytes = pdfBytes;
+    // Started alongside the main document, so they are ready when it is.
+    this.spawnLanes();
 
     const promise = (async () => {
       const task = pdfjsLib.getDocument({
@@ -384,7 +422,14 @@ export class PdfRenderEngine {
 
   private desiredPixelWidth(targetCssWidth: number, pageNumber?: number): number {
     const aspect = pageNumber !== undefined ? this.getCachedAspect(pageNumber) : 612 / 792;
-    return computeReaderPdfPixelSize(targetCssWidth, aspect).width;
+    return computeReaderPdfPixelSize(targetCssWidth, aspect, this.drawnFor ?? undefined).width;
+  }
+
+  /** Pages on screen to size pictures for, when not the open reader's (see prepareOpeningPages). */
+  private drawnFor: number | null = null;
+
+  drawForPagesOnScreen(count: number): void {
+    this.drawnFor = Math.max(1, count);
   }
 
   private isClosedBitmap(bmp: ImageBitmap | HTMLCanvasElement): boolean {
@@ -879,9 +924,11 @@ export class PdfRenderEngine {
     keepAlive: number[],
     targetCssWidth: number,
     maxCssHeight = Number.POSITIVE_INFINITY,
+    shownCount = 1,
   ): void {
     if (this.destroyed) return;
     const gen = ++this.prefetchGeneration;
+    const shown = Math.max(1, shownCount);
     const keepSet = new Set(keepAlive);
 
     const maxEntries = Math.max(keepAlive.length + 8, 24);
@@ -909,7 +956,14 @@ export class PdfRenderEngine {
     // 1. Immediately hydrate all queued pages that are already in IndexedDB disk cache (~5ms total)
     const runPrefetch = async () => {
       if (this.scoreId) {
-        await this.hydratePagesFromDisk(queue.slice(0, 8));
+        // The pages on screen first, so their saved pictures aren't decoded alongside the
+        // next spread's; then the next and previous spreads.
+        const onScreen = new Set(pagesByPriority.slice(0, shown));
+        await this.hydratePagesFromDisk(queue.filter((p) => onScreen.has(p)));
+        if (this.destroyed || gen !== this.prefetchGeneration) return;
+        await this.hydratePagesFromDisk(
+          queue.filter((p) => !onScreen.has(p)).slice(0, Math.max(8, 3 * shown)),
+        );
       }
       if (this.destroyed || gen !== this.prefetchGeneration) return;
       if (!this.doc) {
@@ -935,11 +989,17 @@ export class PdfRenderEngine {
       // at a time, each only once the pages on screen are drawn. PDF.js decodes in one
       // worker, so drawing the next page alongside the one being read only slows that one
       // down; one after the other, the page on screen sharpens first and the next follows.
-      const hot = remaining.slice(0, 4);
-      for (const p of hot) {
+      // With several pages on screen, the next spread is drawn as many at a time as there
+      // are decoders (setParallelPages), so it is ready as soon as the one on screen.
+      const hot = remaining.slice(0, Math.max(4, 3 * shown));
+      for (let i = 0; i < hot.length; ) {
         await this.whenShownPagesDrawn();
         if (this.destroyed || gen !== this.prefetchGeneration) return;
-        await this.renderPage(p, fitWidthFor(p), 'prefetch').catch(() => undefined);
+        const batch = hot.slice(i, i + this.decoderCount());
+        i += batch.length;
+        await Promise.all(
+          batch.map((p) => this.renderPage(p, fitWidthFor(p), 'prefetch').catch(() => undefined)),
+        );
       }
 
       // 3. Render deeper lookahead pages gently during idle windows to protect battery
@@ -1001,6 +1061,10 @@ export class PdfRenderEngine {
       this.doc.destroy().catch(() => undefined);
       this.doc = null;
     }
+    for (const lane of this.lanes) lane.doc?.destroy().catch(() => undefined);
+    this.lanes = [];
+    this.mainBusy = 0;
+    this.bytes = null;
   }
 
   private disposeBitmap(bmp: ImageBitmap | HTMLCanvasElement): void {
@@ -1182,20 +1246,112 @@ export class PdfRenderEngine {
     for (const resolve of waiters) resolve();
   }
 
+  /**
+   * How many pages are on screen at once. With more than one, each gets its own PDF.js
+   * worker (up to the device's spare cores), so 2, 3 or 4 pages side by side decode in
+   * the time of one instead of one after another. Back to 1 when the score closes: the
+   * extra workers are let go as soon as they finish what they are drawing.
+   */
+  setParallelPages(count: number): void {
+    if (this.destroyed) return;
+    this.laneTarget = Math.max(1, Math.min(Math.round(count) || 1, maxDecoders()));
+    this.spawnLanes();
+    this.trimLanes();
+  }
+
+  private spawnLanes(): void {
+    const bytes = this.bytes;
+    if (!bytes || this.destroyed) return;
+    while (1 + this.lanes.length < this.laneTarget) {
+      const lane: DecoderLane = { doc: null, ready: Promise.resolve(null), busy: 0 };
+      this.lanes.push(lane);
+      lane.ready = pdfjsLib
+        .getDocument({ ...PDFJS_DOC_OPTIONS, data: bytes.slice() })
+        .promise.then((doc) => {
+          if (this.destroyed || !this.lanes.includes(lane)) {
+            doc.destroy().catch(() => undefined);
+            return null;
+          }
+          lane.doc = doc;
+          return doc;
+        })
+        .catch(() => {
+          this.lanes = this.lanes.filter((l) => l !== lane);
+          return null;
+        });
+    }
+  }
+
+  /** Decoders ready to draw: the main document's worker and the extra ones loaded. */
+  private decoderCount(): number {
+    return 1 + this.lanes.filter((l) => l.doc).length;
+  }
+
+  /** Lets go of decoders beyond what the screen needs, once they are idle. */
+  private trimLanes(): void {
+    while (1 + this.lanes.length > this.laneTarget) {
+      const idle = this.lanes.findLast((l) => l.busy === 0);
+      if (!idle) return;
+      this.lanes = this.lanes.filter((l) => l !== idle);
+      idle.doc?.destroy().catch(() => undefined);
+    }
+  }
+
+  /**
+   * The least busy decoder, reserved: the main document unless an extra one is freer. An
+   * idle extra one still loading (it started with the main one, so it is nearly ready) is
+   * worth waiting for rather than queueing behind a page already decoding.
+   */
+  private async takeDecoder(): Promise<{ doc: PDFDocumentProxy; lane: DecoderLane | null }> {
+    let best: DecoderLane | null = null;
+    for (const lane of this.lanes) {
+      if (lane.busy < (best?.busy ?? this.mainBusy)) best = lane;
+    }
+    if (best) {
+      best.busy++;
+      const doc = best.doc ?? (await best.ready);
+      if (doc && !this.destroyed) return { doc, lane: best };
+      best.busy--;
+    }
+    if (!this.doc) throw new Error('PDF document not loaded');
+    this.mainBusy++;
+    return { doc: this.doc, lane: null };
+  }
+
   private async rasterizePage(
     pageNumber: number,
     targetCssWidth: number,
     key: string,
   ): Promise<RenderedPage> {
     if (!this.doc) throw new Error('PDF document not loaded');
-    const page = await this.doc.getPage(pageNumber);
+    const decoder = await this.takeDecoder();
+    try {
+      return await this.rasterizeWith(decoder.doc, pageNumber, targetCssWidth, key);
+    } finally {
+      if (decoder.lane) decoder.lane.busy--;
+      else this.mainBusy--;
+      this.trimLanes();
+    }
+  }
+
+  private async rasterizeWith(
+    doc: PDFDocumentProxy,
+    pageNumber: number,
+    targetCssWidth: number,
+    key: string,
+  ): Promise<RenderedPage> {
+    const page = await doc.getPage(pageNumber);
     // Everyone who wanted this resolution gave up while the page was loading
     if (!this.renderWaiters.has(key)) throw renderCancelled();
     const baseVp = page.getViewport({ scale: 1 });
     const aspectRatio = baseVp.width / Math.max(1, baseVp.height);
     this.pageAspects.set(pageNumber, aspectRatio);
 
-    const { width: desiredPx } = computeReaderPdfPixelSize(targetCssWidth, aspectRatio);
+    const { width: desiredPx } = computeReaderPdfPixelSize(
+      targetCssWidth,
+      aspectRatio,
+      this.drawnFor ?? undefined,
+    );
     const scale = desiredPx / Math.max(1, baseVp.width);
     const vp = page.getViewport({ scale });
 

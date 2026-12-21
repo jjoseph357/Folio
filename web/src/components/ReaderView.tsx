@@ -32,6 +32,7 @@ import {
   landingPagesFor,
   releasePinnedScore,
 } from '../engine/enginePool';
+import { setReaderPagesOnScreen } from '../engine/pdfRenderer';
 import {
   computePrefetchPlan,
   resolveJump,
@@ -730,6 +731,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   }, []);
 
   const visibleCount = Math.max(1, spread.slots.length);
+  // Before the pages draw: they size their pictures by how many share the screen.
+  setReaderPagesOnScreen(visibleCount);
+  // One PDF.js worker per page on screen, so 2, 3 or 4 pages sharpen as fast as one.
+  useLayoutEffect(() => {
+    engine.setParallelPages(visibleCount);
+  }, [engine, visibleCount]);
+  useLayoutEffect(() => () => engine.setParallelPages(1), [engine]);
   const gapPx = 0;
   const padX = focusMode ? 8 : visibleCount > 1 ? 16 : 24;
   const padY = focusMode ? 12 : 132;
@@ -760,6 +768,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         plan.keepAlive,
         pageTargetW,
         pageMaxH,
+        visibleCount,
       );
       // Where the score will open next time: kept on disk so that open is instant.
       engine.setLandingPages(landingPagesFor(score.pageCount, safeLayout, spread.cursor));
@@ -774,6 +783,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     score.jumpMarkers,
     pageTargetW,
     pageMaxH,
+    visibleCount,
   ]);
 
   // Half-page turns (one setting for every score, used with 1 page on screen): a turn

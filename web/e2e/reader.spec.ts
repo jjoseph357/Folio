@@ -9,6 +9,7 @@ import {
   fingerDrag,
   importAndOpen,
   line,
+  makeScorePdf,
   openFirstScore,
   pageBox,
   penStroke,
@@ -343,5 +344,48 @@ test.describe('auto-scroll', () => {
     await expect.poll(() => shown(page)).toEqual({ pages: expect.any(Array), top: 2, bottom: 1 });
     await page.clock.runFor(1500);
     await expect.poll(() => shown(page)).toEqual({ pages: [2], top: null, bottom: null });
+  });
+});
+
+test.describe('the library under the reader', () => {
+  test.use({ viewport: { width: 760, height: 520 } });
+
+  test('a score opens at the top with the library scrolled down, the search box let go, and back finds the same spot', async ({ page }) => {
+    await page.goto('./');
+    const dialog = page.getByRole('dialog', { name: 'Import Sheet Music' });
+    await page.getByRole('button', { name: 'Import PDFs or Images' }).or(dialog).first().waitFor();
+    if (!(await dialog.isVisible())) await page.getByRole('button', { name: 'Import PDFs or Images' }).click();
+    await dialog.locator('input[type=file]').setInputFiles(
+      Array.from({ length: 14 }, (_, i) => ({
+        name: `Etude ${String(i + 1).padStart(2, '0')}.pdf`,
+        mimeType: 'application/pdf',
+        buffer: makeScorePdf(3),
+      })),
+    );
+    await dialog.getByRole('button', { name: 'Import 14 Scores' }).click();
+    await expect(page.locator('article[data-score-id]')).toHaveCount(14, { timeout: 60_000 });
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => (d as HTMLDialogElement).close()));
+
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const libraryY = await page.evaluate(() => window.scrollY);
+    expect(libraryY).toBeGreaterThan(200);
+    const search = page.locator('input[aria-label="Search library"]:visible').first();
+    await search.focus();
+
+    // As on iPad Safari, the tap leaves focus (and the keyboard) on the search box.
+    await page.locator('article[data-score-id]').last().locator('> button').first().dispatchEvent('click');
+    await page.locator('[data-page]').first().waitFor();
+    const reader = await page.evaluate(() => ({
+      y: window.scrollY,
+      typing: document.activeElement instanceof HTMLInputElement,
+      backTop: document.querySelector('[aria-label="Back to Library"]')!.getBoundingClientRect().top,
+    }));
+    expect(reader).toEqual({ y: 0, typing: false, backTop: expect.any(Number) });
+    expect(reader.backTop).toBeGreaterThanOrEqual(0);
+    expect(reader.backTop).toBeLessThan(80);
+
+    await page.locator('[aria-label="Back to Library"]').click();
+    await page.locator('[data-page]').first().waitFor({ state: 'detached' });
+    expect(Math.abs((await page.evaluate(() => window.scrollY)) - libraryY)).toBeLessThanOrEqual(2);
   });
 });

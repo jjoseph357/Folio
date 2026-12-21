@@ -226,6 +226,7 @@ export function prepareOpeningPages(scores: ScoreRecord[]): () => void {
         };
         const shownCount = visibleSpread(score.pageCount, safeLayout, score.lastCursor).slots.length;
         const fitW = estimateStageFitWidth(score, shownCount);
+        engine.drawForPagesOnScreen(shownCount);
         for (const p of pages) {
           if (stopped) break;
           await engine.renderPage(p, fitW, 'prefetch');

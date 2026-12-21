@@ -1304,11 +1304,36 @@ export const App: React.FC = () => {
 
   // The page under an open score holds still: its scroll is the library's spot.
   const covering = imslpPreview !== null || (activeScoreId !== null && scores.some((s) => s.id === activeScoreId));
+  // The page itself sits at the top while a score is open, and goes back to the library's
+  // spot before the library is drawn again. Left scrolled down to the library's spot, iPad
+  // Safari could show the score shifted up by that much (the pen toolbar at the top of the
+  // screen, the score's top out of reach), above all with the keyboard still up from a
+  // search: a tap on a result doesn't put it away. LibraryView has saved its spot by now
+  // (its layout effect's cleanup runs before this one).
   useLayoutEffect(() => {
     if (!covering) return;
     const root = document.documentElement;
+    const libraryY = window.scrollY;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused !== document.body) focused.blur();
     root.classList.add('folio-reading');
-    return () => root.classList.remove('folio-reading');
+    if (libraryY !== 0) window.scrollTo(0, 0);
+    // Safari may still move the page by itself (the keyboard going away): put it back,
+    // unless someone is typing in the reader, where it is bringing the field into view.
+    const keepTop = () => {
+      if (window.scrollY === 0) return;
+      const el = document.activeElement;
+      if (el instanceof HTMLElement && (el.isContentEditable || el.matches('input, textarea, select'))) return;
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener('scroll', keepTop, { passive: true });
+    window.visualViewport?.addEventListener('resize', keepTop);
+    return () => {
+      window.removeEventListener('scroll', keepTop);
+      window.visualViewport?.removeEventListener('resize', keepTop);
+      root.classList.remove('folio-reading');
+      if (libraryY !== 0) window.scrollTo(0, libraryY);
+    };
   }, [covering]);
 
   if (bootError) {
