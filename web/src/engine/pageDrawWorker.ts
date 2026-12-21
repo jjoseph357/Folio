@@ -1,0 +1,252 @@
+/// <reference lib="webworker" />
+/**
+ * Draws score pages off the main thread. PDF.js runs whole inside this worker (reading the
+ * file and painting it onto an OffscreenCanvas), so a page being drawn never holds up a
+ * frame, a tap or a page turn, and several workers draw pages side by side at once.
+ * The finished picture goes back as an ImageBitmap, handed over without a copy.
+ */
+import { readerPixelSize } from './pixelSize';
+
+type PdfjsModule = typeof import('pdfjs-dist');
+type PdfDoc = Awaited<ReturnType<PdfjsModule['getDocument']>['promise']>;
+
+export type DrawSize =
+  | { kind: 'reader'; cssWidth: number; dpr: number; pagesOnScreen: number }
+  | { kind: 'exact'; pxWidth: number };
+
+export type ToDrawWorker =
+  | { t: 'init'; options: Record<string, unknown>; workerSrc: string }
+  | { t: 'open'; doc: string; bytes: Uint8Array }
+  | { t: 'draw'; req: number; doc: string; page: number; size: DrawSize }
+  | { t: 'encode'; req: number; bitmap: ImageBitmap; type: string; quality: number }
+  | { t: 'cancel'; req: number }
+  | { t: 'close'; doc: string };
+
+export type FromDrawWorker =
+  | { t: 'ready'; ok: boolean }
+  | { t: 'opened'; doc: string; numPages: number }
+  | { t: 'openFailed'; doc: string; message: string }
+  | {
+      t: 'drawn';
+      req: number;
+      bitmap: ImageBitmap;
+      width: number;
+      height: number;
+      aspectRatio: number;
+    }
+  | { t: 'encoded'; req: number; blob: Blob | null }
+  | { t: 'failed'; req: number; cancelled: boolean; message: string };
+
+const scope = self as unknown as DedicatedWorkerGlobalScope;
+const realPostMessage = scope.postMessage.bind(scope);
+const post = (msg: FromDrawWorker, transfer: Transferable[] = []) => realPostMessage(msg, transfer);
+
+let pdfjs: PdfjsModule | null = null;
+let docOptions: Record<string, unknown> = {};
+const docs = new Map<string, Promise<PdfDoc>>();
+const cancelled = new Set<number>();
+/** Draws begun and not yet answered (a cancel for any other is too late, and is dropped). */
+const live = new Set<number>();
+const running = new Map<number, { cancel(): void }>();
+
+/** A canvas maker for PDF.js's own scratch canvases (patterns, masks), with no document. */
+class OffscreenCanvasFactory {
+  create(width: number, height: number) {
+    const canvas = new OffscreenCanvas(Math.max(1, width), Math.max(1, height));
+    return { canvas, context: canvas.getContext('2d', { willReadFrequently: true }) };
+  }
+  reset(pair: { canvas: OffscreenCanvas }, width: number, height: number) {
+    pair.canvas.width = Math.max(1, width);
+    pair.canvas.height = Math.max(1, height);
+  }
+  destroy(pair: { canvas: OffscreenCanvas | null; context: unknown }) {
+    if (pair.canvas) {
+      pair.canvas.width = 0;
+      pair.canvas.height = 0;
+    }
+    pair.canvas = null;
+    pair.context = null;
+  }
+}
+
+/** PDF.js's no-op filter maker (transfer maps need SVG filters, which a worker has not). */
+class NoFilterFactory {
+  addFilter() {
+    return 'none';
+  }
+  addHCMFilter() {
+    return 'none';
+  }
+  addAlphaFilter() {
+    return 'none';
+  }
+  addLuminosityFilter() {
+    return 'none';
+  }
+  addHighlightHCMFilter() {
+    return 'none';
+  }
+  destroy() {}
+}
+
+async function init(options: Record<string, unknown>, workerSrc: string): Promise<boolean> {
+  if (typeof OffscreenCanvas === 'undefined') return false;
+  const probe = new OffscreenCanvas(1, 1).getContext('2d');
+  if (!probe) return false;
+  if (typeof Worker === 'undefined') {
+    // No workers inside workers here: PDF.js's reading half runs on this thread. Imported
+    // with postMessage hidden, or it would take over this worker's messages as its own.
+    // (On a worker's global object postMessage is its own property: put back, not deleted.)
+    const own = scope as unknown as { postMessage?: unknown };
+    const realPost = own.postMessage;
+    own.postMessage = undefined;
+    try {
+      // @ts-expect-error -- PDF.js ships no types for its worker build
+      await import('pdfjs-dist/build/pdf.worker.min.mjs');
+    } finally {
+      own.postMessage = realPost;
+    }
+  }
+  pdfjs = await import('pdfjs-dist');
+  // Otherwise it reads in a worker of its own, as on the page: the next part of a page is
+  // read while this thread paints the last, rather than one after the other.
+  pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
+  const fonts = (scope as unknown as { fonts?: FontFaceSet }).fonts;
+  docOptions = {
+    ...options,
+    useWorkerFetch: true,
+    // Decoded scans stay plain pixels in memory, ready for the in-memory canvas below. (As
+    // pictures on the graphics chip, every one would have to be read back to be drawn.)
+    isOffscreenCanvasSupported: false,
+    CanvasFactory: OffscreenCanvasFactory,
+    FilterFactory: NoFilterFactory,
+    // Embedded fonts load into this worker's own font set; without one, glyphs are drawn
+    // as outlines, which looks the same.
+    ...(fonts ? { ownerDocument: { fonts } } : { disableFontFace: true }),
+  };
+  return true;
+}
+
+let ready: Promise<boolean> = Promise.resolve(false);
+
+async function draw(req: number, docId: string, pageNumber: number, size: DrawSize): Promise<void> {
+  const doc = await docs.get(docId);
+  if (!doc) throw new Error('Document not open');
+  if (cancelled.has(req)) throw cancelError();
+  const page = await doc.getPage(pageNumber);
+  try {
+    if (cancelled.has(req)) throw cancelError();
+    const base = page.getViewport({ scale: 1 });
+    const aspectRatio = base.width / Math.max(1, base.height);
+    const pxWidth =
+      size.kind === 'exact'
+        ? size.pxWidth
+        : readerPixelSize(size.cssWidth, aspectRatio, size.dpr, size.pagesOnScreen).width;
+    const vp = page.getViewport({ scale: pxWidth / Math.max(1, base.width) });
+    const canvas = new OffscreenCanvas(Math.max(1, Math.round(vp.width)), Math.max(1, Math.round(vp.height)));
+    // Drawn on the graphics chip, like a page canvas: scans are shrunk there, and the
+    // finished picture stays there, ready for the screen with no copy.
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('Canvas 2D context unavailable');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const task = page.render({
+      canvas: canvas as unknown as HTMLCanvasElement,
+      canvasContext: ctx as unknown as CanvasRenderingContext2D,
+      viewport: vp,
+    });
+    running.set(req, task);
+    try {
+      await task.promise;
+    } finally {
+      running.delete(req);
+    }
+    const bitmap = canvas.transferToImageBitmap();
+    post(
+      { t: 'drawn', req, bitmap, width: bitmap.width, height: bitmap.height, aspectRatio },
+      [bitmap],
+    );
+  } finally {
+    page.cleanup();
+  }
+}
+
+/** A picture to a file (a page to save, a thumbnail): the encoding off the main thread. */
+async function encode(req: number, bitmap: ImageBitmap, type: string, quality: number): Promise<void> {
+  try {
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+    if (!ctx) throw new Error('Canvas 2D context unavailable');
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const blob = await canvas.convertToBlob({ type, quality });
+    canvas.width = 0;
+    canvas.height = 0;
+    post({ t: 'encoded', req, blob });
+  } catch {
+    bitmap.close();
+    post({ t: 'encoded', req, blob: null });
+  }
+}
+
+function cancelError(): Error {
+  const err = new Error('Rendering cancelled');
+  err.name = 'RenderingCancelledException';
+  return err;
+}
+
+scope.onmessage = (event: MessageEvent<ToDrawWorker>) => {
+  const msg = event.data;
+  // PDF.js's own messages (it shares this thread) are not ours.
+  if (!msg || typeof msg !== 'object' || !('t' in msg)) return;
+  switch (msg.t) {
+    case 'init':
+      ready = init(msg.options, msg.workerSrc).catch(() => false);
+      ready.then((ok) => post({ t: 'ready', ok }));
+      return;
+    case 'open': {
+      const opening = ready.then((ok) => {
+        if (!ok || !pdfjs) throw new Error('Drawing worker unavailable');
+        return pdfjs.getDocument({ ...docOptions, data: msg.bytes }).promise;
+      });
+      docs.set(msg.doc, opening);
+      opening.then(
+        (doc) => post({ t: 'opened', doc: msg.doc, numPages: doc.numPages }),
+        (err: unknown) => {
+          docs.delete(msg.doc);
+          post({ t: 'openFailed', doc: msg.doc, message: String((err as Error)?.message ?? err) });
+        },
+      );
+      return;
+    }
+    case 'draw':
+      live.add(msg.req);
+      draw(msg.req, msg.doc, msg.page, msg.size).catch((err: unknown) => {
+        const e = err as Error;
+        post({
+          t: 'failed',
+          req: msg.req,
+          cancelled: cancelled.has(msg.req) || e?.name === 'RenderingCancelledException',
+          message: String(e?.message ?? err),
+        });
+      }).finally(() => {
+        live.delete(msg.req);
+        cancelled.delete(msg.req);
+      });
+      return;
+    case 'encode':
+      void encode(msg.req, msg.bitmap, msg.type, msg.quality);
+      return;
+    case 'cancel':
+      if (!live.has(msg.req)) return;
+      cancelled.add(msg.req);
+      running.get(msg.req)?.cancel();
+      return;
+    case 'close': {
+      const doc = docs.get(msg.doc);
+      docs.delete(msg.doc);
+      doc?.then((d) => d.destroy()).catch(() => undefined);
+      return;
+    }
+  }
+};

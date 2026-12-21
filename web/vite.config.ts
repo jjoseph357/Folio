@@ -16,6 +16,8 @@ const apiProxy = {
 
 export default defineConfig({
   base: process.env.VITE_BASE_PATH || '/',
+  // The page-drawing workers load PDF.js on demand, which needs ES-module workers.
+  worker: { format: 'es' },
   plugins: [
     react(),
     tailwindcss(),
@@ -63,7 +65,9 @@ export default defineConfig({
         clientsClaim: true,
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,svg,wasm,mjs}'],
-        globIgnores: ['pdfjs/**'],
+        // assets/pdf.worker.min-*.js is the PDF reader built into the page-drawing worker, for
+        // browsers where a worker can't start its own; offline there, pages draw the old way.
+        globIgnores: ['pdfjs/**', 'assets/pdf.worker.min-*.js'],
         navigateFallbackDenylist: [/\/api\//, /\/ws/, /\/pdfjs\//, /\/privacy\.html$/, /\/terms\.html$/],
         runtimeCaching: [
           {

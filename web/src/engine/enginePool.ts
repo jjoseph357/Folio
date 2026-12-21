@@ -150,6 +150,8 @@ export function warmScore(score: ScoreRecord, renderIfUncached = true): void {
   const landingPages = [...new Set(spread.slots.map((s) => s.pageNumber))];
   const fitW = estimateStageFitWidth(score, landingPages.length);
 
+  // Read by as many drawing workers as pages will be on screen, so they draw side by side.
+  entry.engine.setParallelPages(landingPages.length);
   // Step 1: Instant disk-cache hydration (~3-8ms, zero PDF.js parsing needed)
   entry.engine.hydratePagesFromDisk(landingPages).catch(() => undefined);
   entry.engine.setLandingPages(landingPagesFor(score.pageCount, score.layout, score.lastCursor));
@@ -216,6 +218,8 @@ export function prepareOpeningPages(scores: ScoreRecord[]): () => void {
       const bytes = await getScorePdf(score.id).catch(() => null);
       if (!bytes || stopped) continue;
       const engine = new PdfRenderEngine(score.id);
+      // Waits behind every page the reader wants, in the shared drawing workers.
+      engine.background = true;
       drawing = engine;
       try {
         await engine.ensureLoaded(bytes);

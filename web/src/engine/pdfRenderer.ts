@@ -1,5 +1,5 @@
 import * as pdfjsLib from 'pdfjs-dist';
-import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/types/src/display/api';
+import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
 import {
   getCachedPageRecord,
   keepOnlyCachedPages,
@@ -7,6 +7,22 @@ import {
   putCachedPageRecord,
   putThumbRecord,
 } from '../storage/db';
+import {
+  closeInWorkers,
+  configurePageDrawing,
+  drawInWorker,
+  encodeInWorker,
+  maxDrawWorkers,
+  openInWorkers,
+  pageDrawingInWorkers,
+  warmDrawWorkers,
+  type DrawHandle,
+  type DrawnPicture,
+  type DrawPriority,
+} from './pageDrawPool';
+import { computeClampedPixelSize, readerPixelSize } from './pixelSize';
+
+export { computeClampedPixelSize };
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.min.mjs',
@@ -66,6 +82,17 @@ function canvasToBlobAsync(canvas: HTMLCanvasElement, quality = 0.88): Promise<B
   });
 }
 
+/** A file as a data URL, read without holding up the main thread. */
+function blobToDataUrl(blob: Blob | null): Promise<string> {
+  if (!blob) return Promise.resolve('');
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => resolve('');
+    reader.readAsDataURL(blob);
+  });
+}
+
 /** Runs `fn` when the browser is idle (Safari has no requestIdleCallback). */
 function whenIdle(fn: () => void, timeout: number): void {
   if (typeof requestIdleCallback === 'function') {
@@ -80,8 +107,7 @@ function whenIdle(fn: () => void, timeout: number): void {
  * the cores this device has to spare.
  */
 function maxDecoders(): number {
-  const cores = navigator.hardwareConcurrency || 4;
-  return Math.max(1, Math.min(4, cores - 1));
+  return maxDrawWorkers();
 }
 
 /** An extra copy of the PDF in its own PDF.js worker, so pages side by side decode at once. */
@@ -107,6 +133,11 @@ const PDFJS_DOC_OPTIONS = {
   wasmUrl: `${BASE_PREFIX}pdfjs/wasm/`,
   iccUrl: `${BASE_PREFIX}pdfjs/iccs/`,
 } as const;
+
+configurePageDrawing(PDFJS_DOC_OPTIONS);
+
+let documentsOpened = 0;
+const newDocKey = () => `doc-${++documentsOpened}`;
 
 /**
  * Bulletproof PDF.js-based inspection, high-DPI library thumbnail extractor,
@@ -271,30 +302,6 @@ export function computeFitCssWidth(
   return Math.max(180, Math.min(targetCssWidth, maxCssHeight * Math.max(0.2, aspectRatio)));
 }
 
-/**
- * Computes crisp physical pixel dimensions for a page canvas while strictly staying below
- * iOS/iPadOS Safari's 16.7 MP single-canvas limit (12 MP ceiling = ~3000×4000px razor-sharp
- * Retina detail at 350% zoom with zero blank-canvas risk).
- */
-export function computeClampedPixelSize(
-  cssWidth: number,
-  aspectRatio: number,
-  dpr: number,
-  maxWidth = 3800,
-  maxPixels = 12_000_000,
-): { width: number; height: number } {
-  const safeAspect = Math.max(0.2, aspectRatio);
-  let width = Math.max(240, Math.min(maxWidth, Math.round(cssWidth * dpr)));
-  let height = Math.max(1, Math.round(width / safeAspect));
-  const area = width * height;
-  if (area > maxPixels) {
-    const shrink = Math.sqrt(maxPixels / area);
-    width = Math.max(240, Math.floor(width * shrink));
-    height = Math.max(1, Math.floor(width / safeAspect));
-  }
-  return { width, height };
-}
-
 let readerPagesOnScreen = 1;
 
 /** How many pages the reader shows side by side (ReaderView sets it as it draws). */
@@ -317,10 +324,7 @@ export function computeReaderPdfPixelSize(
   pagesOnScreen = readerPagesOnScreen,
 ): { width: number; height: number } {
   // Never below the screen's own pixel density (3x phones included), and at least 2x.
-  const effectiveDpr = Math.max(window.devicePixelRatio || 1, 2);
-  const floorPx = 1360 / Math.sqrt(Math.max(1, pagesOnScreen));
-  const targetCss = Math.max(cssWidth, floorPx / effectiveDpr);
-  return computeClampedPixelSize(targetCss, aspectRatio, effectiveDpr, 3800, 12_000_000);
+  return readerPixelSize(cssWidth, aspectRatio, window.devicePixelRatio || 1, pagesOnScreen);
 }
 
 /**
@@ -344,10 +348,10 @@ export class PdfRenderEngine {
   private diskHydrateInFlight = new Map<number, Promise<RenderedPage | null>>();
   private diskCheckedPages = new Set<number>();
   private diskPersistedWidths = new Map<number, number>();
-  private activeRenderTasks = new Map<string, RenderTask>();
+  private activeRenderTasks = new Map<string, { cancel(): void; setPriority?(p: DrawPriority): void }>();
   private prefetchTaskKeys = new Set<string>();
   private renderWaiters = new Map<string, number>();
-  private activeThumbTasks = new Set<RenderTask>();
+  private activeThumbTasks = new Set<{ cancel(): void }>();
   private prefetchGeneration = 0;
   private pageAspects = new Map<number, number>();
   /** Calls waiting for the pages on screen to finish drawing (see whenShownPagesDrawn). */
@@ -363,24 +367,66 @@ export class PdfRenderEngine {
   private lanes: DecoderLane[] = [];
   private laneTarget = 1;
   private destroyed = false;
+  /** This file's name in the page-drawing workers (pageDrawPool.ts). */
+  private docKey = newDocKey();
+  /** Page count, once the drawing workers have read the file (they draw every page then). */
+  private workerPages = 0;
+  /**
+   * Drawing for a score not on screen (getting its opening pages ready): it waits behind
+   * every page the reader wants.
+   */
+  background = false;
 
   constructor(scoreId: string | null = null) {
     this.scoreId = scoreId;
   }
 
   get isLoaded(): boolean {
-    return this.doc !== null && !this.destroyed;
+    return this.hasDocument() && !this.destroyed;
   }
 
   /**
    * Idempotently loads the PDF document into PDF.js once.
    * Re-calling on an already-loaded or currently-loading engine returns immediately.
    */
+  private hasDocument(): boolean {
+    return this.doc !== null || this.workerPages > 0;
+  }
+
   async ensureLoaded(pdfBytes: Uint8Array): Promise<number> {
     if (this.destroyed) throw new Error('Engine destroyed');
     if (this.doc) return this.doc.numPages;
+    if (this.workerPages > 0) return this.workerPages;
     if (this.loadPromise) return this.loadPromise;
     this.bytes = pdfBytes;
+
+    if (pageDrawingInWorkers()) {
+      // The drawing workers read the file themselves (as many as pages will be on screen,
+      // all at once); nothing of it is parsed on this thread.
+      const key = this.docKey;
+      const promise = (async () => {
+        const n = await openInWorkers(key, pdfBytes, this.laneTarget);
+        if (this.destroyed || key !== this.docKey) throw new Error('Engine destroyed');
+        if (n !== null && n > 0) {
+          this.workerPages = n;
+          return n;
+        }
+        return this.loadMainDocument(pdfBytes);
+      })();
+      this.loadPromise = promise;
+      try {
+        return await promise;
+      } catch (err) {
+        this.loadPromise = null;
+        throw err;
+      }
+    }
+    return this.loadMainDocument(pdfBytes);
+  }
+
+  /** PDF.js on this page (its parsing in PDF.js's own worker): where workers can't draw. */
+  private async loadMainDocument(pdfBytes: Uint8Array): Promise<number> {
+    if (this.doc) return this.doc.numPages;
     // Started alongside the main document, so they are ready when it is.
     this.spawnLanes();
 
@@ -413,7 +459,7 @@ export class PdfRenderEngine {
   }
 
   get numPages(): number {
-    return this.doc?.numPages ?? 0;
+    return this.doc?.numPages ?? this.workerPages;
   }
 
   getCachedAspect(pageNumber: number): number {
@@ -467,10 +513,11 @@ export class PdfRenderEngine {
 
     const inRam = this.getCachedPage(pageNumber, 600);
     if (inRam) return inRam;
-    if (this.diskCheckedPages.has(pageNumber)) return null;
-
+    // A read still decoding is waited for: the page counts as checked as soon as the
+    // record is read, and a caller turned away then would draw the page all over again.
     const existing = this.diskHydrateInFlight.get(pageNumber);
     if (existing) return existing;
+    if (this.diskCheckedPages.has(pageNumber)) return null;
 
     const promise = (async (): Promise<RenderedPage | null> => {
       try {
@@ -600,7 +647,10 @@ export class PdfRenderEngine {
     }
 
     // 2. Fast disk cache hit (~3-8ms) — works even before PDF.js finishes loading!
-    if (!this.diskCheckedPages.has(pageNumber) && this.scoreId) {
+    if (
+      this.scoreId &&
+      (!this.diskCheckedPages.has(pageNumber) || this.diskHydrateInFlight.has(pageNumber))
+    ) {
       const fromDisk = await this.hydratePageFromDisk(pageNumber);
       if (fromDisk && fromDisk.width >= desiredPx * 0.9) {
         return fromDisk;
@@ -612,11 +662,11 @@ export class PdfRenderEngine {
       this.cancelBackgroundRenders(key);
     }
 
-    if (!this.doc) {
+    if (!this.hasDocument()) {
       if (this.loadPromise) {
         await this.loadPromise;
       }
-      if (!this.doc || this.destroyed) {
+      if (!this.hasDocument() || this.destroyed) {
         throw new Error('PDF document not loaded');
       }
     }
@@ -653,6 +703,7 @@ export class PdfRenderEngine {
     if (pending) {
       if (priority === 'urgent') {
         this.prefetchTaskKeys.delete(key);
+        this.activeRenderTasks.get(key)?.setPriority?.(this.background ? 2 : 0);
       }
       try {
         return await pending;
@@ -743,8 +794,13 @@ export class PdfRenderEngine {
       }
       if (this.destroyed) return '';
 
-      const commitCanvas = async (canvas: HTMLCanvasElement, pxWidth: number): Promise<string> => {
-        const blob = await canvasToBlobAsync(canvas, 0.87);
+      const commitCanvas = async (canvas: HTMLCanvasElement, pxWidth: number): Promise<string> =>
+        commitBlob(await canvasToBlobAsync(canvas, 0.87), pxWidth, canvas);
+      const commitBlob = async (
+        blob: Blob | null,
+        pxWidth: number,
+        canvas: HTMLCanvasElement | null,
+      ): Promise<string> => {
         let url = '';
         if (blob) {
           url = URL.createObjectURL(blob);
@@ -759,11 +815,13 @@ export class PdfRenderEngine {
               updatedAt: Date.now(),
             }).catch(() => undefined);
           }
-        } else {
+        } else if (canvas) {
           url = encodeCanvasThumbnail(canvas, 0.88);
         }
-        canvas.width = 0;
-        canvas.height = 0;
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
         if (!this.destroyed && url) {
           this.thumbCache.set(pageNumber, { pxWidth, url });
         }
@@ -780,6 +838,12 @@ export class PdfRenderEngine {
         }
       }
 
+      if (bestCached && !this.isClosedBitmap(bestCached.bitmap) && pageDrawingInWorkers()) {
+        const aspect = bestCached.aspectRatio || 612 / 792;
+        const h = Math.max(1, Math.round(targetPxWidth / Math.max(0.2, aspect)));
+        const blob = await this.encodeScaled(bestCached.bitmap, targetPxWidth, h, 0.87);
+        if (blob) return commitBlob(blob, targetPxWidth, null);
+      }
       if (bestCached && !this.isClosedBitmap(bestCached.bitmap)) {
         const aspect = bestCached.aspectRatio || 612 / 792;
         const canvas = document.createElement('canvas');
@@ -796,7 +860,7 @@ export class PdfRenderEngine {
         }
       }
 
-      if (!this.doc) {
+      if (!this.hasDocument()) {
         if (this.loadPromise) {
           try {
             await this.loadPromise;
@@ -807,7 +871,15 @@ export class PdfRenderEngine {
           return '';
         }
       }
-      if (!this.doc || this.destroyed) return '';
+      if (!this.hasDocument() || this.destroyed) return '';
+      if (!this.doc) {
+        const drawn = await this.drawExact(pageNumber, targetPxWidth);
+        if (!drawn || this.destroyed) {
+          drawn?.bitmap.close();
+          return '';
+        }
+        return commitBlob(await encodeInWorker(drawn.bitmap, pictureType(), 0.87), drawn.width, null);
+      }
 
       const page = await this.doc.getPage(pageNumber);
       const baseVp = page.getViewport({ scale: 1 });
@@ -870,8 +942,23 @@ export class PdfRenderEngine {
     }
     let rendered: HTMLCanvasElement | null = null;
     if (!source) {
-      if (!this.doc && this.loadPromise) await this.loadPromise.catch(() => undefined);
-      if (!this.doc || this.destroyed || pageNumber > this.doc.numPages) return '';
+      if (!this.hasDocument() && this.loadPromise) await this.loadPromise.catch(() => undefined);
+      if (!this.hasDocument() || this.destroyed || pageNumber > this.numPages) return '';
+      if (!this.doc) {
+        const drawn = await this.drawExact(pageNumber, pxWidth);
+        if (!drawn || this.destroyed) {
+          drawn?.bitmap.close();
+          return '';
+        }
+        return blobToDataUrl(await encodeInWorker(drawn.bitmap, pictureType(), 0.88));
+      }
+    }
+    if (source && pageDrawingInWorkers()) {
+      const h = Math.max(1, Math.round(pxWidth / Math.max(0.2, aspect)));
+      const blob = await this.encodeScaled(source, pxWidth, h, 0.88);
+      if (blob) return blobToDataUrl(blob);
+    }
+    if (!source && !rendered && this.doc) {
       const page = await this.doc.getPage(pageNumber);
       try {
         const base = page.getViewport({ scale: 1 });
@@ -896,9 +983,12 @@ export class PdfRenderEngine {
         page.cleanup();
       }
       if (this.destroyed) return '';
+    }
+    if (!source && rendered) {
       source = rendered;
       aspect = rendered.width / Math.max(1, rendered.height);
     }
+    if (!source) return '';
     const canvas = document.createElement('canvas');
     canvas.width = pxWidth;
     canvas.height = Math.max(1, Math.round(pxWidth / Math.max(0.2, aspect)));
@@ -966,7 +1056,7 @@ export class PdfRenderEngine {
         );
       }
       if (this.destroyed || gen !== this.prefetchGeneration) return;
-      if (!this.doc) {
+      if (!this.hasDocument()) {
         if (this.loadPromise) {
           try {
             await this.loadPromise;
@@ -992,7 +1082,27 @@ export class PdfRenderEngine {
       // With several pages on screen, the next spread is drawn as many at a time as there
       // are decoders (setParallelPages), so it is ready as soon as the one on screen.
       const hot = remaining.slice(0, Math.max(4, 3 * shown));
-      for (let i = 0; i < hot.length; ) {
+      if (!this.doc) {
+        // Drawing workers: the next spread starts at once on workers the pages on screen
+        // leave free (they still go first in line), so a turn soon after opening finds it
+        // ready. The rest wait until the pages on screen are drawn, so nothing else competes
+        // with them, then go in line together, on whichever worker is free, never on this thread.
+        const onScreen = new Set(pagesByPriority.slice(0, shown));
+        const spare = Math.max(0, maxDrawWorkers() - shown);
+        const early = hot.filter((p) => !onScreen.has(p)).slice(0, Math.min(shown, spare));
+        const drawing = early.map((p) =>
+          this.renderPage(p, fitWidthFor(p), 'prefetch').catch(() => undefined),
+        );
+        await this.whenShownPagesDrawn();
+        if (this.destroyed || gen !== this.prefetchGeneration) return;
+        await Promise.all([
+          ...drawing,
+          ...hot
+            .filter((p) => !early.includes(p))
+            .map((p) => this.renderPage(p, fitWidthFor(p), 'prefetch').catch(() => undefined)),
+        ]);
+      }
+      for (let i = this.doc ? 0 : hot.length; i < hot.length; ) {
         await this.whenShownPagesDrawn();
         if (this.destroyed || gen !== this.prefetchGeneration) return;
         const batch = hot.slice(i, i + this.decoderCount());
@@ -1065,6 +1175,9 @@ export class PdfRenderEngine {
     this.lanes = [];
     this.mainBusy = 0;
     this.bytes = null;
+    closeInWorkers(this.docKey);
+    this.docKey = newDocKey();
+    this.workerPages = 0;
   }
 
   private disposeBitmap(bmp: ImageBitmap | HTMLCanvasElement): void {
@@ -1152,6 +1265,12 @@ export class PdfRenderEngine {
   }
 
   private async savePageToDisk(scoreId: string, rendered: RenderedPage): Promise<void> {
+    const fromWorker = await this.encodeScaled(rendered.bitmap, rendered.width, rendered.height, 0.92);
+    if (fromWorker) {
+      if (this.destroyed) return;
+      await this.keepOnDisk(scoreId, rendered, fromWorker);
+      return;
+    }
     const canvas = document.createElement('canvas');
     canvas.width = rendered.width;
     canvas.height = rendered.height;
@@ -1168,6 +1287,10 @@ export class PdfRenderEngine {
     canvas.width = 0;
     canvas.height = 0;
     if (!blob || this.destroyed) return;
+    await this.keepOnDisk(scoreId, rendered, blob);
+  }
+
+  private async keepOnDisk(scoreId: string, rendered: RenderedPage, blob: Blob): Promise<void> {
     this.diskPersistedWidths.set(rendered.pageNumber, rendered.width);
     await putCachedPageRecord({
       key: `${scoreId}:${rendered.pageNumber}`,
@@ -1196,6 +1319,12 @@ export class PdfRenderEngine {
     if (this.thumbCache.has(rendered.pageNumber)) return;
     const thumbW = Math.min(380, rendered.width);
     const thumbH = Math.max(1, Math.round(thumbW / Math.max(0.2, rendered.aspectRatio)));
+    if (pageDrawingInWorkers()) {
+      void this.encodeScaled(rendered.bitmap, thumbW, thumbH, 0.86).then((tBlob) => {
+        if (tBlob) this.keepThumbnail(scoreId, rendered.pageNumber, thumbW, tBlob);
+      });
+      return;
+    }
     const tc = document.createElement('canvas');
     tc.width = thumbW;
     tc.height = thumbH;
@@ -1216,22 +1345,26 @@ export class PdfRenderEngine {
       (tBlob) => {
         tc.width = 0;
         tc.height = 0;
-        if (!tBlob || this.destroyed) return;
-        const url = URL.createObjectURL(tBlob);
-        this.thumbBlobUrls.add(url);
-        this.thumbCache.set(rendered.pageNumber, { pxWidth: thumbW, url });
-        putThumbRecord({
-          key: `${scoreId}:${rendered.pageNumber}`,
-          scoreId,
-          pageNumber: rendered.pageNumber,
-          pxWidth: thumbW,
-          blob: tBlob,
-          updatedAt: Date.now(),
-        }).catch(() => undefined);
+        if (tBlob) this.keepThumbnail(scoreId, rendered.pageNumber, thumbW, tBlob);
       },
       pictureType(),
       0.86,
     );
+  }
+
+  private keepThumbnail(scoreId: string, pageNumber: number, pxWidth: number, blob: Blob): void {
+    if (this.destroyed || this.thumbCache.has(pageNumber)) return;
+    const url = URL.createObjectURL(blob);
+    this.thumbBlobUrls.add(url);
+    this.thumbCache.set(pageNumber, { pxWidth, url });
+    putThumbRecord({
+      key: `${scoreId}:${pageNumber}`,
+      scoreId,
+      pageNumber,
+      pxWidth,
+      blob,
+      updatedAt: Date.now(),
+    }).catch(() => undefined);
   }
 
   /** Resolves once no page on screen is still drawing (at once if none is). */
@@ -1255,6 +1388,10 @@ export class PdfRenderEngine {
   setParallelPages(count: number): void {
     if (this.destroyed) return;
     this.laneTarget = Math.max(1, Math.min(Math.round(count) || 1, maxDecoders()));
+    if (!this.doc) {
+      if (this.workerPages > 0 || this.loadPromise) warmDrawWorkers(this.laneTarget, this.docKey);
+      return;
+    }
     this.spawnLanes();
     this.trimLanes();
   }
@@ -1323,6 +1460,15 @@ export class PdfRenderEngine {
     targetCssWidth: number,
     key: string,
   ): Promise<RenderedPage> {
+    if (!this.doc && this.workerPages > 0) {
+      try {
+        return await this.rasterizeInWorker(pageNumber, targetCssWidth, key);
+      } catch (err) {
+        // A worker that could not start: draw here instead from now on.
+        if ((err as Error)?.message !== 'Drawing worker unavailable' || this.destroyed || !this.bytes) throw err;
+        await this.loadMainDocument(this.bytes);
+      }
+    }
     if (!this.doc) throw new Error('PDF document not loaded');
     const decoder = await this.takeDecoder();
     try {
@@ -1331,6 +1477,79 @@ export class PdfRenderEngine {
       if (decoder.lane) decoder.lane.busy--;
       else this.mainBusy--;
       this.trimLanes();
+    }
+  }
+
+  private async rasterizeInWorker(
+    pageNumber: number,
+    targetCssWidth: number,
+    key: string,
+  ): Promise<RenderedPage> {
+    const priority: DrawPriority = this.background ? 2 : this.prefetchTaskKeys.has(key) ? 1 : 0;
+    const handle: DrawHandle = drawInWorker(
+      this.docKey,
+      pageNumber,
+      {
+        kind: 'reader',
+        cssWidth: targetCssWidth,
+        dpr: window.devicePixelRatio || 1,
+        pagesOnScreen: this.drawnFor ?? readerPagesOnScreen,
+      },
+      priority,
+    );
+    this.activeRenderTasks.set(key, handle);
+    let picture: DrawnPicture;
+    try {
+      picture = await handle.promise;
+    } finally {
+      if (this.activeRenderTasks.get(key) === handle) this.activeRenderTasks.delete(key);
+    }
+    this.pageAspects.set(pageNumber, picture.aspectRatio);
+    return this.keepRendered(
+      {
+        pageNumber,
+        width: picture.width,
+        height: picture.height,
+        aspectRatio: picture.aspectRatio,
+        bitmap: picture.bitmap,
+      },
+      key,
+    );
+  }
+
+  /** One page drawn `pxWidth` wide by a drawing worker (thumbnails, covers). */
+  private async drawExact(pageNumber: number, pxWidth: number): Promise<DrawnPicture | null> {
+    const handle = drawInWorker(this.docKey, pageNumber, { kind: 'exact', pxWidth }, 2);
+    this.activeThumbTasks.add(handle);
+    try {
+      return await handle.promise;
+    } catch {
+      return null;
+    } finally {
+      this.activeThumbTasks.delete(handle);
+    }
+  }
+
+  /**
+   * A picture scaled to `width`×`height` and encoded, all off the main thread (the browser
+   * scales it, a drawing worker compresses it). Null where that can't be done.
+   */
+  private async encodeScaled(
+    source: ImageBitmap | HTMLCanvasElement,
+    width: number,
+    height: number,
+    quality: number,
+  ): Promise<Blob | null> {
+    if (!pageDrawingInWorkers()) return null;
+    try {
+      const same = source.width === width && source.height === height;
+      const copy = await createImageBitmap(
+        source,
+        same ? {} : { resizeWidth: width, resizeHeight: height, resizeQuality: 'high' },
+      );
+      return await encodeInWorker(copy, pictureType(), quality);
+    } catch {
+      return null;
     }
   }
 
@@ -1384,14 +1603,21 @@ export class PdfRenderEngine {
       }
     }
 
-    const rendered: RenderedPage = {
-      pageNumber,
-      width: Math.round(vp.width),
-      height: Math.round(vp.height),
-      aspectRatio,
-      bitmap,
-    };
+    return this.keepRendered(
+      {
+        pageNumber,
+        width: Math.round(vp.width),
+        height: Math.round(vp.height),
+        aspectRatio,
+        bitmap,
+      },
+      key,
+    );
+  }
 
+  /** A freshly drawn page into the memory cache (and on to disk and thumbnails). */
+  private keepRendered(rendered: RenderedPage, key: string): RenderedPage {
+    const { pageNumber, bitmap } = rendered;
     if (!this.destroyed) {
       this.cache.set(key, {
         key,
