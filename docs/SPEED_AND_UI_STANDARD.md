@@ -55,8 +55,12 @@ These are the reasons for the numbers above. Don't undo one without measuring th
 - A page needed on screen joins its own draw ahead (prefetch) instead of starting again. Draws ahead are cancelled only after every page of the spread has been asked for (`cancelStalePrefetchSoon` in `pdfRenderer.ts`), and a page whose joined draw was cancelled is drawn afresh. Without this, the second of two pages could stay without its picture. `engine/sharedDraws.test.ts` covers it.
 
 **Leaving is free.**
-- The library stays mounted under the reader. It is hidden with `content-visibility: hidden` (`html.folio-reading .folio-library` in `index.css`), so going back doesn't rebuild it or lose its scroll position. Refreshing the library after going back waits for idle time (`requestIdleCallback`).
+- The library stays mounted under the reader. What it holds is hidden with `content-visibility: hidden` (`html.folio-reading .library-part` in `index.css`), so going back doesn't rebuild it or lose its scroll position. Its header and sort bar are never inside anything hidden that way (see "The bars at the top on iPad"). Refreshing the library after going back waits for idle time (`requestIdleCallback`).
 - Saving the reading position and presence is debounced off the page-turn path, and flushed when the reader closes.
+
+**The bars at the top on iPad.** Two bugs came back once because these rules weren't written down. Both follow from how WebKit works, and `web/e2e/reader.spec.ts` checks them ("the bars at the top, on iPad").
+- iPadOS colors the status bar strip from the topmost fixed bar at the screen's top edge, and only until the first touch or scroll. If that element later leaves the page, the strip turns into a blur of what scrolls under it. So `.ios-top-band` in `index.html` stays above everything, never leaves the page, and nothing gets a higher z-index at the top edge.
+- A fixed bar keeps a layer of its own only while it is tied to the screen. An ancestor with a transform, a filter, containment or `content-visibility: hidden`, even for a moment, ties it to that ancestor, and the bar can scroll away or blink out in a fast swipe. Never put the library's header or its sort bar inside one.
 
 **React.**
 - Gestures (pan, pinch, live ink) change the DOM directly within a `requestAnimationFrame` and don't re-render React while the gesture runs.

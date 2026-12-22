@@ -1607,7 +1607,8 @@ export const App: React.FC = () => {
       {/* Keyed by score id: a new preview gets a fresh reader, while importing a preview
           (same id) carries on in the same reader without reloading. */}
       {readerOpen && (
-        <div className="fixed inset-0">
+        // Above the library's bars (z 20 and 30), which stay where they are behind it.
+        <div className="fixed inset-0 z-40 bg-[var(--bg-canvas)]">
           {imslpPreview ? (
             <ReaderView
               key={`reader:${imslpPreview.score.id}`}

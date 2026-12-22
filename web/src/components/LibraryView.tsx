@@ -2122,7 +2122,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       className="folio-library relative flex min-h-full flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
     >
       {/* Compact single-row header */}
-      <header ref={headerRef} className="safe-pt fixed inset-x-0 top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+      <header ref={headerRef} inert={covered} className="safe-pt fixed inset-x-0 top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
         <div className="relative flex h-15 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
         <div className="flex shrink-0 items-center gap-2">
           <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm">
@@ -2306,7 +2306,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       {/* Non-blocking status toast */}
       {toastMessage && !selectMode && (
-        <div role="status" className="fixed right-4 bottom-20 z-50 rounded-full bg-[var(--bg-surface)] px-4 py-2 text-xs font-semibold shadow-xl ring-1 ring-[var(--accent)]/40">
+        <div role="status" className="library-float fixed right-4 bottom-20 z-50 rounded-full bg-[var(--bg-surface)] px-4 py-2 text-xs font-semibold shadow-xl ring-1 ring-[var(--accent)]/40">
           {toastMessage}
         </div>
       )}
@@ -2316,11 +2316,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           railRoom ? 'sm:pr-[72px]' : ''
         }`}
       >
-        {!searching && <InstallAppBanner />}
+        {!searching && (
+          <div className="library-part empty:hidden">
+            <InstallAppBanner />
+          </div>
+        )}
 
         {/* Recently Played Shelf with Friendly "Show" Size Control. Hidden while searching. */}
         {scores.length > 0 && !searching && (
-          <section className="flex flex-col gap-2.5">
+          <section className="library-part flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)]">
                 <Clock className="h-3.5 w-3.5 text-[var(--accent)]" />
@@ -2432,7 +2436,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             header so Select, filters and sort stay in reach wherever you've scrolled to. */}
           <div
             ref={stickyBarRef}
-            className="sticky z-20 -mx-4 flex items-center justify-between gap-2 bg-[var(--bg-canvas)] px-4 py-2 sm:-mx-6 sm:px-6"
+            inert={covered}
+            className="library-bar sticky z-20 -mx-4 flex items-center justify-between gap-2 bg-[var(--bg-canvas)] px-4 py-2 sm:-mx-6 sm:px-6"
             style={
               barFixed
                 ? {
@@ -2619,7 +2624,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <div
             ref={barSlotRef}
             aria-hidden
-            className="-mx-4 sm:-mx-6"
+            className="library-bar-slot -mx-4 sm:-mx-6"
             style={barFixed ? { height: barFixed.height } : { marginTop: '-1.5rem' }}
           />
 
@@ -2627,7 +2632,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <div
               role="group"
               aria-label="Filter by tag"
-              className="-mt-4 flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin]"
+              className="library-part -mt-4 flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin]"
             >
               <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden />
               {activeTag && (
@@ -2660,7 +2665,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             // No tags yet: say where tags come from instead of hiding the row (iPad and up;
             // phones keep the room for scores).
             filtered.length > 0 && (
-              <div className="-mt-4 hidden items-center gap-1.5 text-[11px] text-[var(--text-muted)] sm:flex">
+              <div className="library-part -mt-4 hidden items-center gap-1.5 text-[11px] text-[var(--text-muted)] sm:flex">
                 <Tag className="h-3.5 w-3.5 shrink-0" aria-hidden />
                 <span>No tags yet.</span>
                 <button
@@ -2676,7 +2681,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
         {/* Thumbnail-First Sheet Music Grid */}
         {filtered.length === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 py-20 text-center">
+          <div className="library-part flex flex-1 flex-col items-center justify-center gap-3 py-20 text-center">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--bg-elevated)] text-[var(--text-muted)]">
               <FileMusic className="h-7 w-7" />
             </div>
@@ -2711,7 +2716,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
           </div>
         ) : sortGroups ? (
-          <div ref={gridRef} className="flex flex-col gap-7">
+          <div ref={gridRef} className="library-part flex flex-col gap-7">
             {sortGroups.map((group) => (
               <section key={group.key} className="flex flex-col gap-3">
                 <div className="flex items-center gap-3">
@@ -2732,16 +2737,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             ))}
           </div>
         ) : keepAll ? (
-          <div key="one" ref={gridRef} className={CARD_GRID}>
+          <div key="one" ref={gridRef} className={`library-part ${CARD_GRID}`}>
             {filtered.map(renderScoreCard)}
           </div>
         ) : (
-          <div key="blocks" ref={gridRef} className="flex flex-col gap-5">
+          <div key="blocks" ref={gridRef} className="library-part flex flex-col gap-5">
             {renderBlocks(filtered)}
           </div>
         )}
 
-        <footer className="mt-12 flex items-center justify-center gap-3 pb-4 text-[11px] text-[var(--text-muted)] opacity-70">
+        <footer className="library-part mt-12 flex items-center justify-center gap-3 pb-4 text-[11px] text-[var(--text-muted)] opacity-70">
           <a href="./privacy.html" className="hover:text-[var(--text-primary)] hover:underline">
             Privacy Policy
           </a>

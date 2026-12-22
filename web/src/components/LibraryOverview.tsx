@@ -474,7 +474,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   return (
     <div
       ref={railRef}
-      className="pointer-events-none fixed right-2 z-30 hidden sm:block"
+      className="library-float pointer-events-none fixed right-2 z-30 hidden sm:block"
       style={{ top: topInset + 8, bottom: bottomInset + 12, width: RAIL_WIDTH }}
     >
     <div

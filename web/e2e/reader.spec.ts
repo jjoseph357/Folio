@@ -706,6 +706,64 @@ test.describe('starting the app', () => {
   });
 });
 
+// iPad Safari's own drawing can't be run here. These hold the page to what it needs (WebKit's
+// LocalFrameView::fixedContainerEdges and RenderLayerCompositor::requiresCompositingForPosition).
+test.describe('the bars at the top, on iPad', () => {
+  /** The bar iPadOS takes the status bar's color from: the topmost one, 4px from the top. */
+  const topmost = (page: Page) =>
+    page.evaluate(() => {
+      const style = document.createElement('style');
+      // It looks past pointer-events, and the band is only there on iPad.
+      style.textContent = '.ios-top-band{display:block!important}*{pointer-events:auto!important}';
+      document.head.append(style);
+      const el = document.elementFromPoint(innerWidth / 2, 4);
+      style.remove();
+      return el?.className ?? null;
+    });
+
+  test('the status bar takes its color from the band that never goes away', async ({ page }) => {
+    await importAndOpen(page, 2);
+    expect(await topmost(page)).toBe('ios-top-band');
+    await page.locator('[aria-label="Back to Library"]').click();
+    expect(await topmost(page)).toBe('ios-top-band');
+    // Also under the picture of the library a start shows first.
+    await page.evaluate(() => {
+      const picture = document.createElement('div');
+      picture.id = 'start-picture';
+      picture.style.cssText = 'position:fixed;inset:0;z-index:60';
+      document.body.append(picture);
+    });
+    expect(await topmost(page)).toBe('ios-top-band');
+  });
+
+  test('the library keeps its bars tied to the screen while a score is open', async ({ page }) => {
+    await importAndOpen(page, 2);
+    await expect(page.locator('html')).toHaveClass(/folio-reading/);
+    const bars = await page.evaluate(() =>
+      ['.folio-library > header', '.library-bar'].map((selector) => {
+        const bar = document.querySelector<HTMLElement>(selector)!;
+        const tiedTo: string[] = [];
+        for (let el = bar.parentElement; el; el = el.parentElement) {
+          const s = getComputedStyle(el);
+          if (s.contentVisibility !== 'visible' || s.contain !== 'none' || s.transform !== 'none') tiedTo.push(el.className);
+        }
+        return { tiedTo, skipped: !bar.checkVisibility(), inert: bar.inert };
+      }),
+    );
+    expect(bars).toEqual([
+      { tiedTo: [], skipped: false, inert: true },
+      { tiedTo: [], skipped: false, inert: true },
+    ]);
+    // The cards aren't worked on meanwhile, and the score is what you see and reach.
+    expect(await page.locator('article[data-score-id]').first().evaluate((el) => el.checkVisibility())).toBe(false);
+    const inReader = (x: number, y: number) =>
+      page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('.folio-library') === null, [x, y]);
+    for (const y of [5, 30, 90, 400, 800]) expect(await inReader(590, y), `at ${y}`).toBe(true);
+    await page.locator('[aria-label="Back to Library"]').click();
+    await expect(page.locator('.folio-library > header')).not.toHaveAttribute('inert');
+  });
+});
+
 test('a browser whose workers cannot draw (Safari before 16.4) still opens and turns pages', async ({ page }) => {
   await page.addInitScript(() => {
     delete (window as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas;

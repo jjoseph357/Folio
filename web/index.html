@@ -19,21 +19,25 @@
          drawn, but iPadOS can keep the blur it chose before them, and in focus mode there
          is no header. This band is there from the first frame. It paints nothing
          (background-clip: text with no text): iPadOS reads its color, the page shows
-         through. Below the headers (z 30, 40), so a header there gives its own color. */
+         through. It stays above everything, also the picture of the library shown first:
+         iPadOS chooses the color only until the first touch or scroll, and forgets it when the
+         element it came from goes away (WebKit's Page::updateFixedContainerEdges). A header
+         above this band, in that picture or in a score, would be that element, and the blur
+         would come back once it went. */
       .ios-top-band {
         display: none;
+        position: fixed;
+        inset: 0 0 auto;
+        height: 12px;
+        background-color: var(--bg-canvas, #000);
+        -webkit-background-clip: text;
+        background-clip: text;
+        z-index: 1000;
+        pointer-events: none;
       }
       @supports (-webkit-touch-callout: none) {
         .ios-top-band {
           display: block;
-          position: fixed;
-          inset: 0 0 auto;
-          height: 12px;
-          background-color: var(--bg-canvas, #000);
-          -webkit-background-clip: text;
-          background-clip: text;
-          z-index: 25;
-          pointer-events: none;
         }
       }
     </style>

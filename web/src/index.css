@@ -201,17 +201,34 @@ html.folio-reading {
 }
 
 /* Under it the library isn't drawn or worked on at all, but the browser keeps all it had
-   worked out, and the library keeps its last height (so the page keeps its scroll): going
-   back only draws it again. */
-.folio-library {
-  contain-intrinsic-height: auto 100vh;
+   worked out, and each part of the library keeps its last height (so the page keeps its
+   scroll): going back only draws it again.
+   Its two bars stay as they are, behind the score, and are never inside something hidden this
+   way. That would tie them to the library instead of the screen for as long as a score is
+   open, and Safari on iPad then drops their own layer: back in the library they could scroll
+   away with the page or blink out in a fast swipe. (Named by class: with :not() the browser
+   works out every card's style again on each way in and out.) */
+.library-part {
+  contain-intrinsic-height: auto 100px;
 }
-html.folio-reading .folio-library {
+html.folio-reading .library-part {
   content-visibility: hidden;
 }
+html.folio-reading .library-float {
+  visibility: hidden;
+}
 @supports not (content-visibility: hidden) {
-  html.folio-reading .folio-library {
+  html.folio-reading .library-part {
     visibility: hidden;
+  }
+}
+
+/* On iPad and iPhone the two bars always have a layer of their own, also in the moments Safari
+   works out again whether a fixed bar needs one. */
+@supports (-webkit-touch-callout: none) {
+  .folio-library > header,
+  .library-bar {
+    will-change: transform;
   }
 }
 
