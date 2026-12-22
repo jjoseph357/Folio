@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AlertCircle, CheckCircle2, CloudAlert, Loader2, RefreshCw } from 'lucide-react';
 import { googleSignInCanLast, hasLastingSignIn, type CloudProvider } from '../services/cloudStorage';
 import { librarySync, type LibrarySyncState } from '../services/sync/librarySync';
+import { FloatingPill } from './FloatingPill';
 
 const LABEL: Record<CloudProvider, string> = {
   'google-drive': 'Google Drive',
@@ -45,10 +46,15 @@ export function syncStatusText(s: LibrarySyncState, now = Date.now()): string {
 /** The floating status pill on the library: a big sync's progress, or a sign-in it needs. */
 export function LibrarySyncPill({
   raised,
+  pausedHidden,
+  onHidePaused,
   onOpen,
 }: {
   /** Sit higher, above the "update ready" button. */
   raised: boolean;
+  /** "Sync paused" was put away (a big sync's progress still shows). */
+  pausedHidden: boolean;
+  onHidePaused: () => void;
   onOpen: (provider: CloudProvider) => void;
 }) {
   const state = useSyncExternalStore(librarySync.subscribe, librarySync.getState);
@@ -56,15 +62,16 @@ export function LibrarySyncPill({
     (state.state === 'syncing' &&
       (state.progress?.total ?? 0) >= 10 &&
       state.progress?.phase !== 'checking') ||
-    state.state === 'signin';
+    (state.state === 'signin' && !pausedHidden);
   if (!show) return null;
   return (
-    <button
-      type="button"
+    <FloatingPill
       onClick={() => onOpen(state.provider)}
-      className={`fixed right-4 z-40 inline-flex max-w-[calc(100vw-2rem)] items-center gap-1.5 rounded-full bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold shadow-xl ring-1 ring-[var(--accent)]/40 active:scale-95 ${
+      onHide={state.state === 'signin' ? onHidePaused : undefined}
+      hideLabel="Hide the Sync paused button"
+      className={`right-4 ${
         raised
-          ? 'bottom-[calc(8rem+env(safe-area-inset-bottom))]'
+          ? 'bottom-[calc(8.5rem+env(safe-area-inset-bottom))]'
           : 'bottom-[calc(5rem+env(safe-area-inset-bottom))]'
       }`}
     >
@@ -76,12 +83,38 @@ export function LibrarySyncPill({
       <span className="truncate">
         {state.state === 'signin' ? 'Sync paused · Sign in again' : syncStatusText(state)}
       </span>
-    </button>
+    </FloatingPill>
+  );
+}
+
+/** Sync is on, but waits for a sign-in. */
+export const useSyncPaused = () =>
+  useSyncExternalStore(librarySync.subscribe, () => librarySync.getState().state === 'signin');
+
+/** A dot on the library's Cloud button while sync is paused. */
+export function SyncPausedDot() {
+  const paused = useSyncPaused();
+  if (!paused) return null;
+  return (
+    <span
+      role="img"
+      aria-label="Sync paused"
+      className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-[var(--bg-surface)]"
+    />
   );
 }
 
 /** Turns library sync on or off for the provider shown in the cloud window, with its status. */
-export function LibrarySyncCard({ provider }: { provider: CloudProvider }) {
+export function LibrarySyncCard({
+  provider,
+  pausedHidden,
+  onPausedHidden,
+}: {
+  provider: CloudProvider;
+  /** The library's "Sync paused" button was put away. */
+  pausedHidden: boolean;
+  onPausedHidden: (hidden: boolean) => void;
+}) {
   const state = useSyncExternalStore(librarySync.subscribe, librarySync.getState);
   // Re-render the "2 min ago" once a minute while the card is open.
   const [now, setNow] = useState(() => Date.now());
@@ -177,6 +210,22 @@ export function LibrarySyncCard({ provider }: { provider: CloudProvider }) {
           keeps going.
         </p>
       )}
+      {onHere && <SyncPausedSwitch hidden={pausedHidden} onHidden={onPausedHidden} />}
     </section>
+  );
+}
+
+/** Puts the library's "Sync paused" button away, or brings it back. */
+export function SyncPausedSwitch({ hidden, onHidden }: { hidden: boolean; onHidden: (hidden: boolean) => void }) {
+  return (
+    <label className="flex min-h-9 cursor-pointer items-center gap-2 text-[11px] pointer-coarse:min-h-11">
+      <input
+        type="checkbox"
+        checked={!hidden}
+        onChange={(e) => onHidden(!e.target.checked)}
+        className="h-4 w-4 shrink-0 accent-[var(--accent)]"
+      />
+      Show a button in the library when sync is paused
+    </label>
   );
 }

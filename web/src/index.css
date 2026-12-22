@@ -17,6 +17,12 @@
   --accent-dark: #f59e0b;
   --accent-fg-light: #ffffff;
   --accent-fg-dark: #111214;
+  --favorite-light: #8f0441;
+  --favorite-dark: #fa618e;
+  --recent-light: #0f8b91;
+  --recent-dark: #18edf6;
+  --last-opened-light: #383da2;
+  --last-opened-dark: #8394fe;
 
   --bg-canvas: var(--bg-canvas-light);
   --bg-surface: var(--bg-surface-light);
@@ -26,6 +32,12 @@
   --text-muted: var(--text-muted-light);
   --accent: var(--accent-light);
   --accent-fg: var(--accent-fg-light);
+  --favorite: var(--favorite-light);
+  --recent: var(--recent-light);
+  --last-opened: var(--last-opened-light);
+  --favorite-fg: #ffffff;
+  --recent-fg: #000000;
+  --last-opened-fg: #ffffff;
 
   @media (prefers-color-scheme: dark) {
     --bg-canvas: var(--bg-canvas-dark);
@@ -36,6 +48,12 @@
     --text-muted: var(--text-muted-dark);
     --accent: var(--accent-dark);
     --accent-fg: var(--accent-fg-dark);
+    --favorite: var(--favorite-dark);
+    --recent: var(--recent-dark);
+    --last-opened: var(--last-opened-dark);
+    --favorite-fg: #000000;
+    --recent-fg: #000000;
+    --last-opened-fg: #000000;
   }
 
   @supports (color: light-dark(white, black)) {
@@ -47,6 +65,12 @@
     --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
     --accent: light-dark(var(--accent-light), var(--accent-dark));
     --accent-fg: light-dark(var(--accent-fg-light), var(--accent-fg-dark));
+    --favorite: light-dark(var(--favorite-light), var(--favorite-dark));
+    --recent: light-dark(var(--recent-light), var(--recent-dark));
+    --last-opened: light-dark(var(--last-opened-light), var(--last-opened-dark));
+    --favorite-fg: light-dark(#ffffff, #000000);
+    --recent-fg: light-dark(#000000, #000000);
+    --last-opened-fg: light-dark(#ffffff, #000000);
   }
 
   color-scheme: light dark;
@@ -191,6 +215,37 @@ dialog.folio-dialog::backdrop {
    library: inside a hidden library the cards would go on checking.) ImslpModal sets the class. */
 html.folio-covered .score-card {
   content-visibility: hidden;
+}
+
+/* A scenic theme's drawing behind the library (themes/themeScene.ts puts the picture in). A
+   still picture on a layer of its own: scrolling moves the cards over it without drawing it
+   again. The reader covers it with a plain color, so nothing sits behind the music; it stays
+   drawn under there, so going back needn't draw it again. */
+.folio-scene {
+  display: none;
+}
+html[data-scene] .folio-library {
+  isolation: isolate;
+}
+html[data-scene] .folio-scene {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background-position: center bottom;
+  background-size: cover;
+  pointer-events: none;
+  will-change: transform;
+}
+/* Words never sit on the drawing itself. */
+html[data-scene] .on-scene {
+  padding: 0.375rem 0.75rem;
+  border-radius: 0.875rem;
+  background-color: var(--bg-surface);
+  opacity: 1;
+}
+html[data-scene] .library-bar {
+  border-radius: 1rem;
 }
 
 /* A score open over the library (App): the page keeps the library's scroll but doesn't move.

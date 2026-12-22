@@ -40,7 +40,7 @@ import {
 } from '../services/cloudStorage';
 import { getScorePdf } from '../storage/db';
 import { librarySync } from '../services/sync/librarySync';
-import { LibrarySyncCard } from './LibrarySyncCard';
+import { LibrarySyncCard, SyncPausedSwitch, useSyncPaused } from './LibrarySyncCard';
 import { useScoreThumbnail } from '../hooks/useScoreThumbnail';
 import { exportAnnotatedPdf } from '../wasm/engine';
 import type { AppSettings, ScoreRecord } from '../types/score';
@@ -100,7 +100,7 @@ export const CloudModal: React.FC<CloudModalProps> = ({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const filePickerRef = useRef<HTMLInputElement | null>(null);
   const authAbortRef = useRef<AbortController | null>(null);
-
+  const syncPaused = useSyncPaused();
   const [provider, setProvider] = useState<CloudProvider>(initialProvider ?? 'google-drive');
   const [mode, setMode] = useState<ModalMode>('import');
   const [connected, setConnected] = useState(false);
@@ -624,6 +624,13 @@ export const CloudModal: React.FC<CloudModalProps> = ({
           </div>
         )}
 
+        {!connected && syncPaused && (
+          <SyncPausedSwitch
+            hidden={settings.hideSyncPaused}
+            onHidden={(hideSyncPaused) => onUpdateSettings({ ...settings, hideSyncPaused })}
+          />
+        )}
+
         {/* Signed-in 2-Way Import + Upload / Sync Workspace */}
         {connected && (
           <>
@@ -652,7 +659,11 @@ export const CloudModal: React.FC<CloudModalProps> = ({
               </button>
             </div>
 
-            <LibrarySyncCard provider={provider} />
+            <LibrarySyncCard
+              provider={provider}
+              pausedHidden={settings.hideSyncPaused}
+              onPausedHidden={(hideSyncPaused) => onUpdateSettings({ ...settings, hideSyncPaused })}
+            />
 
             {/* Import vs Upload Tabs */}
             <div className="inline-flex self-start rounded-full bg-[var(--bg-canvas)] p-0.5 ring-1 ring-[var(--border-subtle)]">

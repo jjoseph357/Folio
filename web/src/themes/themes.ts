@@ -1,4 +1,7 @@
+import { SCENIC_THEMES, type SceneCategory, type SceneId } from './scenicThemes';
+
 export type ThemeId =
+  | SceneId
   | 'system'
   | 'light'
   | 'studio'
@@ -25,6 +28,10 @@ export interface ThemePalette {
   textMuted: string;
   accent: string;
   accentFg: string;
+  /** Marks on the library's cards and its overview (also with an icon, never colour alone). */
+  favorite: string;
+  recent: string;
+  lastOpened: string;
 }
 
 export interface ThemeDefinition {
@@ -33,6 +40,8 @@ export interface ThemeDefinition {
   subtitle: string;
   group: 'light' | 'dark';
   trueBlack?: boolean;
+  /** A theme with a drawing behind the library, and where it sits in the theme picker. */
+  category?: SceneCategory;
   palette: ThemePalette;
 }
 
@@ -52,6 +61,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#62646c',
       accent: '#c26d06',
       accentFg: '#ffffff',
+      favorite: '#8f0441',
+      recent: '#0f8b91',
+      lastOpened: '#383da2',
     },
   },
   {
@@ -68,6 +80,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#64748b',
       accent: '#2563eb',
       accentFg: '#ffffff',
+      favorite: '#90790c',
+      recent: '#00566e',
+      lastOpened: '#90101a',
     },
   },
   {
@@ -84,6 +99,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#735c46',
       accent: '#a44a1c',
       accentFg: '#ffffff',
+      favorite: '#8c0452',
+      recent: '#0a87aa',
+      lastOpened: '#383da2',
     },
   },
   {
@@ -100,6 +118,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#536e5f',
       accent: '#1b7352',
       accentFg: '#ffffff',
+      favorite: '#90790c',
+      recent: '#ad51a7',
+      lastOpened: '#791f75',
     },
   },
   {
@@ -116,6 +137,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#5b6c82',
       accent: '#2b6cb0',
       accentFg: '#ffffff',
+      favorite: '#aa6a0c',
+      recent: '#385802',
+      lastOpened: '#791f75',
     },
   },
   {
@@ -132,6 +156,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#785866',
       accent: '#a82858',
       accentFg: '#ffffff',
+      favorite: '#a26f05',
+      recent: '#0a87aa',
+      lastOpened: '#383da2',
     },
   },
 
@@ -151,6 +178,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#8e93a0',
       accent: '#eab308',
       accentFg: '#09090b',
+      favorite: '#fa618e',
+      recent: '#18edf6',
+      lastOpened: '#8394fe',
     },
   },
   {
@@ -168,6 +198,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#94a3b8',
       accent: '#38bdf8',
       accentFg: '#082f49',
+      favorite: '#f2cf3b',
+      recent: '#7db138',
+      lastOpened: '#ff958e',
     },
   },
   {
@@ -185,6 +218,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#88a89a',
       accent: '#34d399',
       accentFg: '#06281e',
+      favorite: '#db8908',
+      recent: '#ae84f2',
+      lastOpened: '#c3cefe',
     },
   },
   {
@@ -202,6 +238,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#a88587',
       accent: '#ef4444',
       accentFg: '#ffffff',
+      favorite: '#fec941',
+      recent: '#ae84f2',
+      lastOpened: '#18edf6',
     },
   },
 
@@ -221,6 +260,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#9498a3',
       accent: '#f59e0b',
       accentFg: '#111214',
+      favorite: '#f462a4',
+      recent: '#00f2d5',
+      lastOpened: '#42a3fd',
     },
   },
   {
@@ -238,6 +280,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#94a3b8',
       accent: '#38bdf8',
       accentFg: '#082f49',
+      favorite: '#f2cf3b',
+      recent: '#7db138',
+      lastOpened: '#ff958e',
     },
   },
   {
@@ -255,6 +300,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#b09a89',
       accent: '#e38144',
       accentFg: '#180f0a',
+      favorite: '#f2cf3b',
+      recent: '#0fd4bb',
+      lastOpened: '#ae84f2',
     },
   },
   {
@@ -272,6 +320,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#88a89a',
       accent: '#34d399',
       accentFg: '#06281e',
+      favorite: '#db8908',
+      recent: '#ae84f2',
+      lastOpened: '#c3cefe',
     },
   },
   {
@@ -289,22 +340,40 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#a497ba',
       accent: '#a78bfa',
       accentFg: '#140c24',
+      favorite: '#f2cf3b',
+      recent: '#0fd4bb',
+      lastOpened: '#ed7940',
     },
   },
+  ...SCENIC_THEMES,
 ];
 
 const THEME_MAP = new Map<string, ThemeDefinition>(THEMES.map((t) => [t.id, t]));
 
-const CSS_VARS = [
-  '--bg-canvas',
-  '--bg-surface',
-  '--bg-elevated',
-  '--border-subtle',
-  '--text-primary',
-  '--text-muted',
-  '--accent',
-  '--accent-fg',
-] as const;
+/** Each palette colour's name in the styles. */
+const CSS_VARS: Record<keyof ThemePalette, string> = {
+  bgCanvas: '--bg-canvas',
+  bgSurface: '--bg-surface',
+  bgElevated: '--bg-elevated',
+  borderSubtle: '--border-subtle',
+  textPrimary: '--text-primary',
+  textMuted: '--text-muted',
+  accent: '--accent',
+  accentFg: '--accent-fg',
+  favorite: '--favorite',
+  recent: '--recent',
+  lastOpened: '--last-opened',
+};
+const MARK_FG = ['--favorite-fg', '--recent-fg', '--last-opened-fg'] as const;
+
+/** Black or white, whichever reads better on a colour (always at least 4.5:1). */
+export function readableOn(hex: string): '#ffffff' | '#000000' {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#000000' : '#ffffff';
+}
 
 export function isValidThemeId(value: string | null): value is ThemeId {
   return value === 'system' || (value !== null && THEME_MAP.has(value));
@@ -326,7 +395,7 @@ export function applyThemeToDocument(themeId: ThemeId): void {
   if (!def) {
     root.removeAttribute('data-theme');
     root.style.colorScheme = 'light dark';
-    for (const v of CSS_VARS) root.style.removeProperty(v);
+    for (const v of [...Object.values(CSS_VARS), ...MARK_FG]) root.style.removeProperty(v);
     updateThemeColorMeta(
       window.matchMedia?.('(prefers-color-scheme: dark)').matches ? '#000000' : '#f6f5f0',
     );
@@ -335,14 +404,13 @@ export function applyThemeToDocument(themeId: ThemeId): void {
 
   root.setAttribute('data-theme', def.id);
   root.style.colorScheme = def.group;
-  root.style.setProperty('--bg-canvas', def.palette.bgCanvas);
-  root.style.setProperty('--bg-surface', def.palette.bgSurface);
-  root.style.setProperty('--bg-elevated', def.palette.bgElevated);
-  root.style.setProperty('--border-subtle', def.palette.borderSubtle);
-  root.style.setProperty('--text-primary', def.palette.textPrimary);
-  root.style.setProperty('--text-muted', def.palette.textMuted);
-  root.style.setProperty('--accent', def.palette.accent);
-  root.style.setProperty('--accent-fg', def.palette.accentFg);
+  const { palette } = def;
+  for (const key of Object.keys(CSS_VARS) as (keyof ThemePalette)[]) {
+    root.style.setProperty(CSS_VARS[key], palette[key]);
+  }
+  [palette.favorite, palette.recent, palette.lastOpened].forEach((c, i) =>
+    root.style.setProperty(MARK_FG[i], readableOn(c)),
+  );
   updateThemeColorMeta(def.palette.bgCanvas);
 }
 

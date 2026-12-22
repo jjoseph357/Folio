@@ -1,15 +1,20 @@
 import { describe, expect, it } from 'vitest';
+import { SCENE_CATEGORIES, type SceneId } from './scenicThemes';
+import { SCENES, sceneHorizon, sceneImage } from './scenes';
 import {
   getThemeDefinition,
   getThemeLabel,
   isValidThemeId,
+  readableOn,
   THEMES,
   type ThemeId,
   type ThemePalette,
 } from './themes';
 
-// Every ThemeId; the type check fails here if one is added without updating this list.
+// Every ThemeId; the type check fails here if one is added without updating this list. The
+// scenic ones are listed by their drawings, which has a type check of its own.
 const ALL_IDS = {
+  ...(Object.fromEntries(Object.keys(SCENES).map((id) => [id, true])) as Record<SceneId, true>),
   system: true,
   light: true,
   studio: true,
@@ -37,6 +42,9 @@ const PALETTE_KEYS: Array<keyof ThemePalette> = [
   'textMuted',
   'accent',
   'accentFg',
+  'favorite',
+  'recent',
+  'lastOpened',
 ];
 
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -54,6 +62,14 @@ function luminance(hex: string): number {
 function contrast(a: string, b: string): number {
   const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (hi + 0.05) / (lo + 0.05);
+}
+
+/** How far apart two colors are, roughly as the eye sees it ("redmean"). */
+function distance(a: string, b: string): number {
+  const [x, y] = [a, b].map((hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)));
+  const red = (x[0] + y[0]) / 2;
+  const [r, g, bl] = [0, 1, 2].map((i) => (x[i] - y[i]) ** 2);
+  return Math.sqrt((2 + red / 256) * r + 4 * g + (2 + (255 - red) / 256) * bl);
 }
 
 describe('THEMES', () => {
@@ -88,6 +104,21 @@ describe('THEMES', () => {
     expect(contrast(p.accentFg, p.accent)).toBeGreaterThanOrEqual(3);
   });
 
+  it.each(THEMES.map((t) => [t.id, t] as const))('%s has marks that stand out, on cards and on the overview', (_id, t) => {
+    const p = t.palette;
+    for (const mark of [p.favorite, p.recent, p.lastOpened]) {
+      // The overview's panel and the page around the cards.
+      expect(contrast(mark, p.bgSurface)).toBeGreaterThanOrEqual(3);
+      expect(contrast(mark, p.bgCanvas)).toBeGreaterThanOrEqual(3);
+      // The words and icons on a chip.
+      expect(contrast(readableOn(mark), mark)).toBeGreaterThanOrEqual(4.5);
+    }
+    // Four different colors: the accent means "selected".
+    const four = [p.favorite, p.recent, p.lastOpened, p.accent];
+    for (let i = 0; i < 4; i++)
+      for (let j = i + 1; j < 4; j++) expect(distance(four[i], four[j]), `${four[i]} ${four[j]}`).toBeGreaterThan(60);
+  });
+
   it('puts each theme in the right group, with true black only on true-black themes', () => {
     for (const t of THEMES) {
       const bright = luminance(t.palette.bgCanvas) > 0.5;
@@ -116,5 +147,31 @@ describe('theme lookups', () => {
     expect(getThemeLabel('system')).toBe('System Auto');
     for (const id of Object.keys(ALL_IDS) as ThemeId[]) expect(getThemeLabel(id)).not.toBe('');
     expect(getThemeLabel('oled')).toBe('Stage OLED');
+  });
+});
+
+describe('scenic themes', () => {
+  const scenic = THEMES.filter((t) => t.category);
+
+  it('has a few in every category', () => {
+    for (const c of SCENE_CATEGORIES) {
+      expect(scenic.filter((t) => t.category === c.id).length, c.id).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it.each(scenic.map((t) => [t.id, t] as const))('%s has small, sound artwork and readable text', (id, t) => {
+    const p = t.palette;
+    for (const bg of [p.bgCanvas, p.bgSurface, p.bgElevated]) {
+      expect(contrast(p.textMuted, bg)).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrast(p.accentFg, p.accent)).toBeGreaterThanOrEqual(4.5);
+    const image = sceneImage(id as SceneId);
+    // Kept in localStorage and read before the first paint.
+    expect(image.length).toBeLessThan(80_000);
+    const svg = decodeURIComponent(image.slice('url("data:image/svg+xml,'.length, -2));
+    expect(svg).toMatch(/^<svg [^>]*viewBox=/);
+    expect(svg).not.toMatch(/NaN|undefined|Infinity|<animate|<image|href="http/);
+    expect(sceneHorizon(id as SceneId)).toBeGreaterThanOrEqual(0);
+    expect(sceneHorizon(id as SceneId)).toBeLessThanOrEqual(100);
   });
 });

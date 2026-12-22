@@ -829,6 +829,8 @@ export function loadSettings(): AppSettings {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const flag = (key: 'markFavorites' | 'markRecent' | 'markLastOpened' | 'markOverview' | 'hideSyncPaused') =>
+      typeof parsed[key] === 'boolean' ? parsed[key] : DEFAULT_SETTINGS[key];
     return {
       recentLimit:
         typeof parsed.recentLimit === 'number'
@@ -836,6 +838,11 @@ export function loadSettings(): AppSettings {
           : DEFAULT_SETTINGS.recentLimit,
       googleClientId: typeof parsed.googleClientId === 'string' ? parsed.googleClientId : '',
       dropboxAppKey: typeof parsed.dropboxAppKey === 'string' ? parsed.dropboxAppKey : '',
+      markFavorites: flag('markFavorites'),
+      markRecent: flag('markRecent'),
+      markLastOpened: flag('markLastOpened'),
+      markOverview: flag('markOverview'),
+      hideSyncPaused: flag('hideSyncPaused'),
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

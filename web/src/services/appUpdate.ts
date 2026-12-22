@@ -20,6 +20,8 @@ const HOURLY_MS = 60 * 60 * 1000;
 const FRESH_WINDOW_MS = 20_000;
 
 let ready = false;
+/** The "New version ready" button was put away; the update still applies by itself (above). */
+let dismissed = false;
 const listeners = new Set<() => void>();
 let busyCount = 0;
 let isIdle: () => boolean = () => true;
@@ -141,7 +143,13 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** True once a new version is ready and waiting for a reload. */
+/** True once a new version is ready and waiting for a reload, until its button is put away. */
 export function useUpdateReady(): boolean {
-  return useSyncExternalStore(subscribe, () => ready);
+  return useSyncExternalStore(subscribe, () => ready && !dismissed);
+}
+
+/** Puts the button away for this version. */
+export function dismissUpdate(): void {
+  dismissed = true;
+  notify();
 }

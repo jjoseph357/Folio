@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppSettings, PlaylistRecord, ScoreRecord } from '../types/score';
+import { DEFAULT_SETTINGS, type AppSettings, type PlaylistRecord, type ScoreRecord } from '../types/score';
 
 // An in-memory stand-in for IndexedDB and localStorage.
 const store = vi.hoisted(() => ({
@@ -86,7 +86,7 @@ function clearLibrary() {
   store.pdfs.clear();
   store.playlists.clear();
   store.tags.length = 0;
-  store.settings = { recentLimit: 6, googleClientId: '', dropboxAppKey: '' };
+  store.settings = { ...DEFAULT_SETTINGS };
 }
 
 const asFile = (blob: Blob, name = 'backup.foliolib') => new File([blob], name);

@@ -1012,19 +1012,42 @@ test.describe('the compact copies the library starts from', () => {
 });
 
 test.describe('the overview beside the library', () => {
-  /** How many pixels of the map are the favourites' gold. */
-  const gold = (page: Page) =>
-    page.evaluate(() => {
+  type Mark = 'favorite' | 'recent' | 'last-opened';
+  /** How many pixels of the map are the theme's color for a mark; or of its part for the shelf. */
+  const marked = (page: Page, mark: Mark, shelfOnly = false) =>
+    page.evaluate(([mark, shelfOnly]) => {
       const c = document.querySelector<HTMLCanvasElement>('[role=scrollbar][aria-label^="Library overview"] canvas');
       if (!c) return -1;
+      const hex = getComputedStyle(document.documentElement).getPropertyValue(`--${mark}`).trim();
+      const want = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
       const { data } = c.getContext('2d')!.getImageData(0, 0, c.width, c.height);
+      let end = data.length;
+      if (shelfOnly) {
+        const shelf = document.querySelector('[data-recent-id]')?.parentElement!.getBoundingClientRect();
+        if (!shelf) return 0;
+        const last = [...document.querySelectorAll('article[data-score-id]')].at(-1)!.getBoundingClientRect().bottom;
+        end = Math.round((c.height * shelf.height) / (last - shelf.top)) * c.width * 4;
+      }
       let count = 0;
-      // Clearly orange, also where the page's picture shows through it.
-      for (let i = 0; i < data.length; i += 4) if (data[i + 3] > 200 && data[i] - data[i + 2] > 90) count++;
+      for (let i = 0; i < end; i += 4)
+        if (data[i + 3] > 200 && want.every((v, k) => Math.abs(data[i + k] - v) < 12)) count++;
       return count;
+    }, [mark, shelfOnly] as const);
+  /** The color a card's border has, as one of the marks. */
+  const border = (page: Page, selector: string) =>
+    page.locator(selector).first().evaluate((el) => {
+      const probe = document.createElement('i');
+      document.body.append(probe);
+      const own = getComputedStyle(el).borderTopColor;
+      const found = ['favorite', 'recent', 'last-opened'].find((m) => {
+        probe.style.color = `var(--${m})`;
+        return getComputedStyle(probe).color === own;
+      });
+      probe.remove();
+      return found ?? 'plain';
     });
 
-  test('favourites are gold, the Recently Played shelf is on it, and a press goes where it points', async ({ page }) => {
+  const importEighteen = async (page: Page) => {
     await page.goto('./');
     const dialog = page.getByRole('dialog', { name: 'Import Sheet Music' });
     await page.getByRole('button', { name: 'Import PDFs or Images' }).or(dialog).first().waitFor();
@@ -1039,28 +1062,40 @@ test.describe('the overview beside the library', () => {
     await dialog.getByRole('button', { name: 'Import 18 Scores' }).click();
     const cards = page.locator('article[data-score-id]');
     await expect(cards).toHaveCount(18, { timeout: 60_000 });
+  };
+
+  test('it shows favourites and the Recently Played shelf, and a press goes where it points', async ({ page }) => {
+    await importEighteen(page);
+    const cards = page.locator('article[data-score-id]');
     // Scores just added are on the shelf too: six, as it is set at first.
     const shelf = page.locator('[data-recent-id]');
     await expect(shelf).toHaveCount(6);
     const map = page.getByRole('scrollbar', { name: /Library overview/ });
     await expect(map).toBeVisible();
-    expect(await gold(page)).toBe(0);
+    expect(await marked(page, 'favorite')).toBe(0);
+    expect(await marked(page, 'recent')).toBeGreaterThan(20);
+    // Added, but not opened yet.
+    expect(await marked(page, 'last-opened')).toBe(0);
 
     const id = await shelf.first().getAttribute('data-recent-id');
     const card = page.locator(`article[data-score-id="${id}"]`);
     await card.hover();
     await card.locator('button[title="Favorite"]').click();
-    await expect.poll(() => gold(page)).toBeGreaterThan(20);
-    const both = await gold(page);
+    await expect.poll(() => marked(page, 'favorite')).toBeGreaterThan(20);
+    // On the shelf too. That they are recent goes without saying there: only the grid marks it.
+    await expect.poll(() => marked(page, 'favorite', true)).toBeGreaterThan(5);
+    expect(await marked(page, 'recent', true)).toBe(0);
 
     // Without the shelf, only the card in the grid is left.
     const count = page.getByLabel('Recently played count');
     await count.selectOption('0');
     await expect(shelf).toHaveCount(0);
-    await expect.poll(() => gold(page)).toBeLessThan(both);
-    expect(await gold(page)).toBeGreaterThan(20);
+    // As many recents as the shelf holds: none now.
+    await expect.poll(() => marked(page, 'recent')).toBe(0);
+    expect(await marked(page, 'favorite')).toBeGreaterThan(20);
     await count.selectOption('6');
-    await expect.poll(() => gold(page)).toBe(both);
+    await expect.poll(() => marked(page, 'favorite', true)).toBeGreaterThan(5);
+    expect(await marked(page, 'recent')).toBeGreaterThan(20);
 
     const box = (await map.boundingBox())!;
     const press = (y: number) => page.mouse.click(box.x + box.width / 2, box.y + y);
@@ -1079,6 +1114,167 @@ test.describe('the overview beside the library', () => {
     });
     await press(box.height * place);
     await expect(ninth).toBeInViewport({ ratio: 0.9 });
+  });
+
+  test('on a phone every recent score is in view, in rows, with nothing off to the side', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await importEighteen(page);
+    await page.getByLabel('Recently played count').selectOption('20');
+    const shelf = page.locator('[data-recent-id]');
+    await expect(shelf).toHaveCount(18);
+    const boxes = await shelf.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON() as DOMRect));
+    for (const b of boxes) {
+      expect(b.left).toBeGreaterThanOrEqual(0);
+      expect(b.right).toBeLessThanOrEqual(390);
+      expect(b.width).toBeGreaterThan(88);
+    }
+    expect(new Set(boxes.map((b) => Math.round(b.top))).size).toBe(6);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  });
+
+  test('cards and overview mark the same scores, and the Themes window switches that off', async ({ page }) => {
+    await importEighteen(page);
+    const card = page.locator('article[data-score-id]').nth(2);
+    const id = (await card.getAttribute('data-score-id'))!;
+    const at = `article[data-score-id="${id}"]`;
+    await card.locator('> button').first().click();
+    await page.locator('[data-page]').first().waitFor();
+    await page.locator('[aria-label="Back to Library"]').click();
+    // The score just read: on its card, in words too, and on the map. Not on the shelf, where
+    // everything is recent and the first one is the last opened.
+    await expect(page.locator(at)).toContainText('Last opened');
+    expect(await border(page, at)).toBe('last-opened');
+    for (const el of await page.locator('[data-recent-id]').all())
+      expect(await border(page, `[data-recent-id="${await el.getAttribute('data-recent-id')}"]`)).toBe('plain');
+    await expect(page.locator('[data-recent-id]').first()).not.toContainText('Last opened');
+    await expect.poll(() => marked(page, 'last-opened')).toBeGreaterThan(20);
+    // The other recents say so with a clock.
+    const other = await page.locator(`[data-recent-id]:not([data-recent-id="${id}"])`).first().getAttribute('data-recent-id');
+    const recent = `article[data-score-id="${other}"]`;
+    expect(await border(page, recent)).toBe('recent');
+    await expect(page.locator(recent).getByLabel('Recently played')).toBeVisible();
+    // A favorite shows over a recent one.
+    await page.locator(recent).hover();
+    await page.locator(recent).locator('button[title="Favorite"]').click();
+    await expect.poll(() => border(page, recent)).toBe('favorite');
+    expect(await border(page, `[data-recent-id="${other}"]`)).toBe('favorite');
+    await expect(page.locator('article[data-score-id]').nth(17)).toBeAttached();
+
+    await page.getByRole('button', { name: 'Browse & choose color theme' }).click();
+    const themes = page.getByRole('dialog', { name: 'Themes' });
+    await themes.getByText('Score highlights').click();
+    const flip = (name: string) => themes.getByRole('switch', { name: new RegExp(`^${name}`) }).press('Space');
+    await flip('Last opened');
+    await flip('Favorites');
+    await flip('Recently played');
+    // Off on the cards; the star is a button and stays, and the overview has its own switch.
+    for (const el of [at, recent]) expect(await border(page, el)).toBe('plain');
+    await expect(page.locator(at)).not.toContainText('Last opened');
+    await expect(page.locator(recent).locator('button[title="Unfavorite"]')).toHaveCount(1);
+    expect(await marked(page, 'last-opened')).toBeGreaterThan(20);
+    expect(await marked(page, 'favorite')).toBeGreaterThan(20);
+    await flip('Show them on the overview');
+    await expect.poll(() => marked(page, 'last-opened')).toBe(0);
+    expect(await marked(page, 'favorite')).toBe(0);
+    // Remembered.
+    await page.reload();
+    await page.locator(at).waitFor();
+    expect(await border(page, at)).toBe('plain');
+  });
+});
+
+test.describe('scenic themes', () => {
+  test('one shows behind the library, is there from the first paint, and never behind the music', async ({ page }) => {
+    await importAndOpen(page, 2);
+    await page.locator('[aria-label="Back to Library"]').click();
+    const scene = page.locator('.folio-library .folio-scene').first();
+    await expect(scene).toBeHidden();
+    await page.getByRole('button', { name: 'Browse & choose color theme' }).click();
+    const themes = page.getByRole('dialog', { name: 'Themes' });
+    await themes.getByRole('button', { name: 'Sky & Space' }).click();
+    const aurora = themes.getByRole('button', { name: /Northern Lights/ });
+    // Its swatch shows the real drawing.
+    await expect.poll(() => aurora.locator('> div').first().evaluate((el) => el.style.backgroundImage.length)).toBeGreaterThan(1000);
+    await aurora.click();
+    await expect(aurora).toHaveAttribute('aria-pressed', 'true');
+    await themes.getByRole('button', { name: 'Done' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-scene', 'aurora');
+    await expect(scene).toBeVisible();
+    const drawing = () => scene.evaluate((el) => getComputedStyle(el).backgroundImage.length);
+    expect(await drawing()).toBeGreaterThan(1000);
+
+    // The next start has it without loading the drawings again.
+    const loaded: string[] = [];
+    page.on('request', (r) => loaded.push(r.url()));
+    await page.reload();
+    await page.locator('article[data-score-id]').first().waitFor();
+    await expect(page.locator('html')).toHaveAttribute('data-scene', 'aurora');
+    expect(await drawing()).toBeGreaterThan(1000);
+    expect(loaded.filter((u) => /assets\/scenes-/.test(u))).toEqual([]);
+
+    await page.locator('article[data-score-id] > button').first().click();
+    await page.locator('[data-page]').first().waitFor();
+    // The reader covers all of it with its own plain color.
+    const cover = await page.locator('[data-page]').first().evaluate((el) => {
+      let e: Element | null = el;
+      while (e && !e.matches('.fixed.inset-0.z-40')) e = e.parentElement;
+      const r = e!.getBoundingClientRect();
+      const p = document.querySelector('.folio-library > .folio-scene')!.getBoundingClientRect();
+      return { gaps: [r.left - p.left, r.top - p.top, p.right - r.right, p.bottom - r.bottom], color: getComputedStyle(e!).backgroundColor };
+    });
+    for (const gap of cover.gaps) expect(gap).toBeLessThanOrEqual(0);
+    expect(cover.color).toMatch(/^rgb\(/);
+    await page.locator('[aria-label="Back to Library"]').click();
+    // And a plain theme takes it away.
+    await page.getByRole('button', { name: 'Browse & choose color theme' }).click();
+    await themes.getByRole('button', { name: 'Plain Colors' }).click();
+    await themes.getByRole('button', { name: /Stage OLED/ }).click();
+    await expect(page.locator('html')).not.toHaveAttribute('data-scene');
+    await expect(scene).toBeHidden();
+  });
+});
+
+test.describe('buttons that can wait', () => {
+  test('"Sync paused" can be put away, stays away, and comes back from the cloud window', async ({ page }) => {
+    await page.addInitScript(() =>
+      localStorage.setItem('folio-sync-config-v1', JSON.stringify({ enabled: true, provider: 'dropbox' })),
+    );
+    await page.goto('./');
+    const pill = page.getByRole('button', { name: /^Sync paused/ });
+    await expect(pill).toBeVisible();
+    await page.getByRole('button', { name: 'Hide the Sync paused button' }).click();
+    await expect(pill).toHaveCount(0);
+    // Still said, quietly.
+    const cloud = page.getByRole('button', { name: 'Cloud Sources' });
+    await expect(cloud.getByLabel('Sync paused')).toBeVisible();
+    await page.reload();
+    await expect(cloud.getByLabel('Sync paused')).toBeVisible();
+    await expect(pill).toHaveCount(0);
+    await cloud.click();
+    await page.getByRole('button', { name: 'Dropbox', exact: true }).click();
+    await page.getByLabel('Show a button in the library when sync is paused').check();
+    await page.keyboard.press('Escape');
+    await expect(pill).toBeVisible();
+  });
+
+  test('"New version ready" can be put away until the update applies by itself', async ({ page }) => {
+    // A service worker in name only: one page controlled by an old version, then a new one.
+    await page.addInitScript(() => {
+      const sw = Object.assign(new EventTarget(), {
+        controller: {},
+        register: () => Promise.resolve({ update: () => Promise.resolve() }),
+      });
+      Object.defineProperty(navigator, 'serviceWorker', { configurable: true, get: () => sw });
+    });
+    await page.goto('./');
+    await page.getByRole('button', { name: 'Import PDFs or Images' }).or(page.getByRole('dialog')).first().waitFor();
+    await page.mouse.click(5, 400);
+    await page.evaluate(() => navigator.serviceWorker.dispatchEvent(new Event('controllerchange')));
+    const pill = page.getByRole('button', { name: /^New version ready/ });
+    await expect(pill).toBeVisible();
+    await page.getByRole('button', { name: 'Hide the New version button' }).click();
+    await expect(pill).toHaveCount(0);
+    await expect(page.locator('.folio-library')).toContainText('starts by itself');
   });
 });
 

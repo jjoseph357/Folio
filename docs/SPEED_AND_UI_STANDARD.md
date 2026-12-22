@@ -19,7 +19,7 @@ A frame is 16.7 ms on a 60 Hz screen and 8.3 ms on the iPad's 120 Hz screen. "Lo
 | Back to the library | the library, next frame | no long task | 7–10 ms / 35–51 ms |
 | First turn after opening a heavy score | the new page | ≤ 100 ms | 3–263 ms (still being improved) |
 | Typing in search, filters, sort | results, next frame | ≤ 50 ms | 100 scores: 5–35 ms; 1,500: 8–31 ms / 33–128 ms |
-| Opening a menu, window or panel | the window, next frame | ≤ 50 ms | |
+| Opening a menu, window or panel | the window, next frame | ≤ 50 ms | Themes, the largest: 40 ms / 270–290 ms |
 | Anything that takes longer (an import, a first sharp draw of a score never opened, a sync) | feedback within 100 ms: the item, a placeholder or progress | progress shown if over 1 s | |
 
 When numbers are noisy, measure at least twice. When a measure gets worse, find out why before going on.
@@ -101,7 +101,19 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 - Body text is at least 14 px, and controls at least 12 px. Nothing important is grey on grey.
 - The keyboard on iPad never covers the field being typed in, or its results. Toolbars stay clear of the iPad's safe areas (`env(safe-area-inset-*)`).
 
+**Marked scores.** The score opened last, favorites and recently played scores have a colored border in the library and a colored tile on the overview (`services/scoreMarks.ts`).
+- Every theme has its own three colors, at least 3:1 against its cards and clearly apart from each other (`themes/themes.test.ts` checks it). The border never says it alone: there is a "Last opened" label, a star or a clock too.
+- A mark must tell people something new. On the Recently Played shelf only favorites are marked: its heading already says the rest.
+- Each mark can be switched off in the Themes window.
+
+**Themes with a picture** (`themes/scenes.ts`, `themes/scenicThemes.ts`).
+- A picture must look like the real thing at a glance. If it can't (a violin, a grand piano), leave the theme out.
+- The picture is a still vector drawing under 80 KB, in one fixed layer behind the library. It never moves, animates or repaints while scrolling, and it is never behind the music in the reader.
+- The drawings load only when a theme with a picture is chosen or the Themes window is open, and the window draws none while its list scrolls. The chosen one is kept on the device, so the first paint has it.
+- Words never sit on the picture. They get a plate in the theme's color (`on-scene`), so their contrast doesn't depend on what is drawn there.
+
 **Easy to hit and to understand.**
+- Everything in a list can be reached by scrolling down. Don't hide items off to the side.
 - Touch targets are at least 44 × 44 pt, with space between neighbours. Page-turn zones split the screen half and half.
 - Every icon-only button has an `aria-label` and a tooltip (`title`) that says what it does.
 - Feedback comes within 100 ms: a button looks pressed, the change shows, or progress appears.
@@ -148,6 +160,7 @@ Reader behaviour that can be tested in Chrome gets a Playwright test in `web/e2e
 
 Fix these when you are working nearby.
 
+- At 4× slower CPU, the Themes window takes 270–290 ms to open over a library of 100 scores (205 ms before it had pictures).
 - New animations don't yet check `prefers-reduced-motion`.
 - The first turn after opening a heavy score that was never opened before can take up to about 260 ms while workers start.
 - A score opened before its first pages are saved is still drawn from scratch: when it is opened within moments of arriving, or in the first minutes after a restore or a big sync, before the library has been prepared. That takes 0.1–1.4 s, and 1–5 s for heavy scans, inside PDF.js's inline-image painting (`paintInlineImageXObject`).

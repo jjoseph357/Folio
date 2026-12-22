@@ -1,164 +1,373 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { BatteryCharging, Check, Monitor, Moon, Palette, Sun, X } from 'lucide-react';
-import {
-  THEMES,
-  type ThemeDefinition,
-  type ThemeId,
-} from '../themes/themes';
+import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
+import { BatteryCharging, BookOpen, Check, ChevronDown, Clock, Monitor, Moon, Palette, Star, Sun, X } from 'lucide-react';
+import { SCENE_CATEGORIES, type SceneCategory, type SceneId } from '../themes/scenicThemes';
+import { THEMES, type ThemeDefinition, type ThemeId } from '../themes/themes';
+import type { AppSettings } from '../types/score';
 
 interface ThemePickerModalProps {
   open: boolean;
   activeTheme: ThemeId;
   onSelectTheme: (theme: ThemeId) => void;
+  settings: AppSettings;
+  onUpdateSettings: (settings: AppSettings) => void;
   onClose: () => void;
 }
 
-type FilterTab = 'all' | 'light' | 'dark';
+type Tone = 'all' | 'light' | 'dark';
+type Kind = 'all' | 'classic' | SceneCategory;
 
-const ThemeSwatchCard: React.FC<{
+interface Section {
+  id: string;
+  title: string;
+  note?: string;
+  icon?: React.ReactNode;
+  themes: ThemeDefinition[];
+}
+
+const CLASSIC = THEMES.filter((t) => !t.category);
+const SECTIONS: Section[] = [
+  {
+    id: 'black',
+    title: 'True Black',
+    note: 'Best for battery life',
+    icon: <BatteryCharging className="h-3.5 w-3.5 text-emerald-500" aria-hidden />,
+    themes: CLASSIC.filter((t) => t.trueBlack),
+  },
+  {
+    id: 'dark',
+    title: 'Dark',
+    icon: <Moon className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden />,
+    themes: CLASSIC.filter((t) => t.group === 'dark' && !t.trueBlack),
+  },
+  {
+    id: 'light',
+    title: 'Light',
+    icon: <Sun className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden />,
+    themes: CLASSIC.filter((t) => t.group === 'light'),
+  },
+  ...SCENE_CATEGORIES.map((c) => ({
+    id: c.id,
+    title: c.label,
+    themes: THEMES.filter((t) => t.category === c.id),
+  })),
+];
+const KINDS: { id: Kind; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'classic', label: 'Plain Colors' },
+  ...SCENE_CATEGORIES,
+];
+
+/** A theme's drawing for its swatch, made once the swatch is near the screen. */
+interface ScenePreview {
+  image: string;
+  horizon: number;
+}
+
+/**
+ * The drawings for the swatches on screen. All of them at once would hold the page up, so each
+ * is made as its swatch comes near, one per frame, and none while the list is scrolling.
+ */
+function useScenePreviews(scrollRef: React.RefObject<HTMLElement | null>, open: boolean, listKey: string) {
+  const [previews, setPreviews] = useState<ReadonlyMap<string, ScenePreview>>(new Map());
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!open || !scroller) return;
+    const waiting = new Set<string>();
+    let frame = 0;
+    let settle = 0;
+    let stopped = false;
+    const next = async () => {
+      const { sceneImage, sceneHorizon } = await import('../themes/scenes');
+      if (stopped) return;
+      const id = waiting.values().next().value as SceneId | undefined;
+      if (id === undefined) {
+        frame = 0;
+        return;
+      }
+      waiting.delete(id);
+      const preview = { image: sceneImage(id), horizon: sceneHorizon(id) };
+      setPreviews((prev) => (prev.has(id) ? prev : new Map(prev).set(id, preview)));
+      step();
+    };
+    const step = () => {
+      if (settle) {
+        frame = 0;
+        return;
+      }
+      frame = requestAnimationFrame(() => {
+        // Offline before the drawings were ever loaded: the swatches keep their colors.
+        next().catch(() => (frame = 0));
+      });
+    };
+    const onScroll = () => {
+      clearTimeout(settle);
+      settle = window.setTimeout(() => {
+        settle = 0;
+        if (waiting.size > 0 && !frame) step();
+      }, 100);
+    };
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          const id = (e.target as HTMLElement).dataset.sceneSwatch!;
+          if (e.isIntersecting) waiting.add(id);
+          else waiting.delete(id);
+        }
+        if (waiting.size > 0 && !frame) step();
+      },
+      { root: scroller, rootMargin: '160px 0px' },
+    );
+    scroller.querySelectorAll('[data-scene-swatch]').forEach((el) => io.observe(el));
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(frame);
+      clearTimeout(settle);
+      scroller.removeEventListener('scroll', onScroll);
+      io.disconnect();
+    };
+  }, [scrollRef, open, listKey]);
+  return previews;
+}
+
+const ThemeSwatchCard = React.memo(function ThemeSwatchCard({
+  def,
+  selected,
+  preview,
+  onSelect,
+}: {
   def: ThemeDefinition;
   selected: boolean;
-  onSelect: () => void;
-}> = ({ def, selected, onSelect }) => {
+  preview?: ScenePreview;
+  onSelect: (id: ThemeId) => void;
+}) {
   const { palette } = def;
+  // The three marks a library card can have, so a theme shows them before it is chosen.
+  const marks = [palette.lastOpened, palette.favorite, palette.recent];
   return (
     <button
       type="button"
-      onClick={onSelect}
+      onClick={() => onSelect(def.id)}
       aria-pressed={selected}
-      className={`group flex flex-col overflow-hidden rounded-2xl border text-left transition-all active:scale-[0.98] ${
+      data-scene-swatch={def.category ? def.id : undefined}
+      className={`flex flex-col overflow-hidden rounded-2xl border text-left active:scale-[0.98] ${
         selected
-          ? 'border-[var(--accent)] ring-2 ring-[var(--accent)] shadow-md'
-          : 'border-[var(--border-subtle)] hover:border-[var(--accent)]/60 hover:shadow-sm'
+          ? 'border-[var(--accent)] shadow-md ring-2 ring-[var(--accent)]'
+          : 'border-[var(--border-subtle)] hover:border-[var(--accent)]'
       }`}
       style={{ backgroundColor: palette.bgSurface }}
     >
-      {/* Realistic miniature Folio UI preview */}
+      {/* A small Folio: the bar at the top, and three scores */}
       <div
-        className="relative flex h-20 w-full flex-col justify-between p-2.5"
-        style={{ backgroundColor: palette.bgCanvas }}
+        aria-hidden
+        className="flex h-24 w-full flex-col justify-between bg-cover"
+        style={{
+          backgroundColor: palette.bgCanvas,
+          backgroundImage: preview?.image,
+          backgroundPosition: preview && `center ${preview.horizon}%`,
+        }}
       >
-        {/* Mini top bar */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <span
-              className="h-3.5 w-3.5 rounded-md"
-              style={{ backgroundColor: palette.accent }}
-            />
-            <span
-              className="h-1.5 w-10 rounded-full opacity-80"
-              style={{ backgroundColor: palette.textPrimary }}
-            />
-          </div>
-          <div className="flex items-center gap-1">
-            <span
-              className="h-2.5 w-2.5 rounded-full"
-              style={{ backgroundColor: palette.bgElevated }}
-            />
-            <span
-              className="h-2.5 w-6 rounded-full"
-              style={{ backgroundColor: palette.accent }}
-            />
-          </div>
+        <div
+          className="flex items-center justify-between gap-2 px-2 py-1.5"
+          style={{ backgroundColor: palette.bgCanvas }}
+        >
+          <span className="flex items-center gap-1.5">
+            <span className="h-3 w-3 rounded" style={{ backgroundColor: palette.accent }} />
+            <span className="h-1.5 w-9 rounded-full" style={{ backgroundColor: palette.textPrimary }} />
+          </span>
+          <span className="h-2.5 w-6 rounded-full" style={{ backgroundColor: palette.accent }} />
         </div>
-
-        {/* Mini sheet-music cards strip */}
-        <div className="flex items-end gap-1.5">
-          {[0, 1, 2].map((idx) => (
-            <div
-              key={idx}
-              className="flex flex-1 flex-col gap-1 rounded-md p-1.5"
-              style={{
-                backgroundColor: palette.bgSurface,
-                border: `1px solid ${palette.borderSubtle}`,
-              }}
+        <div className="flex items-end gap-1.5 px-2 pb-2">
+          {marks.map((color, i) => (
+            <span
+              key={i}
+              className="flex h-8 w-6 flex-col justify-center gap-0.5 rounded border-2 px-0.5"
+              style={{ backgroundColor: '#fbfaf6', borderColor: color }}
             >
-              <span
-                className="h-1 w-full rounded-full opacity-25"
-                style={{ backgroundColor: palette.textPrimary }}
-              />
-              <span
-                className="h-1 w-4/5 rounded-full opacity-25"
-                style={{ backgroundColor: palette.textPrimary }}
-              />
-              <span
-                className="h-1 w-3/5 rounded-full"
-                style={{
-                  backgroundColor: idx === 0 ? palette.accent : palette.textMuted,
-                  opacity: idx === 0 ? 0.9 : 0.35,
-                }}
-              />
-            </div>
+              <span className="h-px bg-black/35" />
+              <span className="h-px bg-black/35" />
+              <span className="h-px bg-black/35" />
+            </span>
           ))}
         </div>
       </div>
 
-      {/* Label & accent indicator */}
       <div
-        className="flex items-center justify-between gap-2 px-3 py-2.5"
-        style={{
-          backgroundColor: palette.bgSurface,
-          borderTop: `1px solid ${palette.borderSubtle}`,
-        }}
+        className="flex w-full flex-1 items-center justify-between gap-2 px-3 py-2.5"
+        style={{ borderTop: `1px solid ${palette.borderSubtle}` }}
       >
-        <div className="min-w-0">
-          <p
-            className="truncate text-xs font-semibold leading-tight"
-            style={{ color: palette.textPrimary }}
-          >
+        <span className="min-w-0">
+          <span className="block truncate text-xs font-semibold leading-tight" style={{ color: palette.textPrimary }}>
             {def.name}
-          </p>
-          <p
-            className="mt-0.5 truncate text-[10px]"
-            style={{ color: palette.textMuted }}
-          >
+          </span>
+          <span className="mt-0.5 block truncate text-[11px]" style={{ color: palette.textMuted }}>
             {def.subtitle}
-          </p>
-        </div>
+          </span>
+        </span>
         <span
-          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full ring-1 ring-black/15"
-          style={{
-            backgroundColor: palette.accent,
-            color: palette.accentFg,
-          }}
-          aria-hidden="true"
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
+          style={{ backgroundColor: palette.accent, color: palette.accentFg }}
+          aria-hidden
         >
           {selected && <Check className="h-3 w-3" />}
         </span>
       </div>
     </button>
   );
+});
+
+function Switch({
+  checked,
+  onChange,
+  icon,
+  label,
+  note,
+}: {
+  checked: boolean;
+  onChange: (on: boolean) => void;
+  icon?: React.ReactNode;
+  label: string;
+  note?: string;
+}) {
+  return (
+    <label className="flex min-h-9 cursor-pointer items-center gap-2.5 py-1 text-xs pointer-coarse:min-h-11">
+      {icon}
+      <span className="min-w-0 flex-1">
+        <span className="font-medium">{label}</span>
+        {note && <span className="block text-[11px] text-[var(--text-muted)]">{note}</span>}
+      </span>
+      <input
+        type="checkbox"
+        role="switch"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="peer sr-only"
+      />
+      <span
+        aria-hidden
+        className="flex h-6 w-10 shrink-0 items-center rounded-full bg-[var(--text-muted)] px-0.5 outline-offset-2 peer-checked:justify-end peer-checked:bg-[var(--accent)] peer-focus-visible:outline-2 peer-focus-visible:outline-[var(--accent)]"
+      >
+        <span className="h-5 w-5 rounded-full bg-[var(--bg-surface)]" />
+      </span>
+    </label>
+  );
+}
+
+const markDot = (color: string, icon: React.ReactNode) => (
+  <span
+    aria-hidden
+    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
+    style={{ backgroundColor: `var(${color})`, color: `var(${color}-fg)` }}
+  >
+    {icon}
+  </span>
+);
+const DOTS = {
+  l: markDot('--last-opened', <BookOpen className="h-3 w-3" />),
+  f: markDot('--favorite', <Star className="h-3 w-3 fill-current" />),
+  r: markDot('--recent', <Clock className="h-3 w-3" />),
 };
+
+/** What the library marks in color, and the switches for it. */
+function Highlights({ settings, onUpdate }: { settings: AppSettings; onUpdate: (s: AppSettings) => void }) {
+  const set = (change: Partial<AppSettings>) => onUpdate({ ...settings, ...change });
+  return (
+    <details className="group rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2.5 text-xs font-semibold [&::-webkit-details-marker]:hidden">
+        <span className="flex -space-x-1">
+          {DOTS.l}
+          {DOTS.f}
+          {DOTS.r}
+        </span>
+        <span className="flex-1">Score highlights</span>
+        <ChevronDown className="h-4 w-4 text-[var(--text-muted)] group-open:rotate-180" aria-hidden />
+      </summary>
+      <div className="flex flex-col pb-2.5">
+        <p className="pb-1 text-[11px] text-[var(--text-muted)]">
+          Colored borders on scores in your library. Each theme has its own colors for them.
+        </p>
+        <Switch
+          icon={DOTS.l}
+          label="Last opened"
+          checked={settings.markLastOpened}
+          onChange={(markLastOpened) => set({ markLastOpened })}
+        />
+        <Switch
+          icon={DOTS.f}
+          label="Favorites"
+          checked={settings.markFavorites}
+          onChange={(markFavorites) => set({ markFavorites })}
+        />
+        <Switch
+          icon={DOTS.r}
+          label="Recently played"
+          note={settings.recentLimit > 0 ? `Your last ${settings.recentLimit}, as on the shelf` : 'The shelf is off, so none are marked'}
+          checked={settings.markRecent}
+          onChange={(markRecent) => set({ markRecent })}
+        />
+        <div className="mt-1.5 border-t border-[var(--border-subtle)] pt-1.5">
+          <Switch
+            label="Show them on the overview too"
+            note="Recommended: the colors are how you find your place in the bar beside your library."
+            checked={settings.markOverview}
+            onChange={(markOverview) => set({ markOverview })}
+          />
+        </div>
+      </div>
+    </details>
+  );
+}
+
+const chip = (on: boolean) =>
+  `inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold whitespace-nowrap pointer-coarse:min-h-11 ${
+    on
+      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+      : 'bg-[var(--bg-canvas)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
+  }`;
 
 export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
   open,
   activeTheme,
   onSelectTheme,
+  settings,
+  onUpdateSettings,
   onClose,
 }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
-  const [filter, setFilter] = useState<FilterTab>('all');
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [tone, setTone] = useState<Tone>('all');
+  const [kind, setKind] = useState<Kind>('all');
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (open && !dialog.open) {
-      dialog.showModal();
-    } else if (!open && dialog.open) {
-      dialog.close();
-    }
+    if (open && !dialog.open) dialog.showModal();
+    else if (!open && dialog.open) dialog.close();
   }, [open]);
 
-  const lightThemes = useMemo(() => THEMES.filter((t) => t.group === 'light'), []);
-  const trueBlackThemes = useMemo(
-    () => THEMES.filter((t) => t.group === 'dark' && t.trueBlack),
-    [],
+  // The first time, the window shows before the themes further down are built.
+  const [allShown, setAllShown] = useState(false);
+  useEffect(() => {
+    if (!open || allShown) return;
+    const frame = requestAnimationFrame(() => startTransition(() => setAllShown(true)));
+    return () => cancelAnimationFrame(frame);
+  }, [open, allShown]);
+
+  const activeName =
+    activeTheme === 'system' ? 'Match System' : (THEMES.find((t) => t.id === activeTheme)?.name ?? 'Stage OLED');
+
+  const sections = useMemo(
+    () =>
+      SECTIONS.filter((s) => kind === 'all' || s.id === kind || (kind === 'classic' && s.themes[0]?.category === undefined))
+        .map((s) => ({ ...s, themes: s.themes.filter((t) => tone === 'all' || t.group === tone) }))
+        .filter((s) => s.themes.length > 0),
+    [kind, tone],
   );
-  const softDarkThemes = useMemo(
-    () => THEMES.filter((t) => t.group === 'dark' && !t.trueBlack),
-    [],
-  );
-  const darkCount = trueBlackThemes.length + softDarkThemes.length;
+  const previews = useScenePreviews(scrollRef, open, `${kind}:${tone}:${allShown}`);
+  const choose = (next: () => void) => {
+    next();
+    scrollRef.current?.scrollTo(0, 0);
+  };
 
   return (
     <dialog
@@ -166,19 +375,18 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
       {...({ closedby: 'any' } as Record<string, string>)}
       aria-labelledby="theme-picker-title"
       onClose={onClose}
-      className="folio-dialog !max-h-[90vh] !max-w-[min(94vw,680px)]"
+      className="folio-dialog !max-h-[90vh] !max-w-[min(94vw,760px)]"
     >
       <div className="flex max-h-[90vh] flex-col">
-        {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
+        <div className="flex items-center justify-between gap-3 px-5 pt-3.5 pb-2">
           <div className="flex items-center gap-2">
-            <Palette className="h-4 w-4 text-[var(--accent)]" />
+            <Palette className="h-4 w-4 text-[var(--accent)]" aria-hidden />
             <div>
               <h1 id="theme-picker-title" className="text-sm font-semibold">
-                Appearance & Themes
+                Themes
               </h1>
               <p className="text-[11px] text-[var(--text-muted)]">
-                Tap any theme to preview live — saved automatically
+                {activeName} is on. Pick another to try it.
               </p>
             </div>
           </div>
@@ -186,127 +394,99 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Themes"
-            className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+            title="Close"
+            className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)] pointer-coarse:h-11 pointer-coarse:w-11"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden />
           </button>
         </div>
 
-        {/* Filter Tabs + Match System toggle */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-5 py-2.5">
-          <div className="inline-flex rounded-full bg-[var(--bg-canvas)] p-0.5 ring-1 ring-[var(--border-subtle)]">
+        <div className="flex flex-col gap-2 border-b border-[var(--border-subtle)] pb-3">
+          <div className="flex flex-wrap items-center gap-1.5 px-5">
             {(
               [
-                { id: 'all', label: `All (${THEMES.length})` },
-                { id: 'dark', label: `Dark (${darkCount})` },
-                { id: 'light', label: `Light (${lightThemes.length})` },
+                ['all', 'Light & Dark'],
+                ['dark', 'Dark'],
+                ['light', 'Light'],
               ] as const
-            ).map((tab) => (
+            ).map(([id, label]) => (
               <button
-                key={tab.id}
+                key={id}
                 type="button"
-                onClick={() => setFilter(tab.id)}
-                className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                  filter === tab.id
-                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                }`}
+                aria-pressed={tone === id}
+                onClick={() => choose(() => setTone(id))}
+                className={chip(tone === id)}
               >
-                {tab.label}
+                {id === 'all' ? (
+                  <>
+                    <span className="sm:hidden">Both</span>
+                    <span className="hidden sm:inline">{label}</span>
+                  </>
+                ) : (
+                  label
+                )}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => onSelectTheme('system')}
+              aria-pressed={activeTheme === 'system'}
+              className={`${chip(activeTheme === 'system')} ml-auto`}
+            >
+              <Monitor className="h-3.5 w-3.5" aria-hidden />
+              Match System
+              {activeTheme === 'system' && <Check className="h-3 w-3" aria-hidden />}
+            </button>
+          </div>
+          <div role="group" aria-label="Kind of theme" className="folio-no-scrollbar flex gap-1.5 overflow-x-auto px-5 sm:flex-wrap">
+            {KINDS.map((k) => (
+              <button
+                key={k.id}
+                type="button"
+                aria-pressed={kind === k.id}
+                onClick={() => choose(() => setKind(k.id))}
+                className={chip(kind === k.id)}
+              >
+                {k.label}
               </button>
             ))}
           </div>
-
-          <button
-            type="button"
-            onClick={() => onSelectTheme('system')}
-            aria-pressed={activeTheme === 'system'}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-all active:scale-95 ${
-              activeTheme === 'system'
-                ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs'
-                : 'bg-[var(--bg-canvas)] text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
-            }`}
-          >
-            <Monitor className="h-3.5 w-3.5" />
-            <span>Match System</span>
-            {activeTheme === 'system' && <Check className="h-3 w-3" />}
-          </button>
         </div>
 
-        {/* Theme Grid */}
-        <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-5">
-          {(filter === 'all' || filter === 'dark') && (
-            <>
-              <section className="flex flex-col gap-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)]">
-                    <BatteryCharging className="h-3.5 w-3.5 text-emerald-500" />
-                    <span>True Black Themes</span>
-                  </div>
-                  <span className="text-[11px] text-[var(--text-muted)]">
-                    For maximum battery life, choose True Black
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  {trueBlackThemes.map((def) => (
-                    <ThemeSwatchCard
-                      key={def.id}
-                      def={def}
-                      selected={activeTheme === def.id}
-                      onSelect={() => onSelectTheme(def.id)}
-                    />
-                  ))}
-                </div>
-              </section>
-
-              <section className="flex flex-col gap-2.5">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)]">
-                  <Moon className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  <span>Dark Themes</span>
-                  <span className="text-[11px] font-normal opacity-80">
-                    (softer non-black backgrounds)
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  {softDarkThemes.map((def) => (
-                    <ThemeSwatchCard
-                      key={def.id}
-                      def={def}
-                      selected={activeTheme === def.id}
-                      onSelect={() => onSelectTheme(def.id)}
-                    />
-                  ))}
-                </div>
-              </section>
-            </>
-          )}
-
-          {(filter === 'all' || filter === 'light') && (
-            <section className="flex flex-col gap-2.5">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)]">
-                <Sun className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <span>Light Themes</span>
+        <div ref={scrollRef} className="flex flex-1 flex-col gap-5 overflow-y-auto p-5">
+          <Highlights settings={settings} onUpdate={onUpdateSettings} />
+          {(allShown ? sections : sections.slice(0, 2)).map((section) => (
+            // Laid out as it comes near. (The padding keeps the chosen one's ring from being cut off.)
+            <section
+              key={section.id}
+              aria-label={`${section.title} themes`}
+              className="-m-1 flex shrink-0 flex-col gap-2.5 p-1 [contain-intrinsic-height:auto_560px] [content-visibility:auto]"
+            >
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                {section.icon}
+                <h2>{section.title}</h2>
+                {section.note && <span className="font-normal text-[var(--text-muted)]">· {section.note}</span>}
               </div>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                {lightThemes.map((def) => (
+                {section.themes.map((def) => (
                   <ThemeSwatchCard
                     key={def.id}
                     def={def}
                     selected={activeTheme === def.id}
-                    onSelect={() => onSelectTheme(def.id)}
+                    preview={previews.get(def.id)}
+                    onSelect={onSelectTheme}
                   />
                 ))}
               </div>
             </section>
-          )}
+          ))}
         </div>
 
-        {/* Footer */}
         <div className="flex items-center justify-end border-t border-[var(--border-subtle)] px-5 py-3">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full bg-[var(--accent)] px-5 py-1.5 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90 active:scale-95"
+            className="min-h-8 rounded-full bg-[var(--accent)] px-5 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90 active:scale-95 pointer-coarse:min-h-11"
           >
             Done
           </button>

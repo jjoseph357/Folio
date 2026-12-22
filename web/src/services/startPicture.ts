@@ -28,6 +28,8 @@ interface StartPicture {
   /** <html>'s theme: data-theme and style. */
   theme: string;
   style: string;
+  /** Its scene, if the theme has one: kept once, in themeScene.ts's own entry. */
+  scene: string;
   /** What it was made from (see librarySignature). */
   from: string;
   html: string;
@@ -161,7 +163,7 @@ export function librarySignature(scores: readonly ScoreRecord[], rest: string): 
 /** The above, and what the library itself remembers and the screen it is on. */
 function pictureSignature(from: string): string {
   const root = document.documentElement;
-  const look = [root.getAttribute('data-theme'), root.getAttribute('style'), appVersion(), window.devicePixelRatio];
+  const look = [root.getAttribute('data-theme'), root.getAttribute('style'), root.getAttribute('data-scene'), appVersion(), window.devicePixelRatio];
   const banner = String(document.querySelector('.folio-library [data-install-banner]') !== null);
   return [from, banner, screenKey(), ...SORT_KEYS.map((k) => localStorage.getItem(k)), ...look].join('~');
 }
@@ -216,6 +218,7 @@ export function saveStartPicture(from: string): void {
       width: root.clientWidth,
       theme: root.getAttribute('data-theme') ?? '',
       style: root.getAttribute('style') ?? '',
+      scene: root.getAttribute('data-scene') ?? '',
       from: signature,
       html,
       at: Date.now(),

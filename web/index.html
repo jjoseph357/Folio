@@ -56,6 +56,15 @@
           var html = document.documentElement;
           if (p.theme) html.setAttribute('data-theme', p.theme);
           if (p.style) html.setAttribute('style', p.style);
+          // The drawing behind a scenic theme (src/themes/themeScene.ts).
+          var s = p.scene ? JSON.parse(localStorage.getItem('folio-scene-v1')) : null;
+          if (s && s.id === p.scene) {
+            var css = document.createElement('style');
+            css.id = 'folio-scene';
+            css.textContent = s.css;
+            document.head.appendChild(css);
+            html.setAttribute('data-scene', s.id);
+          }
           var el = document.createElement('div');
           el.id = 'start-picture';
           el.setAttribute('aria-hidden', 'true');

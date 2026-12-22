@@ -296,12 +296,25 @@ export interface AppSettings {
   recentLimit: number;
   googleClientId: string;
   dropboxAppKey: string;
+  /** Colored borders on the library's cards (Themes window). */
+  markFavorites: boolean;
+  markRecent: boolean;
+  markLastOpened: boolean;
+  /** The same three on the overview beside the library. */
+  markOverview: boolean;
+  /** The "Sync paused" button was put away; the Cloud button's dot still shows it. */
+  hideSyncPaused: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
   recentLimit: 6,
   googleClientId: '',
   dropboxAppKey: '',
+  markFavorites: true,
+  markRecent: true,
+  markLastOpened: true,
+  markOverview: true,
+  hideSyncPaused: false,
 };
 
 export const SUGGESTED_TAGS = [

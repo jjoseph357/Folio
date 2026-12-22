@@ -2,7 +2,7 @@ import { RefreshCw } from 'lucide-react';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { takeInviteFromUrl } from './utils/friendInvite';
-import { holdUpdates, setUpdateIdleCheck, useUpdateReady, applyUpdate } from './services/appUpdate';
+import { applyUpdate, dismissUpdate, holdUpdates, setUpdateIdleCheck, useUpdateReady } from './services/appUpdate';
 import {
   onlineFriendsCount,
   setFriendsList,
@@ -85,6 +85,7 @@ import {
 import { PreviewBar } from './components/imslp/PreviewBar';
 import type { ImslpPlayRequest, ImslpScoreMeta } from './components/imslp/preview';
 import { CloudModal } from './components/CloudModal';
+import { FloatingPill } from './components/FloatingPill';
 import { LibrarySyncPill } from './components/LibrarySyncCard';
 import { useStartLibrarySync } from './hooks/useLibrarySync';
 import { SocialModal } from './components/SocialModal';
@@ -102,6 +103,7 @@ import {
   isValidThemeId,
   type ThemeId,
 } from './themes/themes';
+import { applySceneToDocument } from './themes/themeScene';
 import { safeUuid } from './utils/uuid';
 import {
   forgetStartPictures,
@@ -312,6 +314,7 @@ export const App: React.FC = () => {
   // Before the first paint: the start screen is in your colours too.
   useLayoutEffect(() => {
     applyThemeToDocument(theme);
+    applySceneToDocument(theme);
     try {
       localStorage.setItem('folio-theme', theme);
     } catch {
@@ -1488,8 +1491,8 @@ export const App: React.FC = () => {
   // score you're reading is now the last opened), which nobody sees: the page is hidden.
   const [catchUp, setCatchUp] = useState(false);
   const shownByLibrary = useMemo(
-    () => librarySignature(scores, JSON.stringify([playlists, settings.recentLimit])),
-    [scores, playlists, settings.recentLimit],
+    () => librarySignature(scores, JSON.stringify([playlists, settings])),
+    [scores, playlists, settings],
   );
   const shownByLibraryRef = useRef(shownByLibrary);
   shownByLibraryRef.current = shownByLibrary;
@@ -1711,6 +1714,11 @@ export const App: React.FC = () => {
       {activeScoreId === null && (
         <LibrarySyncPill
           raised={updateReady}
+          pausedHidden={settings.hideSyncPaused}
+          onHidePaused={() => {
+            handleUpdateSettings({ ...settings, hideSyncPaused: true });
+            showToast('Hidden. The Cloud button keeps a dot while sync is paused.');
+          }}
           onOpen={(provider) => {
             setCloudInitialProvider(provider);
             setCloudOpen(true);
@@ -1719,14 +1727,18 @@ export const App: React.FC = () => {
       )}
 
       {updateReady && activeScoreId === null && (
-        <button
-          type="button"
+        <FloatingPill
+          className="bottom-[calc(5rem+env(safe-area-inset-bottom))] left-4"
           onClick={applyUpdate}
-          className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] left-4 z-40 inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold shadow-xl ring-1 ring-[var(--accent)]/40 active:scale-95"
+          onHide={() => {
+            dismissUpdate();
+            showToast('Hidden. The new version starts by itself after you leave Folio.');
+          }}
+          hideLabel="Hide the New version button"
         >
-          <RefreshCw className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden />
-          New version ready · Restart
-        </button>
+          <RefreshCw className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" aria-hidden />
+          <span className="truncate">New version ready · Restart</span>
+        </FloatingPill>
       )}
 
       <WithFriends>
@@ -1809,6 +1821,8 @@ export const App: React.FC = () => {
           open={themePickerOpen}
           activeTheme={theme}
           onSelectTheme={setTheme}
+          settings={settings}
+          onUpdateSettings={handleUpdateSettings}
           onClose={() => setThemePickerOpen(false)}
         />
       </OpenedOnce>

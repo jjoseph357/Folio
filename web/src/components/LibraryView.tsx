@@ -15,6 +15,7 @@ import {
   ArrowDownWideNarrow,
   ArrowUpDown,
   ArrowUpWideNarrow,
+  BookOpen,
   Check,
   CheckSquare,
   Clock,
@@ -44,6 +45,8 @@ import type {
   ScoreRecord,
 } from '../types/score';
 import { getThemeLabel, type ThemeId } from '../themes/themes';
+import { lastOpenedScoreId, marksOf, openedMarks, shelfMarks, type ScoreMark } from '../services/scoreMarks';
+import { SyncPausedDot } from './LibrarySyncCard';
 import { AnnotatedThumbnail } from './AnnotatedThumbnail';
 import { InstallAppBanner } from './InstallAppBanner';
 import { LibraryOverview, type OverviewItem, type OverviewRecent } from './LibraryOverview';
@@ -583,6 +586,8 @@ interface ScoreCardProps {
   hasPlaylists: boolean;
   /** The playlists, only while this card's playlist picker is open. */
   pickerPlaylists: PlaylistRecord[] | null;
+  /** What its border and chips say, most important first (services/scoreMarks.ts). */
+  marks: string;
   /** In the first screenful: its thumbnail is drawn with the card, not after. */
   eager: boolean;
   actions: React.RefObject<CardActions>;
@@ -596,6 +601,38 @@ interface ScoreCardProps {
 /** A button in the selection bar: 40 px tall with a mouse, 44 px (Apple's minimum) on touch. */
 const BAR_BUTTON =
   'inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35 pointer-coarse:h-11 pointer-coarse:px-3.5 pointer-coarse:text-sm';
+
+/** A marked card's border: one pixel outside the plain one, so nothing moves. */
+const MARK_BORDER: Record<ScoreMark, string> = {
+  l: 'border-[var(--last-opened)] ring-1 ring-[var(--last-opened)]',
+  f: 'border-[var(--favorite)] ring-1 ring-[var(--favorite)]',
+  r: 'border-[var(--recent)] ring-1 ring-[var(--recent)]',
+};
+const markBorder = (marks: string) =>
+  marks ? MARK_BORDER[marks[0] as ScoreMark] : 'border-[var(--border-subtle)]';
+
+/** Says in words or a shape what the border says in color: last opened, or recently played. */
+function OpenedChip({ marks }: { marks: string }) {
+  if (marks.includes('l')) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--last-opened)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--last-opened-fg)]">
+        <BookOpen className="h-2.5 w-2.5" aria-hidden />
+        Last opened
+      </span>
+    );
+  }
+  if (!marks.includes('r')) return null;
+  return (
+    <span
+      role="img"
+      aria-label="Recently played"
+      title="Recently played"
+      className="inline-flex h-[19px] w-[19px] items-center justify-center rounded-full bg-[var(--recent)] text-[var(--recent-fg)]"
+    >
+      <Clock className="h-3 w-3" aria-hidden />
+    </span>
+  );
+}
 
 /** The place of a card that isn't built: as tall as one, so the page keeps its height. */
 function CardPlace({ id }: { id: string }) {
@@ -618,6 +655,9 @@ interface CardBlockProps {
   eagerTo: number;
   /** Null when none of its built cards is selected. */
   selectedIds: ReadonlySet<string> | null;
+  /** Its last opened and recent scores (openedMarks); null when no built card is one. */
+  opened: ReadonlyMap<string, string> | null;
+  markFavorites: boolean;
   selectMode: boolean;
   hasPlaylists: boolean;
   /** The score whose playlist picker is open, if it is in this block, and the playlists. */
@@ -640,6 +680,7 @@ const CardBlock = React.memo(
               selectMode={p.selectMode}
               hasPlaylists={p.hasPlaylists}
               pickerPlaylists={p.pickerId === score.id ? p.playlists : null}
+              marks={marksOf(p.opened?.get(score.id), p.markFavorites && score.favorite)}
               eager={i >= p.eagerFrom && i < p.eagerTo}
               actions={p.actions}
             />
@@ -664,6 +705,7 @@ const ScoreCard = React.memo(function ScoreCard({
   selectMode,
   hasPlaylists,
   pickerPlaylists,
+  marks,
   eager,
   actions: a,
 }: ScoreCardProps) {
@@ -683,7 +725,8 @@ const ScoreCard = React.memo(function ScoreCard({
       className={`score-card group relative flex flex-col overflow-hidden rounded-2xl border bg-[var(--bg-surface)] shadow-sm hover:shadow-md ${
         isSelected
           ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
-          : 'border-[var(--border-subtle)]'
+          : // While selecting, a colored border means "selected" and nothing else.
+            selectMode ? 'border-[var(--border-subtle)]' : markBorder(marks)
       }`}
     >
       <button
@@ -735,7 +778,12 @@ const ScoreCard = React.memo(function ScoreCard({
             />
           </div>
 
-          <div className="absolute right-2.5 bottom-2.5 flex items-center gap-1">
+          <div className="absolute inset-x-2.5 bottom-2.5 flex flex-wrap items-center justify-end gap-1">
+            {marks && marks !== 'f' && (
+              <span className="mr-auto flex">
+                <OpenedChip marks={marks} />
+              </span>
+            )}
             {pbBpm && (
               <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-600/90 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                 <Trophy className="h-2.5 w-2.5" />
@@ -832,7 +880,7 @@ const ScoreCard = React.memo(function ScoreCard({
           }
           className={`absolute top-2.5 left-2.5 flex h-7 w-7 items-center justify-center rounded-full transition-opacity ${
             score.favorite
-              ? 'bg-black/70 text-amber-400 opacity-100'
+              ? 'bg-[var(--favorite)] text-[var(--favorite-fg)] opacity-100 shadow-sm'
               : 'bg-black/60 text-white/85 opacity-0 group-hover:opacity-100 focus:opacity-100'
           }`}
         >
@@ -845,7 +893,7 @@ const ScoreCard = React.memo(function ScoreCard({
         // still shows as one, so favoriting from the selection bar shows on each card.
         <span
           aria-label="Favorite"
-          className="pointer-events-none absolute top-2.5 right-2.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-amber-400 shadow-md"
+          className="pointer-events-none absolute top-2.5 right-2.5 flex h-7 w-7 items-center justify-center rounded-full bg-[var(--favorite)] text-[var(--favorite-fg)] shadow-md"
         >
           <Star className="h-3.5 w-3.5 fill-current" />
         </span>
@@ -1397,8 +1445,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       .slice(0, settings.recentLimit);
   }, [scores, settings.recentLimit]);
 
-  // Recently Played on iPad and computer: as few rows as the width allows, and rows of
-  // even length (8 → 4 + 4, not 7 + 1), so the shelf never needs sideways scrolling.
+  // What the cards and the overview mark. Each can be switched off in the Themes window. The
+  // maps only change when a different score is marked, so saving a score redraws one card.
+  const lastOpened = useMemo(() => lastOpenedScoreId(scores), [scores]);
+  const recentKey = recentScores.map((s) => s.id).join('\n');
+  const overviewMarks = useMemo(
+    () => openedMarks(lastOpened, recentKey ? recentKey.split('\n') : []),
+    [lastOpened, recentKey],
+  );
+  const { markFavorites, markRecent, markLastOpened, markOverview } = settings;
+  const cardMarks = useMemo(
+    () =>
+      openedMarks(markLastOpened ? lastOpened : null, markRecent && recentKey ? recentKey.split('\n') : []),
+    [lastOpened, recentKey, markLastOpened, markRecent],
+  );
+  const cardMarksOf = (s: ScoreRecord) => marksOf(cardMarks.get(s.id), markFavorites && s.favorite);
+
+  // Recently Played, on every screen: as few rows as the width allows, and rows of even length
+  // (8 → 4 + 4, not 7 + 1). Every recent score is in view; none hides off to the side.
   const recentRowRef = useRef<HTMLDivElement | null>(null);
   const [recentRowWidth, setRecentRowWidth] = useState(0);
   useLayoutEffect(() => {
@@ -1983,14 +2047,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         title: s.title,
         selected: selectedIds.has(s.id),
         favorite: s.favorite,
+        marks: markOverview ? marksOf(overviewMarks.get(s.id), s.favorite) : '',
         landmark,
       };
     });
-  }, [filtered, sortBy, selectedIds, composerGroups]);
+  }, [filtered, sortBy, selectedIds, composerGroups, overviewMarks, markOverview]);
   // The shelf above the grid is on the map too, while it shows.
   const overviewRecents = useMemo<OverviewRecent[]>(
-    () => (searching ? [] : recentScores.map(({ id, title, favorite }) => ({ id, title, favorite }))),
-    [recentScores, searching],
+    () =>
+      searching
+        ? []
+        : recentScores.map(({ id, title, favorite }) => ({
+            id,
+            title,
+            favorite,
+            marks: shelfMarks(markOverview && favorite),
+          })),
+    [recentScores, searching, markOverview],
   );
 
   const handleDrop = async (e: React.DragEvent) => {
@@ -2058,6 +2131,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           eagerFrom={eager0}
           eagerTo={eager1}
           selectedIds={any && selectedIds.size > 0 && built.some((s) => selectedIds.has(s.id)) ? selectedIds : null}
+          opened={any && built.some((s) => cardMarks.has(s.id)) ? cardMarks : null}
+          markFavorites={markFavorites}
           selectMode={any && selectMode}
           hasPlaylists={any && playlists.length > 0}
           pickerId={picked ? playlistPickerScoreId : null}
@@ -2088,6 +2163,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         selectMode={selectMode}
         hasPlaylists={playlists.length > 0}
         pickerPlaylists={playlistPickerScoreId === score.id ? playlists : null}
+        marks={cardMarksOf(score)}
         eager={i >= eagerFrom && i < eagerTo}
         actions={cardActions}
       />
@@ -2121,6 +2197,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       style={savedCardHeight ? ({ '--score-card-h': savedCardHeight } as React.CSSProperties) : undefined}
       className="folio-library relative flex min-h-full flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
     >
+      {/* The drawing of a scenic theme (themes/themeScene.ts); not there with the others. */}
+      <div aria-hidden className="folio-scene" />
+
       {/* Compact single-row header */}
       <header ref={headerRef} inert={covered} className="safe-pt fixed inset-x-0 top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
         <div className="relative flex h-15 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
@@ -2241,9 +2320,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onClick={onOpenCloud}
             title="Google Drive & Dropbox"
             aria-label="Cloud Sources"
-            className="flex h-8 w-8 items-center justify-center rounded-full sm:h-9 sm:w-9 border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]"
+            className="relative flex h-8 w-8 items-center justify-center rounded-full sm:h-9 sm:w-9 border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]"
           >
             <Cloud className="h-4 w-4" />
+            <SyncPausedDot />
           </button>
 
           <button
@@ -2325,7 +2405,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         {/* Recently Played Shelf with Friendly "Show" Size Control. Hidden while searching. */}
         {scores.length > 0 && !searching && (
           <section className="library-part flex flex-col gap-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="on-scene flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)]">
                 <Clock className="h-3.5 w-3.5 text-[var(--accent)]" />
                 <span>Recently Played</span>
@@ -2353,19 +2433,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
 
             {recentScores.length > 0 && (
-              // Phones: one swipeable row that snaps card by card. iPad and computer: every
-              // recent score in view at once, no sideways scrolling (a mouse wheel can't).
               <div
                 ref={recentRowRef}
-                className="-mx-4 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 pb-1.5 [scrollbar-width:none] sm:mx-0 sm:grid sm:snap-none sm:gap-3.5 sm:overflow-visible sm:px-0 sm:pb-0"
-                // Phones ignore this: they get the swipe row, not the grid.
+                className="grid gap-3.5"
                 style={{ gridTemplateColumns: `repeat(${recentColumns}, minmax(0, 150px))` }}
               >
                 {recentScores.map((score) => (
                   <div
                     key={`recent-${score.id}`}
                     data-recent-id={score.id}
-                    className="group relative flex w-[104px] shrink-0 snap-start flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-left shadow-xs transition-transform hover:-translate-y-0.5 hover:border-[var(--accent)] sm:w-auto"
+                    className={`group relative flex flex-col overflow-hidden rounded-2xl border ${markBorder(shelfMarks(markFavorites && score.favorite))} bg-[var(--bg-surface)] text-left shadow-xs transition-transform hover:-translate-y-0.5`}
                   >
                     <button
                       type="button"
@@ -2396,7 +2473,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           annotationsVisible={score.annotationsVisible}
                         />
                         {score.favorite && (
-                          <Star className="absolute top-1.5 left-1.5 h-3.5 w-3.5 fill-amber-400 text-amber-400 drop-shadow" />
+                          <span className="absolute top-1.5 left-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--favorite)] text-[var(--favorite-fg)]">
+                            <Star className="h-3 w-3 fill-current" />
+                          </span>
                         )}
                         {score.pageCount > 0 && (
                           <span className="absolute right-1.5 bottom-1.5 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white">
@@ -2632,7 +2711,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <div
               role="group"
               aria-label="Filter by tag"
-              className="library-part -mt-4 flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin]"
+              className="library-part on-scene -mt-4 flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin]"
             >
               <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden />
               {activeTag && (
@@ -2665,7 +2744,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             // No tags yet: say where tags come from instead of hiding the row (iPad and up;
             // phones keep the room for scores).
             filtered.length > 0 && (
-              <div className="library-part -mt-4 hidden items-center gap-1.5 text-[11px] text-[var(--text-muted)] sm:flex">
+              <div className="library-part on-scene -mt-4 hidden items-center gap-1.5 text-[11px] text-[var(--text-muted)] sm:flex">
                 <Tag className="h-3.5 w-3.5 shrink-0" aria-hidden />
                 <span>No tags yet.</span>
                 <button
@@ -2681,7 +2760,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
         {/* Thumbnail-First Sheet Music Grid */}
         {filtered.length === 0 ? (
-          <div className="library-part flex flex-1 flex-col items-center justify-center gap-3 py-20 text-center">
+          <div className="library-part on-scene flex flex-1 flex-col items-center justify-center gap-3 py-20 text-center">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--bg-elevated)] text-[var(--text-muted)]">
               <FileMusic className="h-7 w-7" />
             </div>
@@ -2719,7 +2798,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <div ref={gridRef} className="library-part flex flex-col gap-7">
             {sortGroups.map((group) => (
               <section key={group.key} className="flex flex-col gap-3">
-                <div className="flex items-center gap-3">
+                <div className="on-scene flex items-center gap-3">
                   <h2 className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
                     {group.label}
                   </h2>
@@ -2746,7 +2825,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
         )}
 
-        <footer className="library-part mt-12 flex items-center justify-center gap-3 pb-4 text-[11px] text-[var(--text-muted)] opacity-70">
+        <footer className="library-part on-scene mt-12 flex items-center justify-center gap-3 pb-4 text-[11px] text-[var(--text-muted)] opacity-70">
           <a href="./privacy.html" className="hover:text-[var(--text-primary)] hover:underline">
             Privacy Policy
           </a>

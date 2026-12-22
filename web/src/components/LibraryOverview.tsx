@@ -1,14 +1,16 @@
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LibraryCoveredContext } from './libraryCover';
 import { loadThumbnail } from '../storage/db';
+import { MARK_LABEL, MARK_VAR, type ScoreMark } from '../services/scoreMarks';
 
 /**
  * A scaled-down map of the whole library (the Recently Played shelf, then the grid) pinned to
  * the right edge (an overview + detail
  * layout, after Gutwin & Cockburn's work on spatial overviews for finding and revisiting
  * items). Every card keeps the same place in the map as in the grid, so you learn where
- * things live. Favourites are gold, and selected scores light up, so a scattered selection
- * stays visible while you scroll, and pressing or dragging anywhere on the map jumps the grid there.
+ * things live. Favourites, the Recently Played shelf and the score opened last have the theme's
+ * colours for them, as on the cards, and selected scores light up, so a scattered selection
+ * stays visible while you scroll. Pressing or dragging anywhere on the map jumps the grid there.
  */
 
 export interface OverviewItem {
@@ -16,12 +18,14 @@ export interface OverviewItem {
   title: string;
   selected: boolean;
   favorite: boolean;
+  /** What to mark it with, most important first (services/scoreMarks.ts); '' when switched off. */
+  marks: string;
   /** Group heading this score starts, such as "B", a composer or a month: a landmark. */
   landmark?: string;
 }
 
 /** A score on the Recently Played shelf; its card there carries data-recent-id. */
-export type OverviewRecent = Pick<OverviewItem, 'id' | 'title' | 'favorite'>;
+export type OverviewRecent = Pick<OverviewItem, 'id' | 'title' | 'favorite' | 'marks'>;
 
 /** Up to this many cards, the map is measured in the frame that changes them. */
 const MEASURE_AT_ONCE = 240;
@@ -60,8 +64,6 @@ const RAIL_WIDTH = 46;
 const GAP = 2;
 /** Room around the tiles on the canvas for selection rings and group lines. */
 const EDGE = 4;
-/** Favourites on the map: a gold with at least 3:1 contrast on every theme's background. */
-const FAVORITE = '#c26d00';
 
 // Each score's picture, shrunk to its tile once: the map keeps a few kilobytes per score,
 // never a full-size decoded picture. null: the score has no picture.
@@ -327,6 +329,8 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     ctx.setTransform(dpr, 0, 0, dpr, EDGE * dpr, EDGE * dpr);
     const css = getComputedStyle(canvas);
     const accent = css.getPropertyValue('--accent').trim() || '#6d5efc';
+    const text = css.getPropertyValue('--text-primary').trim() || '#888';
+    const markColor = (mark: string) => css.getPropertyValue(MARK_VAR[mark as ScoreMark]).trim() || accent;
     const muted = css.getPropertyValue('--text-muted').trim() || '#888';
     const box = (x: number, y: number, w: number, h: number, r: number) => {
       ctx.beginPath();
@@ -350,12 +354,19 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
         ctx.fillStyle = accent;
         box(t.x - 2, t.y - 2, t.w + 4, t.h + 4, 4);
       }
-      if (it.favorite) {
-        // Gold, and a little larger than the rest: told apart by more than its colour.
+      const { marks } = it;
+      // While scores are selected, those are what stands out.
+      const markAlpha = selected || selectedCount === 0 ? 1 : 0.5;
+      if (marks) {
+        // A little larger than the rest, and the last opened framed as well: told apart by
+        // more than their colour.
         const grow = selected ? 0 : 0.75;
-        // Some accents are gold too: while scores are selected, those are what stands out.
-        ctx.globalAlpha = selected || selectedCount === 0 ? 1 : 0.5;
-        ctx.fillStyle = FAVORITE;
+        ctx.globalAlpha = markAlpha;
+        if (marks[0] === 'l' && !selected) {
+          ctx.fillStyle = text;
+          box(t.x - 2, t.y - 2, t.w + 4, t.h + 4, 3);
+        }
+        ctx.fillStyle = markColor(marks[0]);
         box(t.x - grow, t.y - grow, t.w + 2 * grow, t.h + 2 * grow, 2);
       } else if (!selected) {
         ctx.globalAlpha = 0.8;
@@ -367,7 +378,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
         const h = Math.max(1, Math.round(t.h * dpr));
         const picture = tilePictures.get(t.id);
         if (picture) {
-          ctx.globalAlpha = it.favorite ? 0.45 : selected ? 0.6 : 0.9;
+          ctx.globalAlpha = marks ? 0.45 * markAlpha : selected ? 0.6 : 0.9;
           ctx.drawImage(picture.image, t.x, t.y, t.w, t.h);
         }
         // The shelf makes do with the grid's picture of the same score, whatever its size.
@@ -375,6 +386,13 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
         if (picture === undefined || wrongSize) {
           requestTilePicture(t.id, w, h, pictureArrived);
         }
+      }
+      // Two things at once (a favorite on the shelf, say): the second along the bottom.
+      if (marks.length > 1) {
+        const h = t.h * 0.34;
+        ctx.globalAlpha = markAlpha;
+        ctx.fillStyle = markColor(marks[1]);
+        ctx.fillRect(t.x, t.y + t.h - h, t.w, h);
       }
     }
     ctx.globalAlpha = 1;
@@ -458,6 +476,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   // What sits under the pointer: the nearest tile and the landmark it belongs to.
   let hoverTitle = '';
   let hoverLandmark = '';
+  let hoverMark = '';
   if (pointerY !== null) {
     let current = '';
     for (const t of tiles) {
@@ -466,6 +485,9 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       if (landmark && t.y <= pointerY) current = landmark;
       if (it && t.y <= pointerY && pointerY <= t.y + t.h + GAP) {
         hoverTitle = it.favorite ? `★ ${it.title}` : it.title;
+        // The star says favorite.
+        const opened = it.marks.includes('l') ? 'l' : it.marks.includes('r') ? 'r' : null;
+        hoverMark = opened ? MARK_LABEL[opened] : '';
       }
     }
     hoverLandmark = current;
@@ -561,6 +583,9 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
           )}
           {hoverTitle && (
             <span className="max-w-52 truncate text-[11px] text-[var(--text-muted)]">{hoverTitle}</span>
+          )}
+          {hoverMark && (
+            <span className="text-[11px] font-semibold text-[var(--text-primary)]">{hoverMark}</span>
           )}
         </div>
       )}
