@@ -79,6 +79,8 @@ export interface InkStroke {
   opacity: number;
   /** 'behind' (default multiply blend behind black notes) or 'over' (opaque above score) */
   layer?: InkLayer;
+  /** What erasing left of one stroke: its pieces share this, and are painted as one layer. */
+  partOf?: string;
   points: InkPoint[];
 }
 

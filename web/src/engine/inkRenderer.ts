@@ -253,36 +253,149 @@ export function inkOpacity(tool: StrokeTool, opacity: number): number {
   return tool === 'highlighter' ? opacity : Math.max(0.05, Math.min(1, opacity));
 }
 
-export function drawStrokeOnCtx(
-  ctx: CanvasRenderingContext2D,
-  stroke: InkStroke,
-  w: number,
-  h: number,
-) {
-  if (stroke.points.length === 0) return;
-  const s = strokeSamples(stroke.points, stroke.tool, stroke.width, w, h);
-  if (stroke.tool === 'pen' && s.length === 3) s[2] = Math.max(0.8, s[2]);
-  const count = s.length / 3;
+/**
+ * Safari on iPad paints a stroke() of more than 256 points in several pieces (WebKit bug 223799),
+ * so translucent ink got a darker layer everywhere the pieces overlapped. Lines longer than this
+ * (well under that limit) are painted solid on a canvas of their own and laid down once.
+ */
+const DIRECT_STROKE_MAX_POINTS = 128;
 
-  ctx.save();
-  const paint = inkPaint(ctx, stroke.tool, stroke.color);
-  ctx.globalAlpha = inkOpacity(stroke.tool, stroke.opacity);
-  // Highlighter: multiply, so the notes underneath stay black.
-  if (stroke.tool === 'highlighter') ctx.globalCompositeOperation = 'multiply';
+/** The spare canvas for that. Kept while small; a big one goes as soon as the painting is done. */
+let inkLayer: HTMLCanvasElement | null = null;
+const KEEP_INK_LAYER_PIXELS = 1_000_000;
+
+/** Frees the spare canvas if it holds much memory. */
+function releaseInkLayer() {
+  if (!inkLayer || inkLayer.width * inkLayer.height <= KEEP_INK_LAYER_PIXELS) return;
+  inkLayer.width = 0;
+  inkLayer.height = 0;
+  inkLayer = null;
+}
+
+/** A clear spare canvas of at least this size, its origin at (x, y) of the canvas painted on. */
+function clearInkLayer(x: number, y: number, w: number, h: number): CanvasRenderingContext2D | null {
+  inkLayer ??= document.createElement('canvas');
+  const ctx = inkLayer.getContext('2d');
+  if (!ctx) return null;
+  if (inkLayer.width < w || inkLayer.height < h) {
+    inkLayer.width = Math.max(inkLayer.width, w); // sizing it also clears it
+    inkLayer.height = Math.max(inkLayer.height, h);
+  } else {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+  }
+  ctx.setTransform(1, 0, 0, 1, -x, -y);
+  return ctx;
+}
+
+/** Adds a stroke's samples to the canvas in one go. */
+function inkSamples(
+  ctx: CanvasRenderingContext2D,
+  tool: StrokeTool,
+  s: number[],
+  paint: string | CanvasPattern,
+) {
   ctx.beginPath();
-  if (isUniformWidth(stroke.tool, s)) {
+  if (isUniformWidth(tool, s)) {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.lineWidth = s[2] * 2;
     ctx.strokeStyle = paint;
-    tracePolyline(ctx, s, 0, count);
+    tracePolyline(ctx, s, 0, s.length / 3);
     ctx.stroke();
   } else {
     ctx.fillStyle = paint;
-    traceRibbon(ctx, s, 0, count);
+    traceRibbon(ctx, s, 0, s.length / 3);
     ctx.fill();
   }
-  ctx.restore();
+}
+
+/**
+ * Puts ink on `ctx` as one even layer, however often it crosses itself: solid on the spare canvas
+ * first, like the ink under the pen (LiveInkStroke), then laid down once with the opacity and
+ * blending set on `ctx`. False when there is no canvas to spare.
+ */
+function layDownOnce(
+  ctx: CanvasRenderingContext2D,
+  { tool, color }: InkStroke,
+  pieces: number[][],
+  clip: InkRect,
+): boolean {
+  let box: InkRect | null = null;
+  for (const s of pieces) {
+    const b = samplesBox(s);
+    box = box
+      ? {
+          x0: Math.min(box.x0, b.x0),
+          y0: Math.min(box.y0, b.y0),
+          x1: Math.max(box.x1, b.x1),
+          y1: Math.max(box.y1, b.y1),
+        }
+      : b;
+  }
+  if (!box) return true;
+  const x = Math.max(clip.x0, box.x0);
+  const y = Math.max(clip.y0, box.y0);
+  const w = Math.min(clip.x1, box.x1) - x;
+  const h = Math.min(clip.y1, box.y1) - y;
+  if (w <= 0 || h <= 0) return true;
+  const layer = clearInkLayer(x, y, w, h);
+  if (!layer) return false;
+  for (const s of pieces) inkSamples(layer, tool, s, color);
+  if (tool === 'pencil') {
+    // The graphite's grain is see-through itself: put into the finished shape, once.
+    layer.globalCompositeOperation = 'source-in';
+    layer.fillStyle = inkPaint(layer, tool, color);
+    layer.fillRect(x, y, w, h);
+    layer.globalCompositeOperation = 'source-over';
+  }
+  ctx.drawImage(layer.canvas, 0, 0, w, h, x, y, w, h);
+  return true;
+}
+
+/** Whether two strokes are what erasing left of the same one. */
+export function samePiece(a: InkStroke | undefined, b: InkStroke | undefined): boolean {
+  return a?.partOf !== undefined && a.partOf === b?.partOf;
+}
+
+/**
+ * Paints strokes in order, each as one even layer (and what erasing left of one stroke together
+ * as one). With `clip`, only that box of the canvas needs its ink.
+ */
+export function drawStrokesOnCtx(
+  ctx: CanvasRenderingContext2D,
+  strokes: InkStroke[],
+  w: number,
+  h: number,
+  clip: InkRect = { x0: 0, y0: 0, x1: Math.ceil(w), y1: Math.ceil(h) },
+) {
+  for (let i = 0; i < strokes.length; ) {
+    const stroke = strokes[i];
+    const pieces: number[][] = [];
+    do {
+      const { points, tool, width } = strokes[i];
+      const s = strokeSamples(points, tool, width, w, h);
+      if (tool === 'pen' && s.length === 3) s[2] = Math.max(0.8, s[2]);
+      if (s.length > 0) pieces.push(s);
+      i++;
+    } while (samePiece(stroke, strokes[i]));
+
+    ctx.save();
+    ctx.globalAlpha = inkOpacity(stroke.tool, stroke.opacity);
+    // Highlighter: multiply, so the notes underneath stay black.
+    if (stroke.tool === 'highlighter') ctx.globalCompositeOperation = 'multiply';
+    const solid = stroke.tool === 'pen' && ctx.globalAlpha === 1;
+    const direct =
+      solid ||
+      (pieces.length === 1 &&
+        (pieces[0].length / 3 <= DIRECT_STROKE_MAX_POINTS || !isUniformWidth(stroke.tool, pieces[0])));
+    if (direct || !layDownOnce(ctx, stroke, pieces, clip)) {
+      const paint = inkPaint(ctx, stroke.tool, stroke.color);
+      for (const s of pieces) inkSamples(ctx, stroke.tool, s, paint);
+    }
+    ctx.restore();
+  }
+  releaseInkLayer();
 }
 
 export function drawStickersOnCtx(
@@ -389,13 +502,12 @@ export function drawPageAnnotationsOnCtx(
   h: number,
   layerFilter: 'all' | 'behind' | 'over' = 'all',
 ) {
-  const pageStrokes = annotations.strokes.filter((s) => s.page === pageNumber);
-  for (const stroke of pageStrokes) {
-    const isOver = stroke.tool !== 'highlighter' && stroke.layer === 'over';
-    if (layerFilter === 'behind' && isOver) continue;
-    if (layerFilter === 'over' && !isOver) continue;
-    drawStrokeOnCtx(ctx, stroke, w, h);
-  }
+  const pageStrokes = annotations.strokes.filter((s) => {
+    if (s.page !== pageNumber) return false;
+    const isOver = s.tool !== 'highlighter' && s.layer === 'over';
+    return layerFilter === 'all' || (layerFilter === 'over') === isOver;
+  });
+  drawStrokesOnCtx(ctx, pageStrokes, w, h);
   if (layerFilter !== 'behind') {
     const pageStickers = annotations.stickers.filter((s) => s.page === pageNumber);
     const pageLabels = (annotations.textLabels ?? []).filter((t) => t.page === pageNumber);
@@ -454,6 +566,11 @@ export interface InkRect {
 function samplesRect(points: InkPoint[], tool: StrokeTool, width: number, w: number, h: number): InkRect {
   const s = strokeSamples(points, tool, width, w, h);
   if (tool === 'pen' && s.length === 3) s[2] = Math.max(0.8, s[2]);
+  return samplesBox(s);
+}
+
+/** The canvas pixels the ink of these samples (x, y, r) covers. */
+function samplesBox(s: number[]): InkRect {
   let x0 = Infinity;
   let y0 = Infinity;
   let x1 = -Infinity;
@@ -735,6 +852,7 @@ function cutStroke(
   return pieces.map((points, i) => ({
     ...stroke,
     id: i === 0 ? stroke.id : safeUuid(),
+    ...(pieces.length > 1 && { partOf: stroke.partOf ?? stroke.id }),
     points,
   }));
 }

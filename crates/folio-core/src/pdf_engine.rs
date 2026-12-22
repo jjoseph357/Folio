@@ -115,10 +115,15 @@ pub fn export_annotated_pdf(
 
             // Transform normalized (0..1, top-left origin) into PDF user space respecting MediaBox & rotation
             if let Some(strokes) = page_strokes {
-                for (i, stroke) in strokes.iter().enumerate() {
-                    if stroke.points.is_empty() {
-                        continue;
-                    }
+                let strokes: Vec<&InkStroke> =
+                    strokes.iter().copied().filter(|s| !s.points.is_empty()).collect();
+                // What erasing left of one stroke is painted by a single S, so it stays one even
+                // layer where the pieces overlap.
+                let same_piece = |a: &InkStroke, b: &InkStroke| {
+                    a.part_of.is_some() && a.part_of == b.part_of
+                };
+                for (i, pieces) in strokes.chunk_by(|a, b| same_piece(a, b)).enumerate() {
+                    let stroke = pieces[0];
                     let gs_name = format!("FolioGS{i}");
                     let gs_dict = match stroke.tool {
                         StrokeTool::Highlighter => dictionary! {
@@ -150,24 +155,23 @@ pub fn export_annotated_pdf(
                         box_w
                     };
                     let line_w = (stroke.width * display_w).max(0.75);
-                    let smoothed = smooth_points(&stroke.points, 2);
-
                     ops.push_str(&format!(
                         "q /{gs_name} gs {r:.3} {g:.3} {b:.3} RG {line_w:.2} w 1 J 1 j\n"
                     ));
 
-                    let (sx, sy) = map_norm_to_pdf(smoothed[0].x, smoothed[0].y, x0, y0, box_w, box_h, rotation);
-                    if smoothed.len() == 1 {
-                        ops.push_str(&format!("{sx:.2} {sy:.2} m {:.2} {:.2} l S\n", sx + 0.2, sy));
-                    } else {
+                    for piece in pieces {
+                        let smoothed = smooth_points(&piece.points, 2);
+                        let (sx, sy) = map_norm_to_pdf(smoothed[0].x, smoothed[0].y, x0, y0, box_w, box_h, rotation);
                         ops.push_str(&format!("{sx:.2} {sy:.2} m\n"));
+                        if smoothed.len() == 1 {
+                            ops.push_str(&format!("{:.2} {:.2} l\n", sx + 0.2, sy));
+                        }
                         for pt in &smoothed[1..] {
                             let (px, py) = map_norm_to_pdf(pt.x, pt.y, x0, y0, box_w, box_h, rotation);
                             ops.push_str(&format!("{px:.2} {py:.2} l\n"));
                         }
-                        ops.push_str("S\n");
                     }
-                    ops.push_str("Q\n");
+                    ops.push_str("S\nQ\n");
                 }
             }
 
@@ -750,6 +754,7 @@ mod tests {
                 color: "#facc15".into(),
                 width: 0.025,
                 opacity: 0.4,
+                part_of: None,
                 points: vec![
                     InkPoint { x: 0.1, y: 0.3, pressure: 0.5 },
                     InkPoint { x: 0.5, y: 0.3, pressure: 0.5 },
@@ -781,5 +786,42 @@ mod tests {
 
         let info = inspect_pdf(&exported).expect("exported PDF should be valid");
         assert_eq!(info.page_count, 6);
+    }
+
+    #[test]
+    fn what_erasing_left_of_a_stroke_is_exported_as_one_layer() {
+        let piece = |id: &str, part_of: Option<&str>, y: f32| InkStroke {
+            id: id.into(),
+            page: 1,
+            tool: StrokeTool::Highlighter,
+            color: "#facc15".into(),
+            width: 0.025,
+            opacity: 0.4,
+            part_of: part_of.map(Into::into),
+            points: vec![
+                InkPoint { x: 0.1, y, pressure: 0.5 },
+                InkPoint { x: 0.8, y, pressure: 0.5 },
+            ],
+        };
+        let annotations = PageAnnotations {
+            strokes: vec![
+                piece("a", Some("a"), 0.300),
+                piece("b", Some("a"), 0.305),
+                piece("c", Some("c"), 0.310),
+                piece("d", None, 0.315),
+                piece("e", None, 0.320),
+            ],
+            stickers: vec![],
+        };
+        let options = ExportOptions { include_annotations: true, custom_page_order: None };
+        let exported =
+            export_annotated_pdf(&generate_demo_score_pdf().unwrap(), &annotations, &options).unwrap();
+        let doc = Document::load_mem(&exported).unwrap();
+        let content = doc.get_page_content(doc.get_pages()[&1]).unwrap();
+        let content = String::from_utf8_lossy(&content);
+        let ink = &content[content.find("/FolioGS0 gs").expect("ink on the page")..];
+        assert_eq!(ink.matches(" gs ").count(), 4);
+        assert_eq!(ink.matches("\nS\n").count(), 4);
+        assert_eq!(ink.matches(" m\n").count(), 5);
     }
 }

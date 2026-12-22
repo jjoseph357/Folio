@@ -8,10 +8,11 @@ import {
 } from '../engine/pdfRenderer';
 import {
   changedInkRect,
-  drawStrokeOnCtx,
+  drawStrokesOnCtx,
   eraseAreaFromStrokes,
   inkChangeRects,
   inkOpacity,
+  samePiece,
   strokeInkRect,
   strokesTouchedBy,
   type InkChange,
@@ -415,6 +416,8 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
             break;
           }
         }
+        // A piece of the last stroke painted (an undone erase) goes into that stroke's layer.
+        if (samePiece(next[alreadyPainted - 1], next[alreadyPainted])) alreadyPainted = -1;
       }
       if (alreadyPainted < 0) {
         if (hint && sameStrokes(hint.from, prev.strokes) && sameStrokes(hint.to, next)) {
@@ -448,25 +451,30 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       if (!ctx) return;
       const reuse = canvas === prevCanvas && canvas.width === pxW && canvas.height === pxH;
       if (reuse && alreadyPainted >= 0) {
-        for (let i = alreadyPainted; i < next.length; i++) {
-          if (inLayer(next[i])) drawStrokeOnCtx(ctx, next[i], pxW, pxH);
-        }
+        drawStrokesOnCtx(ctx, next.slice(alreadyPainted).filter(inLayer), pxW, pxH);
         return;
       }
       if (reuse && dirty) {
         if (dirty.length === 0) return;
+        // Strokes only need painting inside the box around all the changes.
+        const around = dirty.reduce((a, d) => ({
+          x0: Math.min(a.x0, d.x0),
+          y0: Math.min(a.y0, d.y0),
+          x1: Math.max(a.x1, d.x1),
+          y1: Math.max(a.y1, d.y1),
+        }));
         ctx.save();
         ctx.beginPath();
         for (const d of dirty) ctx.rect(d.x0, d.y0, d.x1 - d.x0, d.y1 - d.y0);
         ctx.clip();
         for (const d of dirty) ctx.clearRect(d.x0, d.y0, d.x1 - d.x0, d.y1 - d.y0);
-        for (const stroke of next) {
-          if (!inLayer(stroke)) continue;
+        const boxes = dirty;
+        const near = next.filter((stroke) => {
+          if (!inLayer(stroke)) return false;
           const r = strokeInkRect(stroke, pxW, pxH);
-          if (dirty.some((d) => r.x1 > d.x0 && r.x0 < d.x1 && r.y1 > d.y0 && r.y0 < d.y1)) {
-            drawStrokeOnCtx(ctx, stroke, pxW, pxH);
-          }
-        }
+          return boxes.some((d) => r.x1 > d.x0 && r.x0 < d.x1 && r.y1 > d.y0 && r.y0 < d.y1);
+        });
+        drawStrokesOnCtx(ctx, near, pxW, pxH, around);
         ctx.restore();
         return;
       }
@@ -475,9 +483,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         canvas.height = pxH;
       }
       ctx.clearRect(0, 0, pxW, pxH);
-      for (const stroke of next) {
-        if (inLayer(stroke)) drawStrokeOnCtx(ctx, stroke, pxW, pxH);
-      }
+      drawStrokesOnCtx(ctx, next.filter(inLayer), pxW, pxH);
     };
 
     if (behindCanvas && hasBehindStrokes) {

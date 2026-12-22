@@ -87,6 +87,7 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 - After zooming in, draw the page again at the new size. A zoomed old bitmap may show only while the new one draws.
 - Icons are vectors (lucide-react or SVG), never bitmaps. Text is real text, never part of an image.
 - A saved low-resolution picture may show only until the sharp page arrives, never in its place.
+- One pen stroke is one even layer, however often it crosses itself. Safari paints a line of more than 256 points in pieces (WebKit bug 223799), and see-through pieces darken where they overlap, so see-through ink goes on solid on a spare canvas and is laid down once (`drawStrokesOnCtx` in `engine/inkRenderer.ts`). What erasing leaves of a stroke keeps `partOf`, so it stays one layer.
 
 **Visible.**
 - Text contrast is at least 4.5:1, and 3:1 for large text, icons and control borders (WCAG AA). Check both the light and the dark theme, and the colour themes in `themes/`.

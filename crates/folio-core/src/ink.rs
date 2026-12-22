@@ -31,6 +31,9 @@ pub struct InkStroke {
     pub width: f32,
     /// Opacity 0.0..=1.0.
     pub opacity: f32,
+    /// What erasing left of one stroke: its pieces share this, and are painted as one layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<String>,
     pub points: Vec<InkPoint>,
 }
 
@@ -246,6 +249,7 @@ mod tests {
                 color: "#000000".into(),
                 width: 0.004,
                 opacity: 1.0,
+                part_of: None,
                 points: vec![
                     InkPoint { x: 0.2, y: 0.5, pressure: 0.5 },
                     InkPoint { x: 0.8, y: 0.5, pressure: 0.5 },
@@ -258,6 +262,7 @@ mod tests {
                 color: "#000000".into(),
                 width: 0.004,
                 opacity: 1.0,
+                part_of: None,
                 points: vec![
                     InkPoint { x: 0.2, y: 0.5, pressure: 0.5 },
                     InkPoint { x: 0.8, y: 0.5, pressure: 0.5 },

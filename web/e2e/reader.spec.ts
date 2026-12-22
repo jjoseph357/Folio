@@ -268,6 +268,89 @@ test.describe('ink', () => {
   });
 });
 
+test.describe('ink that crosses itself', () => {
+  /** Paints a line of more than 256 points in pieces, as Safari on iPad does (WebKit bug 223799). */
+  const paintLongLinesInPieces = (page: Page) =>
+    page.addInitScript(() => {
+      const proto = CanvasRenderingContext2D.prototype;
+      const { beginPath, moveTo, lineTo, stroke } = proto;
+      const paths = new WeakMap<CanvasRenderingContext2D, Array<[number, number]>>();
+      proto.beginPath = function () {
+        paths.set(this, []);
+        beginPath.call(this);
+      };
+      proto.moveTo = function (x, y) {
+        paths.get(this)?.push([x, y]);
+        moveTo.call(this, x, y);
+      };
+      proto.lineTo = function (x, y) {
+        paths.get(this)?.push([x, y]);
+        lineTo.call(this, x, y);
+      };
+      proto.stroke = function (...args: []) {
+        const pts = paths.get(this) ?? [];
+        if (pts.length <= 256) return stroke.apply(this, args);
+        const w = window as unknown as { linesInPieces?: number };
+        w.linesInPieces = (w.linesInPieces ?? 0) + 1;
+        for (let from = 0; from < pts.length - 1; from += 255) {
+          beginPath.call(this);
+          moveTo.call(this, ...pts[from]);
+          for (const p of pts.slice(from + 1, from + 256)) lineTo.call(this, ...p);
+          stroke.call(this);
+        }
+      };
+    });
+
+  /** The strongest ink on a page's finished ink layers, 0-255, and how many pixels have ink. */
+  const strongestInk = (page: Page) =>
+    page.evaluate(() => {
+      let strongest = 0;
+      let inked = 0;
+      for (const c of [...document.querySelectorAll<HTMLCanvasElement>('[data-page="1"] canvas')].slice(1)) {
+        if (c.classList.contains('ink-surface') || c.width === 0) continue;
+        const data = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+        for (let i = 3; i < data.length; i += 4) {
+          if (data[i] > 0) inked++;
+          if (data[i] > strongest) strongest = data[i];
+        }
+      }
+      return { strongest, inked };
+    });
+
+  // The strongest one layer can be: the tool's opacity, and for the pencil also its grain's.
+  for (const [tool, oneLayer] of [
+    ['Highlighter', 0.36 * 255],
+    ['Pencil', 0.88 * 0.88 * 255],
+  ] as const) {
+    test(`${tool.toLowerCase()}: going back and forth without lifting the pen stays one even layer`, async ({ page }) => {
+      await paintLongLinesInPieces(page);
+      await importAndOpen(page, PAGES);
+      await setLayout(page, 1);
+      const cdp = await page.context().newCDPSession(page);
+      await page.getByRole('button', { name: tool, exact: true }).click();
+      const box = await pageBox(page, 1);
+      // Loops over the same spot, again and again.
+      const loops = Array.from({ length: 700 }, (_, i): [number, number] => [
+        box.x + box.width * (0.45 + 0.12 * Math.cos(i / 6) + 0.0001 * i),
+        box.y + box.height * (0.4 + 0.05 * Math.sin(i / 6)),
+      ]);
+      await penStroke(cdp, loops);
+      await expect.poll(async () => (await savedStrokes(page)).length).toBe(1);
+      await expect.poll(async () => (await strongestInk(page)).inked).toBeGreaterThan(2000);
+      const whole = await strongestInk(page);
+      expect(whole.strongest).toBeLessThanOrEqual(oneLayer + 2);
+      expect(await page.evaluate(() => (window as unknown as { linesInPieces?: number }).linesInPieces)).toBeGreaterThan(0);
+
+      // Erasing repaints only the part that changed: still one layer, and less ink.
+      await page.getByRole('button', { name: 'Eraser', exact: true }).click();
+      const x = box.x + box.width * 0.57;
+      await penStroke(cdp, line([x, box.y + box.height * 0.38], [x, box.y + box.height * 0.42]));
+      await expect.poll(async () => (await strongestInk(page)).inked).toBeLessThan(whole.inked);
+      expect((await strongestInk(page)).strongest).toBeLessThanOrEqual(oneLayer + 2);
+    });
+  }
+});
+
 test.describe('auto-scroll', () => {
   test('turns at its pace, pauses, restarts its count after a manual turn, and stops at the end', async ({ page }) => {
     await page.clock.install();
