@@ -349,3 +349,22 @@ export function encodeInWorker(bitmap: ImageBitmap, type: string, quality: numbe
     });
   });
 }
+
+/** A picture file as a JPEG for a score (see pictureToJpeg in the worker). Null if it failed. */
+export function pictureInWorker(file: Blob, maxPixels: number): Promise<Blob | null> {
+  if (!pageDrawingInWorkers()) return Promise.resolve(null);
+  if (workers.length === 0) spawn();
+  const req = nextReq++;
+  return new Promise<Blob | null>((resolve) => {
+    enqueue({
+      req,
+      doc: null,
+      priority: 1,
+      seq: nextSeq++,
+      message: () => ({ msg: { t: 'picture', req, file, maxPixels }, transfer: [] }),
+      settle: (msg) => resolve(msg.t === 'encoded' ? msg.blob : null),
+      reject: () => resolve(null),
+      worker: null,
+    });
+  });
+}

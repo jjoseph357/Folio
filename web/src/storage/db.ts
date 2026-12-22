@@ -7,6 +7,7 @@ import {
   type PlaylistRecord,
   type ScoreRecord,
 } from '../types/score';
+import { ScoreList } from './scoreList';
 
 export interface CachedPageRecord {
   /** Composite key: `${scoreId}:${pageNumber}` */
@@ -222,9 +223,22 @@ export function normalizeScore(raw: ScoreRecord): ScoreRecord {
  * Every score, most recently opened first, without their pictures (see getThumbnails and
  * peekThumbnail): the records alone read in milliseconds even for thousands of scores.
  */
-export async function listScores(): Promise<ScoreRecord[]> {
-  const db = await getDb();
-  const items = await db.getAllFromIndex('scores', 'by-last-opened');
+const scoreList = new ScoreList({
+  async ids() {
+    return (await getDb()).getAllKeys('scores');
+  },
+  async readBatch(from, to) {
+    return forList(await (await getDb()).getAll('scores', IDBKeyRange.bound(from, to)));
+  },
+  async readSome(ids) {
+    const db = await getDb();
+    const tx = db.transaction('scores');
+    const found = await Promise.all(ids.map((id) => tx.store.get(id)));
+    return found.map((s) => (s ? forList([s])[0] : undefined));
+  },
+});
+
+function forList(items: ScoreRecord[]): ScoreRecord[] {
   // A picture still inside a record (saved by an older version of the app still open in
   // another tab) moves to the thumbs store now.
   const stray = items.filter((s) => s.thumbnailDataUrl !== undefined);
@@ -232,7 +246,35 @@ export async function listScores(): Promise<ScoreRecord[]> {
     for (const s of stray) rememberThumbnail(s.id, s.thumbnailDataUrl || null);
     void moveStrayThumbnails(stray);
   }
-  return items.reverse().map((s) => withoutThumbnail(normalizeScore(s)));
+  return items.map((s) => withoutThumbnail(normalizeScore(s)));
+}
+
+// Other tabs of Folio on this device hear which scores a save here changed, and tell this one
+// about theirs. Without that (very old browsers) the library is read afresh each time.
+const otherTabs =
+  typeof window !== 'undefined' && typeof BroadcastChannel === 'function'
+    ? new BroadcastChannel('folio-scores')
+    : null;
+if (otherTabs) {
+  otherTabs.onmessage = (e: MessageEvent<unknown>) => {
+    if (Array.isArray(e.data)) scoreList.changedInAnotherTab(e.data.filter((id) => typeof id === 'string'));
+  };
+  // Kept aside by the browser and brought back: it may have missed some.
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) scoreList.forget();
+  });
+}
+
+/** A record as it was just written (null: deleted), for the list here and in other tabs. */
+function wroteScore(id: string, record: ScoreRecord | null): void {
+  if (record) scoreList.saved(record);
+  else scoreList.deleted(id);
+  otherTabs?.postMessage([id]);
+}
+
+export async function listScores(): Promise<ScoreRecord[]> {
+  if (!otherTabs) scoreList.forget();
+  return scoreList.all();
 }
 
 async function moveStrayThumbnails(records: ScoreRecord[]): Promise<void> {
@@ -422,8 +464,9 @@ export async function saveScoreWithPdf(
   const tx = db.transaction(['scores', 'pdfs', 'thumbs'], 'readwrite');
   const copy = pdfBytes.slice().buffer;
   const picture = score.thumbnailDataUrl || null;
+  const record = withoutThumbnail(normalizeScore(stamped(score, opts?.fromSync)));
   await Promise.all([
-    tx.objectStore('scores').put(withoutThumbnail(normalizeScore(stamped(score, opts?.fromSync)))),
+    tx.objectStore('scores').put(record),
     tx.objectStore('pdfs').put(copy, score.id),
     picture
       ? tx.objectStore('thumbs').put(picture, score.id)
@@ -431,6 +474,7 @@ export async function saveScoreWithPdf(
     tx.done,
   ]);
   rememberThumbnail(score.id, picture);
+  wroteScore(score.id, record);
   announceChange(opts?.fromSync, { scoreIds: [score.id] });
 }
 
@@ -446,6 +490,7 @@ export async function updateScoreMeta(
   const record = withoutThumbnail(normalizeScore(stamped(score, opts?.fromSync)));
   if (!score.thumbnailDataUrl) {
     await db.put('scores', record);
+    wroteScore(score.id, record);
     announceChange(opts?.fromSync, { scoreIds: [score.id] });
     return;
   }
@@ -456,6 +501,7 @@ export async function updateScoreMeta(
     tx.done,
   ]);
   rememberThumbnail(score.id, score.thumbnailDataUrl);
+  wroteScore(score.id, record);
   announceChange(opts?.fromSync, { scoreIds: [score.id] });
 }
 
@@ -464,8 +510,10 @@ export async function setScorePdfHash(id: string, pdfHash: string): Promise<void
   const db = await getDb();
   const tx = db.transaction('scores', 'readwrite');
   const current = await tx.store.get(id);
-  if (current && current.pdfHash !== pdfHash) await tx.store.put({ ...current, pdfHash });
+  const record = current && current.pdfHash !== pdfHash ? { ...current, pdfHash } : null;
+  if (record) await tx.store.put(record);
   await tx.done;
+  if (record) wroteScore(id, forList([record])[0]);
 }
 
 export async function deleteScore(id: string, opts?: { fromSync?: boolean }): Promise<void> {
@@ -478,6 +526,7 @@ export async function deleteScore(id: string, opts?: { fromSync?: boolean }): Pr
     tx.done,
   ]);
   thumbMemory.delete(id);
+  wroteScore(id, null);
   announceChange(opts?.fromSync, { scoreIds: [id] });
 
   // Clean up cached page bitmaps & overview thumbnails in separate cache DBs
@@ -638,20 +687,21 @@ export async function savePlaylist(
 
 export async function deletePlaylist(id: string, opts?: { fromSync?: boolean }): Promise<void> {
   const db = await getDb();
+  const members = (await listScores()).filter((s) => s.playlistIds.includes(id)).map((s) => s.id);
   const tx = db.transaction(['playlists', 'scores'], 'readwrite');
   await tx.objectStore('playlists').delete(id);
-  const scores = await tx.objectStore('scores').getAll();
-  const changed: string[] = [];
-  for (const s of scores) {
-    if (s.playlistIds?.includes(id)) {
-      changed.push(s.id);
-      await tx.objectStore('scores').put(
-        stamped({ ...s, playlistIds: s.playlistIds.filter((pid) => pid !== id) }, opts?.fromSync),
-      );
-    }
+  // Only the scores in it are read and saved again.
+  const written: ScoreRecord[] = [];
+  for (const scoreId of members) {
+    const s = await tx.objectStore('scores').get(scoreId);
+    if (!s?.playlistIds?.includes(id)) continue;
+    const record = stamped({ ...s, playlistIds: s.playlistIds.filter((pid) => pid !== id) }, opts?.fromSync);
+    await tx.objectStore('scores').put(record);
+    written.push(record);
   }
   await tx.done;
-  announceChange(opts?.fromSync, { playlists: true, scoreIds: changed });
+  for (const record of written) wroteScore(record.id, forList([record])[0]);
+  announceChange(opts?.fromSync, { playlists: true, scoreIds: written.map((s) => s.id) });
 }
 
 const SETTINGS_KEY = 'folio-settings-v2';

@@ -22,10 +22,9 @@ import {
   updateScoreMeta,
 } from './storage/db';
 import { getUserTagLibrary, rememberUserTags } from './storage/tagLibrary';
-import {
-  ensureFolioEngine,
-  imagesToPdf,
-} from './wasm/engine';
+import { ensureFolioEngine } from './wasm/engine';
+import { imagesToPdf } from './services/imagePdf';
+import { importProblem } from './services/importProblem';
 import {
   describeLibraryImport,
   hasLibraryBackupMagic,
@@ -751,6 +750,11 @@ export const App: React.FC = () => {
         let skippedCount = 0;
         const backupSummaries: string[] = [];
         const failures: string[] = [];
+        // A file of no known kind is said to be so, never dropped in silence.
+        for (const f of files) {
+          if (![pdfFiles, imageFiles, folioFiles, backupFiles].some((kind) => kind.includes(f)))
+            failures.push(`${f.name}: Folio can't open this kind of file. Add a PDF, a JPEG or a PNG.`);
+        }
         // More than one thing to import: a duplicate offers Skip rather than opening it.
         const batch = pdfFiles.length + (imageFiles.length > 0 ? 1 : 0) + folioFiles.length > 1;
         const tally = (status: ImportStatus) => {
@@ -793,18 +797,17 @@ export const App: React.FC = () => {
             );
             if (tally(status)) return { importedCount, failures };
           } catch (err) {
-            failures.push(`${f.name}: ${err instanceof Error ? err.message : 'failed'}`);
+            failures.push(`${f.name}: ${importProblem(err)}`);
           }
         }
 
-        // 2. Compile any images into a crisp multi-page PDF via Rust WASM
+        // 2. Any pictures become one score, a page each
         if (imageFiles.length > 0) {
-          onProgress?.(`Compiling ${imageFiles.length} image(s) into score PDF…`);
+          onProgress?.(
+            imageFiles.length === 1 ? 'Adding the picture…' : `Putting ${imageFiles.length} pictures into one score…`,
+          );
           try {
-            const buffers = await Promise.all(
-              imageFiles.map(async (f) => new Uint8Array(await f.arrayBuffer())),
-            );
-            const compiledPdf = imagesToPdf(buffers);
+            const compiledPdf = await imagesToPdf(imageFiles);
             const derivedTitle =
               meta.title || titleFromFileName(imageFiles[0].name);
             const { status } = await importScore(
@@ -822,7 +825,7 @@ export const App: React.FC = () => {
             );
             if (tally(status)) return { importedCount, failures };
           } catch (err) {
-            failures.push(`Images: ${err instanceof Error ? err.message : 'failed'}`);
+            failures.push(`${imageFiles.length === 1 ? imageFiles[0].name : 'Pictures'}: ${importProblem(err)}`);
           }
         }
 
@@ -1195,7 +1198,7 @@ export const App: React.FC = () => {
 
   const handleImportCloudFile = useCallback(
     async (bytes: Uint8Array, name: string, isImage: boolean): Promise<ImportStatus> => {
-      const pdfBytes = isImage ? imagesToPdf([bytes]) : bytes;
+      const pdfBytes = isImage ? await imagesToPdf([bytes]) : bytes;
       const title = name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
       const { status, record } = await importScore(pdfBytes, { title, sourceKind: 'cloud' });
       if (record) {
@@ -1322,7 +1325,7 @@ export const App: React.FC = () => {
             // is all the lookup needs), and failing that just drop the prefix.
             const imslpFile = pdf ? parseImslpFileName(meta.title) : null;
             const fromImslp = imslpFile ? await lookupImslpFile(meta.title) : null;
-            const { record } = await importScore(pdf ? bytes : imagesToPdf([bytes]), {
+            const { record } = await importScore(pdf ? bytes : await imagesToPdf([bytes]), {
               title: fromImslp?.title || stripImslpPrefix(meta.title),
               composer: fromImslp?.composer || '',
               arranger: fromImslp?.meta.arranger || '',

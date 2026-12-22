@@ -137,6 +137,58 @@ let documentsOpened = 0;
 const newDocKey = () => `doc-${++documentsOpened}`;
 
 /**
+ * A new score's page count and cover, drawn and saved by the drawing workers, with its first
+ * two pages kept for its first opening. Null where they can't: the page itself does it then,
+ * or finds out what is wrong with the file.
+ */
+async function inspectInWorkers(
+  pdfBytes: Uint8Array,
+  thumbWidth: number,
+  scoreId: string,
+): Promise<{ pageCount: number; thumbnailDataUrl: string } | null> {
+  if (!pageDrawingInWorkers()) return null;
+  const doc = newDocKey();
+  const type = pictureType();
+  const save = async (pageNumber: number): Promise<Blob | null> => {
+    const page = await drawInWorker(doc, pageNumber, { kind: 'exact', pxWidth: 1440 }, 1).promise;
+    const { width, height, aspectRatio } = page;
+    const small = await createImageBitmap(page.bitmap, {
+      resizeWidth: thumbWidth,
+      resizeHeight: Math.max(1, Math.round(thumbWidth / Math.max(0.2, aspectRatio))),
+      resizeQuality: 'high',
+    });
+    const pxWidth = small.width;
+    const [full, thumb] = await Promise.all([
+      encodeInWorker(page.bitmap, type, 0.95),
+      encodeInWorker(small, type, 0.88),
+    ]);
+    const about = { key: `${scoreId}:${pageNumber}`, scoreId, pageNumber, updatedAt: Date.now() };
+    if (full) putCachedPageRecord({ ...about, width, height, aspectRatio, blob: full }).catch(() => undefined);
+    if (thumb) putThumbRecord({ ...about, pxWidth, blob: thumb }).catch(() => undefined);
+    return thumb;
+  };
+  try {
+    const pageCount = await openInWorkers(doc, pdfBytes, 2);
+    if (!pageCount) return null;
+    const [cover] = await Promise.all([save(1), pageCount >= 2 ? save(2).catch(() => null) : null]);
+    return cover && { pageCount, thumbnailDataUrl: await dataUrl(cover) };
+  } catch {
+    return null;
+  } finally {
+    closeInWorkers(doc);
+  }
+}
+
+function dataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
  * Bulletproof PDF.js-based inspection, high-DPI library thumbnail extractor,
  * AND import-time pre-cacher: when `preCacheScoreId` is supplied, renders Page 1
  * once at crisp reader resolution (saving it to both the page & overview caches
@@ -148,6 +200,8 @@ export async function inspectAndThumbnailPdf(
   thumbWidth = 440,
   preCacheScoreId?: string,
 ): Promise<{ pageCount: number; thumbnailDataUrl: string }> {
+  const done = preCacheScoreId ? await inspectInWorkers(pdfBytes, thumbWidth, preCacheScoreId) : null;
+  if (done) return done;
   const task = (await loadPdfjs()).getDocument({
     ...PDFJS_DOC_OPTIONS,
     data: pdfBytes.slice(),

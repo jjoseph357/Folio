@@ -1,8 +1,8 @@
 use folio_core::{
-    ExportOptions, ImageInput, InkPoint, InkStroke, JumpMarker, LayoutConfig, PageAnnotations,
+    ExportOptions, InkPoint, InkStroke, JumpMarker, LayoutConfig, PageAnnotations,
     ink, navigation, pdf_engine, prefetch,
 };
-use js_sys::{Array, Uint8Array};
+use js_sys::Uint8Array;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -101,21 +101,6 @@ pub fn hit_test_strokes(
 pub fn inspect_pdf(pdf_bytes: &[u8]) -> Result<JsValue, JsValue> {
     let info = pdf_engine::inspect_pdf(pdf_bytes).map_err(|e| JsValue::from_str(&e))?;
     serde_wasm_bindgen::to_value(&info).map_err(Into::into)
-}
-
-#[wasm_bindgen]
-pub fn images_to_pdf(image_arrays: Array) -> Result<Uint8Array, JsValue> {
-    let mut buffers: Vec<Vec<u8>> = Vec::with_capacity(image_arrays.length() as usize);
-    for item in image_arrays.iter() {
-        let arr = Uint8Array::new(&item);
-        buffers.push(arr.to_vec());
-    }
-    let inputs: Vec<ImageInput<'_>> = buffers
-        .iter()
-        .map(|b| ImageInput { bytes: b.as_slice() })
-        .collect();
-    let pdf = pdf_engine::images_to_pdf(&inputs).map_err(|e| JsValue::from_str(&e))?;
-    Ok(Uint8Array::from(pdf.as_slice()))
 }
 
 #[wasm_bindgen]

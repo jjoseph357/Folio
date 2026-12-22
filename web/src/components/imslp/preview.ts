@@ -1,4 +1,4 @@
-import { imagesToPdf } from '../../wasm/engine';
+import { imagesToPdf } from '../../services/imagePdf';
 import {
   fetchImslpPageImage,
   type ImslpFileItem,
@@ -94,7 +94,7 @@ export async function buildSamplePdf(
   const images = await Promise.all(urls.map((u) => fetchImslpPageImage(u).catch(() => null)));
   const pages = images.filter((b): b is Uint8Array => b !== null && b.length > 0);
   if (pages.length === 0) throw new Error("IMSLP has no page images for this edition.");
-  return { bytes: imagesToPdf(pages), pages: pages.length };
+  return { bytes: await imagesToPdf(pages), pages: pages.length };
 }
 
 /** The edition a work's "Play" button previews: the top original score, else the top file. */

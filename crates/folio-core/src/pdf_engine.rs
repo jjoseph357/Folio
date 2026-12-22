@@ -1,10 +1,7 @@
 use crate::ink::{InkStroke, PageAnnotations, StickerItem, StrokeTool, smooth_points};
-use flate2::{Compression, write::ZlibEncoder};
-use image::GenericImageView;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::Write;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,10 +35,6 @@ impl Default for ExportOptions {
     }
 }
 
-pub struct ImageInput<'a> {
-    pub bytes: &'a [u8],
-}
-
 /// Inspects a PDF in memory and extracts exact page count and page dimensions (in PDF points).
 pub fn inspect_pdf(pdf_bytes: &[u8]) -> Result<PdfInfo, String> {
     let doc = Document::load_mem(pdf_bytes).map_err(|e| format!("Failed to parse PDF: {e}"))?;
@@ -66,90 +59,6 @@ pub fn inspect_pdf(pdf_bytes: &[u8]) -> Result<PdfInfo, String> {
         page_count: pages.len(),
         pages,
     })
-}
-
-/// Compiles one or more raster images (PNG, JPEG, WebP) into a clean multi-page PDF in Rust.
-pub fn images_to_pdf(images: &[ImageInput<'_>]) -> Result<Vec<u8>, String> {
-    if images.is_empty() {
-        return Err("At least one image is required".into());
-    }
-
-    let mut doc = Document::with_version("1.7");
-    let pages_id = doc.new_object_id();
-    let mut page_ids = Vec::with_capacity(images.len());
-
-    for (idx, input) in images.iter().enumerate() {
-        let decoded = image::load_from_memory(input.bytes)
-            .map_err(|e| format!("Failed to decode image #{}: {e}", idx + 1))?;
-        let (img_w, img_h) = decoded.dimensions();
-        if img_w == 0 || img_h == 0 {
-            return Err(format!("Image #{} has zero dimensions", idx + 1));
-        }
-
-        // Convert to RGB8 and Flate-compress for lossless crisp sheet music notation
-        let rgb = decoded.to_rgb8();
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-        encoder
-            .write_all(rgb.as_raw())
-            .map_err(|e| format!("Failed to compress image: {e}"))?;
-        let compressed = encoder
-            .finish()
-            .map_err(|e| format!("Failed to finalize image compression: {e}"))?;
-
-        let image_stream = Stream::new(
-            dictionary! {
-                "Type" => "XObject",
-                "Subtype" => "Image",
-                "Width" => img_w as i64,
-                "Height" => img_h as i64,
-                "ColorSpace" => "DeviceRGB",
-                "BitsPerComponent" => 8,
-                "Filter" => "FlateDecode",
-            },
-            compressed,
-        );
-        let image_id = doc.add_object(image_stream);
-
-        // Normalize to 612pt width (US Letter width) while preserving exact image aspect ratio
-        let page_w = 612.0f32;
-        let page_h = page_w * (img_h as f32 / img_w as f32);
-
-        let content_bytes = format!("q\n{page_w:.2} 0 0 {page_h:.2} 0 0 cm\n/Im0 Do\nQ\n").into_bytes();
-        let content_id = doc.add_object(Stream::new(dictionary! {}, content_bytes));
-
-        let resources = dictionary! {
-            "XObject" => dictionary! {
-                "Im0" => image_id,
-            },
-        };
-
-        let page_id = doc.add_object(dictionary! {
-            "Type" => "Page",
-            "Parent" => pages_id,
-            "MediaBox" => vec![0.into(), 0.into(), page_w.into(), page_h.into()],
-            "Resources" => resources,
-            "Contents" => content_id,
-        });
-        page_ids.push(Object::Reference(page_id));
-    }
-
-    let pages_dict = dictionary! {
-        "Type" => "Pages",
-        "Kids" => page_ids.clone(),
-        "Count" => page_ids.len() as i64,
-    };
-    doc.objects.insert(pages_id, Object::Dictionary(pages_dict));
-
-    let catalog_id = doc.add_object(dictionary! {
-        "Type" => "Catalog",
-        "Pages" => pages_id,
-    });
-    doc.trailer.set("Root", catalog_id);
-
-    let mut out = Vec::new();
-    doc.save_to(&mut out)
-        .map_err(|e| format!("Failed to serialize PDF: {e}"))?;
-    Ok(out)
 }
 
 /// Exports a PDF with vector annotations (highlighter multiply blend, smooth pen/pencil strokes,
@@ -872,20 +781,5 @@ mod tests {
 
         let info = inspect_pdf(&exported).expect("exported PDF should be valid");
         assert_eq!(info.page_count, 6);
-    }
-
-    #[test]
-    fn images_to_pdf_creates_multipage_pdf() {
-        let mut png_buf = Vec::new();
-        let img = image::RgbImage::from_pixel(32, 48, image::Rgb([250, 248, 240]));
-        img.write_to(&mut std::io::Cursor::new(&mut png_buf), image::ImageFormat::Png)
-            .unwrap();
-
-        let pdf = images_to_pdf(&[ImageInput { bytes: &png_buf }, ImageInput { bytes: &png_buf }])
-            .expect("images_to_pdf should succeed");
-        let info = inspect_pdf(&pdf).expect("compiled image PDF should parse");
-        assert_eq!(info.page_count, 2);
-        assert!((info.pages[0].width - 612.0).abs() < 0.1);
-        assert!((info.pages[0].height - 918.0).abs() < 0.5);
     }
 }

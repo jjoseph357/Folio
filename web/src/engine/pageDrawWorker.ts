@@ -19,6 +19,7 @@ export type ToDrawWorker =
   | { t: 'open'; doc: string; bytes: Uint8Array }
   | { t: 'draw'; req: number; doc: string; page: number; size: DrawSize }
   | { t: 'encode'; req: number; bitmap: ImageBitmap; type: string; quality: number }
+  | { t: 'picture'; req: number; file: Blob; maxPixels: number }
   | { t: 'cancel'; req: number }
   | { t: 'close'; doc: string };
 
@@ -140,7 +141,8 @@ async function draw(req: number, docId: string, pageNumber: number, size: DrawSi
     const aspectRatio = base.width / Math.max(1, base.height);
     const pxWidth =
       size.kind === 'exact'
-        ? size.pxWidth
+        ? // A very long page narrower, so its picture stays one an iPad can hold.
+          Math.min(size.pxWidth, Math.floor(Math.sqrt(12_000_000 * aspectRatio)))
         : readerPixelSize(size.cssWidth, aspectRatio, size.dpr, size.pagesOnScreen).width;
     const vp = page.getViewport({ scale: pxWidth / Math.max(1, base.width) });
     const canvas = new OffscreenCanvas(Math.max(1, Math.round(vp.width)), Math.max(1, Math.round(vp.height)));
@@ -177,6 +179,9 @@ async function encode(req: number, bitmap: ImageBitmap, type: string, quality: n
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
     const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
     if (!ctx) throw new Error('Canvas 2D context unavailable');
+    // On paper: a see-through picture would come out black as a JPEG.
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(bitmap, 0, 0);
     bitmap.close();
     const blob = await canvas.convertToBlob({ type, quality });
@@ -185,6 +190,28 @@ async function encode(req: number, bitmap: ImageBitmap, type: string, quality: n
     post({ t: 'encoded', req, blob });
   } catch {
     bitmap.close();
+    post({ t: 'encoded', req, blob: null });
+  }
+}
+
+/** A picture file of any kind as a JPEG on white, the right way up, no bigger than asked. */
+async function pictureToJpeg(req: number, file: Blob, maxPixels: number): Promise<void> {
+  try {
+    const picture = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const scale = Math.min(1, Math.sqrt(maxPixels / (picture.width * picture.height)));
+    const canvas = new OffscreenCanvas(
+      Math.max(1, Math.floor(picture.width * scale)),
+      Math.max(1, Math.floor(picture.height * scale)),
+    );
+    const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+    if (!ctx) throw new Error('Canvas 2D context unavailable');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(picture, 0, 0, canvas.width, canvas.height);
+    picture.close();
+    post({ t: 'encoded', req, blob: await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.92 }) });
+  } catch {
     post({ t: 'encoded', req, blob: null });
   }
 }
@@ -236,6 +263,9 @@ scope.onmessage = (event: MessageEvent<ToDrawWorker>) => {
       return;
     case 'encode':
       void encode(msg.req, msg.bitmap, msg.type, msg.quality);
+      return;
+    case 'picture':
+      void pictureToJpeg(msg.req, msg.file, msg.maxPixels);
       return;
     case 'cancel':
       if (!live.has(msg.req)) return;

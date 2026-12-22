@@ -93,10 +93,6 @@ export function inspectPdf(pdfBytes: Uint8Array): PdfInfo {
   return wasm.inspect_pdf(pdfBytes) as PdfInfo;
 }
 
-export function imagesToPdf(images: Uint8Array[]): Uint8Array {
-  return wasm.images_to_pdf(images);
-}
-
 export function exportAnnotatedPdf(
   pdfBytes: Uint8Array,
   annotations: PageAnnotations,

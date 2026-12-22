@@ -18,7 +18,7 @@ A frame is 16.7 ms on a 60 Hz screen and 8.3 ms on the iPad's 120 Hz screen. "Lo
 | Open a score found by search, nothing saved yet, tapped as soon as the last letter is typed | its first pages | ≤ 100 ms | sharp in 5–10 ms, once 286 ms (was 5–816 ms) / usually 53–146 ms, twice 0.6–1.1 s |
 | Back to the library | the library, next frame | no long task | 7–10 ms / 35–51 ms |
 | First turn after opening a heavy score | the new page | ≤ 100 ms | 3–263 ms (still being improved) |
-| Typing in search, filters, sort | results, next frame | ≤ 50 ms | |
+| Typing in search, filters, sort | results, next frame | ≤ 50 ms | 100 scores: 5–35 ms; 1,500: 17–52 ms / 113–435 ms |
 | Opening a menu, window or panel | the window, next frame | ≤ 50 ms | |
 | Anything that takes longer (an import, a first sharp draw of a score never opened, a sync) | feedback within 100 ms: the item, a placeholder or progress | progress shown if over 1 s | |
 
@@ -39,6 +39,14 @@ These are the reasons for the numbers above. Don't undo one without measuring th
 - Rust/WebAssembly (`crates/folio-core`) handles spreads, repeat order, ink smoothing and PDF building.
 - Avoid reading pixels back from the GPU (`getImageData`, `toBlob` on a GPU canvas). Workers use `isOffscreenCanvasSupported: false` in PDF.js for this reason.
 
+**Importing never freezes the app.**
+- A new score's page count, cover and first pages come from the drawing workers (`inspectInWorkers` in `pdfRenderer.ts`), and pictures that must be redrawn are redrawn there too.
+- A photo or plain PNG goes into its score exactly as it is (`services/imagePdf.ts`), turned by the page, not redrawn: no loss, no work, and no bigger than the picture. Only pictures over 12.6 megapixels are shrunk.
+
+**Every size and kind.**
+- Folio must work as well with 1,500 scores as with one, and with a 2,000-page book, a 600 dpi scan or a phone photo as with a one-page PDF. `web/perf/stress.mjs` checks this with made-up files from `web/perf/make-library.py`. Run it for changes to the library, importing or drawing.
+- Never let a page wait for a later event to be shown. A picture can arrive between a render and its effects: put it up when you find it (see the drawing effect in `PageCanvas.tsx`). A score that opens blank is the worst thing Folio can do.
+
 **Show something now, sharpen later.**
 - Every score keeps its opening pages saved (memory, then disk). Opening shows them in the first frame, and sharp pages replace them when they arrive. Never show a blank page when a saved picture exists.
 - Draw priority: 0 = on screen, 1 = next spread, 2 = background. Work for pages no longer needed is cancelled. Never let background work delay what is on screen.
@@ -52,6 +60,7 @@ These are the reasons for the numbers above. Don't undo one without measuring th
 
 **React.**
 - Gestures (pan, pinch, live ink) change the DOM directly within a `requestAnimationFrame` and don't re-render React while the gesture runs.
+- The library's records are read once and kept in memory (`storage/scoreList.ts`); every save in `storage/db.ts` keeps them up to date and tells other tabs. Never read the `scores` store directly or save to it anywhere else: reading 1,500 records takes a third of a second on the main thread.
 - Large lists render lazily (`content-visibility: auto` on library cards). Callbacks passed to cards keep the same identity (`useCallback`, refs), so typing doesn't re-render every card.
 
 ## 3. Battery
@@ -133,7 +142,8 @@ Fix these when you are working nearby.
 - New animations don't yet check `prefers-reduced-motion`.
 - The first turn after opening a heavy score that was never opened before can take up to about 260 ms while workers start.
 - A score opened before its first pages are saved is still drawn from scratch: when it is opened within moments of arriving, or in the first minutes after a restore or a big sync, before the library has been prepared. That takes 0.1–1.4 s, and 1–5 s for heavy scans, inside PDF.js's inline-image painting (`paintInlineImageXObject`).
-- On a CPU slowed 4×, a score used to open without its page ever appearing in 6 of 11 benchmark runs, mostly on the first open of a visit (`picture -1`: over 15 s). It hasn't happened in 12 runs since draws under way are no longer lost (see section 2). If a `-1` shows up in the benchmark again, treat it as a bug, not noise.
+- With 1,500 scores and a CPU slowed 4×, the live library is ready about 2.5 s after the start (its picture shows after 0.4–0.5 s). Almost all of that is the browser rebuilding every pen stroke in the records; keeping ink apart from the record would remove it.
+- If the benchmark ever says `-1` (a page that never appeared), it is a bug, not noise: the two found so far were (a draw cancelled while a page waited for it, and a picture that arrived just before the page looked for it).
 - The benchmark's slow CPU setting slows the page's main thread, not the drawing workers, so it flatters scores that still have to be drawn.
 - The very first start, and the first after an update or on a new screen size, has no picture of the library yet. After a restart of the browser, reading the app's files from disk comes on top.
 - The first open of a visit pays one-time costs of about 150–250 ms: the reader's code running for the first time, and the GPU setting up its first page drawing. The benchmark reports it on its own line.

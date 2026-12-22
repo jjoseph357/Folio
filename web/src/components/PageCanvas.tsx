@@ -274,6 +274,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     }
     renderRequestRef.current = null;
 
+    // Drawn since this page was laid out (its draw ended in between): it has to be put up now.
+    // Taken as already showing, the page would stay blank for good.
+    if (cached && cached !== displayPage) setRendered(cached);
     if (cached && cached.width >= desiredPx * 0.9) {
       return;
     }

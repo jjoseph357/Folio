@@ -59,3 +59,16 @@ All times are in milliseconds from the tap.
 Compare runs only on the same machine, with the same library and the same `THROTTLE`. Run each at least twice, because opening times for scores never opened before vary from run to run. Put the before and after numbers in the commit message.
 
 A trace opens in Chrome DevTools → Performance → Load profile. It shows what each thread, the page-drawing workers included, was doing.
+
+## Libraries of every size, scores of every kind
+
+`make-library.py` makes test files out of made-up music (it needs Python with `pymupdf` and `pillow`), and `stress.mjs` puts them through everyday use in a new, empty Chrome profile each time. Write the files outside the repository; the largest are over a gigabyte.
+
+```powershell
+python perf/make-library.py D:\temp\folio-test library 10 100 500 1500
+python perf/make-library.py D:\temp\folio-test files
+node perf/stress.mjs library D:\temp\folio-test\made-500.foliolib
+node perf/stress.mjs files D:\temp\folio-test\20-photo-12mp.jpg
+```
+
+`library` imports each one, then starts the app, searches, sorts, scrolls from end to end, opens scores, turns pages and goes back; then it waits until the scores are prepared and measures the work done while idle (which should be next to nothing, with no drawing workers left). `files` imports each file on its own, opens it, leafs through it and says how much room it takes. `(frame 80)` is the longest frame and `[task 90]` the longest main-thread task, shown when they are over budget; `-1 ms` means it never happened. `THROTTLE`, `APP`, `IDLE`, `PREPARE` (longest wait for preparing, in seconds) and `SHOTS` (a folder for screenshots) are environment variables.

@@ -24,7 +24,7 @@ A sheet music reader that runs in the browser and installs as an app on iPad, ph
 ## How it is built
 
 - **`web/`**: the app. React, TypeScript, Vite and Tailwind CSS, as an installable PWA. PDF.js draws the pages.
-- **`crates/folio-core`**: the Rust core, compiled to WebAssembly via **`crates/folio-wasm`**. It handles page spreads and turns, the repeat order and D.S./D.C./Coda jumps, the order in which pages are drawn ahead of time, smoothing and erasing ink strokes, and building PDFs from images and markings.
+- **`crates/folio-core`**: the Rust core, compiled to WebAssembly via **`crates/folio-wasm`**. It handles page spreads and turns, the repeat order and D.S./D.C./Coda jumps, the order in which pages are drawn ahead of time, smoothing and erasing ink strokes, and building PDFs with your markings.
 - **`worker/`**: the API that the live site uses. It runs on Cloudflare Workers with a D1 database and handles IMSLP search, friends, presence, sharing and the Share-sheet drop box.
 - **`crates/folio-server`**: an older Rust (Axum) version of the API for local development. `npm run dev` proxies `/api` to it on port 3001.
 

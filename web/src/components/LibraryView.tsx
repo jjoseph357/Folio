@@ -1506,6 +1506,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   // big library would otherwise build hundreds of cards in one go).
   const builtIdsRef = useRef<Set<string>>(new Set());
   const [mountedFor, setMountedFor] = useState(filtered);
+  // Composer headings put the cards in other grids, so each is built anew: a screenful now
+  // and the rest as at the start, not all of them in the frame that shows the new order.
+  const grouped = sortGroups !== null;
+  const [mountedGrouped, setMountedGrouped] = useState(grouped);
+  if (mountedGrouped !== grouped) {
+    setMountedGrouped(grouped);
+    setMountedCards(FIRST_CARDS);
+    builtIdsRef.current = new Set();
+  }
   if (mountedFor !== filtered) {
     setMountedFor(filtered);
     let unbuilt = 0;

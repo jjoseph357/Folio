@@ -642,3 +642,137 @@ test('a browser whose workers cannot draw (Safari before 16.4) still opens and t
   await expectPages(page, [2]);
   await expect.poll(() => painted(2)).toBe(true);
 });
+
+test('no score ever opens on a page that stays blank (a slow device, nothing saved yet)', async ({ page }) => {
+  test.slow();
+  await page.goto('./');
+  const dialog = page.getByRole('dialog', { name: 'Import Sheet Music' });
+  await page.getByRole('button', { name: 'Import PDFs or Images' }).or(dialog).first().waitFor();
+  if (!(await dialog.isVisible())) await page.getByRole('button', { name: 'Import PDFs or Images' }).click();
+  const count = 16;
+  await dialog.locator('input[type=file]').setInputFiles(
+    Array.from({ length: count }, (_, i) => ({ name: `Study ${i + 10}.pdf`, mimeType: 'application/pdf', buffer: makeScorePdf(3 + (i % 5)) })),
+  );
+  await dialog.getByRole('button', { name: `Import ${count} Scores` }).click();
+  await expect(page.locator('article[data-score-id]')).toHaveCount(count, { timeout: 60_000 });
+  await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => (d as HTMLDialogElement).close()));
+  const ids = await page.locator('article[data-score-id]').evaluateAll((cards) => cards.map((c) => (c as HTMLElement).dataset.scoreId!));
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  // Its page drawn while the reader is being built, in every order the two can finish.
+  for (const id of ids) {
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const req = indexedDB.open('folio-page-cache-v1');
+          req.onsuccess = () => {
+            const tx = req.result.transaction('pageCache', 'readwrite');
+            tx.objectStore('pageCache').clear();
+            tx.oncomplete = () => (req.result.close(), resolve());
+          };
+        }),
+    );
+    await page.locator(`article[data-score-id="${id}"] > button`).first().dispatchEvent('click');
+    const drawn = () =>
+      page.evaluate(() => {
+        const pages = [...document.querySelectorAll('[data-page]')];
+        return (
+          pages.length > 0 &&
+          pages.every((p) => {
+            const c = p.querySelector('canvas');
+            if (!c?.width) return false;
+            const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+            for (let i = 0; i < d.length; i += 40) if (d[i] < 90) return true;
+            return false;
+          })
+        );
+      });
+    await expect.poll(drawn, { message: `score ${id} is on screen` }).toBe(true);
+    await page.locator('[aria-label="Back to Library"]').dispatchEvent('click');
+    await page.locator('[data-page]').first().waitFor({ state: 'detached' });
+  }
+});
+
+test.describe('adding files', () => {
+  const add = async (page: Page, files: { name: string; mimeType: string; buffer: Buffer }[]) => {
+    const dialog = page.getByRole('dialog', { name: 'Import Sheet Music' });
+    // The big button of an empty library, or the one in the bar at the top.
+    const button = page.getByRole('button', { name: /^Import( PDFs or Images)?$/ }).first();
+    await button.or(dialog).first().waitFor();
+    if (!(await dialog.isVisible())) await button.click();
+    await dialog.locator('input[type=file]').setInputFiles(files);
+    await dialog.locator('button[type=submit]').click();
+    return dialog;
+  };
+  const pdf = (title: string) => ({ name: `${title}.pdf`, mimeType: 'application/pdf', buffer: makeScorePdf(2) });
+
+  test('a photo taken with the iPad turned comes in upright, and no bigger than the photo', async ({ page }) => {
+    await page.goto('./');
+    // A wide picture, dark on its left, marked "turn me a quarter to the right" as a camera does.
+    const bytes = await page.evaluate(async () => {
+      const c = document.createElement('canvas');
+      c.width = 1200;
+      c.height = 900;
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, 1200, 900);
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, 200, 900);
+      const jpeg = new Uint8Array(await (await new Promise<Blob>((r) => c.toBlob((b) => r(b!), 'image/jpeg'))).arrayBuffer());
+      const exif = [0xff, 0xe1, 0, 34, 0x45, 0x78, 0x69, 0x66, 0, 0, 0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0];
+      return [...jpeg.slice(0, 2), ...exif, ...jpeg.slice(2)];
+    });
+    await add(page, [{ name: 'photo.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(bytes) }]);
+    await page.locator('article[data-score-id]').first().waitFor({ timeout: 30_000 });
+    const kept = await page.evaluate(
+      () =>
+        new Promise<number>((resolve) => {
+          const req = indexedDB.open('folio-sheet-music-v1');
+          req.onsuccess = () => {
+            const all = req.result.transaction('pdfs').objectStore('pdfs').getAll();
+            all.onsuccess = () => (req.result.close(), resolve((all.result[0] as ArrayBuffer).byteLength));
+          };
+        }),
+    );
+    expect(kept).toBeLessThan(bytes.length + 1500);
+    await openFirstScore(page);
+    // Taller than wide now, with the dark side at the top.
+    const look = () =>
+      page.evaluate(() => {
+        const c = document.querySelector<HTMLCanvasElement>('[data-page] canvas')!;
+        const dark = (x: number, y: number) => c.getContext('2d')!.getImageData(c.width * x, c.height * y, 1, 1).data[0] < 90;
+        return { tall: c.height > c.width, top: dark(0.5, 0.05), bottom: dark(0.5, 0.95), left: dark(0.05, 0.5) };
+      });
+    await expect.poll(look).toEqual({ tall: true, top: true, bottom: false, left: false });
+  });
+
+  test('a file it cannot use is named, with what to do, and the others still come in', async ({ page }) => {
+    await page.goto('./');
+    const dialog = await add(page, [
+      pdf('Good One'),
+      { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') },
+      { name: 'broken.pdf', mimeType: 'application/pdf', buffer: Buffer.from('not a pdf at all') },
+    ]);
+    await expect(dialog).toContainText("notes.txt: Folio can't open this kind of file.");
+    await expect(dialog).toContainText("broken.pdf: This file is damaged or isn't really a PDF.");
+    await expect(page.locator('article[data-score-id]')).toHaveCount(1);
+  });
+
+  test('a score added in one tab is there in another after coming back from a score', async ({ page, context }) => {
+    await page.goto('./');
+    await add(page, [pdf('First Score')]);
+    await page.locator('article[data-score-id]').first().waitFor({ timeout: 30_000 });
+    const other = await context.newPage();
+    await blockOutside(other);
+    await other.goto('./');
+    await expect(other.locator('article[data-score-id]')).toHaveCount(1);
+    await page.bringToFront();
+    await add(page, [pdf('Second Score')]);
+    await expect(page.locator('article[data-score-id]')).toHaveCount(2, { timeout: 30_000 });
+    await other.bringToFront();
+    await other.locator('article[data-score-id] > button').first().click();
+    await other.locator('[data-page]').first().waitFor();
+    await other.locator('[aria-label="Back to Library"]').click();
+    await expect(other.locator('article[data-score-id]')).toHaveCount(2);
+  });
+});

@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
 // The WASM engine and the network client aren't needed for the pure helpers.
-vi.mock('../../wasm/engine', () => ({ imagesToPdf: vi.fn(() => new Uint8Array([1])) }));
+vi.mock('../../services/imagePdf', () => ({ imagesToPdf: vi.fn(async () => new Uint8Array([1])) }));
 vi.mock('../../services/imslpClient', () => ({ fetchImslpPageImage: vi.fn() }));
 
 import { fetchImslpPageImage, type ImslpFileItem, type ImslpWorkSummary } from '../../services/imslpClient';
-import { imagesToPdf } from '../../wasm/engine';
+import { imagesToPdf } from '../../services/imagePdf';
 import { buildSamplePdf, imslpScoreMeta, keyIn, pickPlayableEdition } from './preview';
 
 const edition = (over: Partial<ImslpFileItem>) => ({ displayName: '', ...over }) as ImslpFileItem;
