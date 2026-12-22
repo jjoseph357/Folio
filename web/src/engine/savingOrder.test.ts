@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cardsNearScreen, likelyToOpenNext, SCORES_TO_SAVE, type CardOnPage } from './savingOrder';
+import { cardsAround, cardsNearScreen, likelyToOpenNext, SCORES_TO_SAVE, type CardOnPage } from './savingOrder';
 
 const score = (id: string, lastOpenedAt = 0, addedAt = 0) => ({ id, lastOpenedAt, addedAt });
 const ids = (list: { id: string }[]) => list.map((s) => s.id);
@@ -57,5 +57,36 @@ describe('cardsNearScreen', () => {
       { scoreId: 'flat', top: 400, bottom: 400 },
     ];
     expect([...cardsNearScreen(cards, 1000)].sort()).toEqual(['next', 'shown']);
+  });
+});
+
+describe('cardsAround', () => {
+  const page = (count: number, scrolled: number) => {
+    let measured = 0;
+    const cards = Array.from({ length: count }, (_, i) => ({
+      dataset: { scoreId: `s${i}` },
+      getBoundingClientRect: () => {
+        measured++;
+        const top = Math.floor(i / 3) * 300 - scrolled;
+        return { top, bottom: top + 280 };
+      },
+    }));
+    return { cards, measured: () => measured };
+  };
+
+  it('finds the cards on screen and just below, wherever the page is, measuring few', () => {
+    for (const scrolled of [0, 100, 299, 60_000, 149_000]) {
+      const { cards, measured } = page(1500, scrolled);
+      const all = cards.map((c, i) => ({ id: `s${i}`, ...c.getBoundingClientRect() }));
+      const before = measured();
+      const found = cardsAround(cards, 1000);
+      expect(found.map((c) => c.scoreId)).toEqual(all.filter((c) => c.bottom > 0 && c.top < 2000).map((c) => c.id));
+      expect(measured() - before).toBeLessThan(40);
+    }
+  });
+
+  it('is empty with no cards, or none in reach', () => {
+    expect(cardsAround([], 1000)).toEqual([]);
+    expect(cardsAround(page(30, 9000).cards, 1000)).toEqual([]);
   });
 });

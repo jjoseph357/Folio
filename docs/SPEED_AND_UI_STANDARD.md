@@ -18,7 +18,7 @@ A frame is 16.7 ms on a 60 Hz screen and 8.3 ms on the iPad's 120 Hz screen. "Lo
 | Open a score found by search, nothing saved yet, tapped as soon as the last letter is typed | its first pages | ≤ 100 ms | sharp in 5–10 ms, once 286 ms (was 5–816 ms) / usually 53–146 ms, twice 0.6–1.1 s |
 | Back to the library | the library, next frame | no long task | 7–10 ms / 35–51 ms |
 | First turn after opening a heavy score | the new page | ≤ 100 ms | 3–263 ms (still being improved) |
-| Typing in search, filters, sort | results, next frame | ≤ 50 ms | 100 scores: 5–35 ms; 1,500: 17–52 ms / 113–435 ms |
+| Typing in search, filters, sort | results, next frame | ≤ 50 ms | 100 scores: 5–35 ms; 1,500: 8–31 ms / 33–128 ms |
 | Opening a menu, window or panel | the window, next frame | ≤ 50 ms | |
 | Anything that takes longer (an import, a first sharp draw of a score never opened, a sync) | feedback within 100 ms: the item, a placeholder or progress | progress shown if over 1 s | |
 
@@ -60,7 +60,10 @@ These are the reasons for the numbers above. Don't undo one without measuring th
 
 **React.**
 - Gestures (pan, pinch, live ink) change the DOM directly within a `requestAnimationFrame` and don't re-render React while the gesture runs.
-- The library's records are read once and kept in memory (`storage/scoreList.ts`); every save in `storage/db.ts` keeps them up to date and tells other tabs. Never read the `scores` store directly or save to it anywhere else: reading 1,500 records takes a third of a second on the main thread.
+- The library's records are read once and kept in memory (`storage/scoreList.ts`); every save in `storage/db.ts` keeps them up to date and tells other tabs. Never read the `scores` store directly or save to it anywhere else. A read waits for every save asked for before it (`ScoreList.writing`): the library is refreshed just as a score closes, and must never get that score from before its last changes.
+- Reading a record makes the browser rebuild every point of every pen stroke in it, so each record has a compact copy (`storage/lightRecord.ts`, the `light` store) whose strokes are only built when asked for. It is written in the same transaction as the record. The record itself is what counts: if a copy is missing or out of step, the record is read. Don't look into `annotations.strokes` for the whole library at once.
+- Big libraries lay their cards out in blocks of 60 (`CardBlock` in `LibraryView.tsx`), so a change only touches the blocks it is in, and card places are reused for a new order. Look at a card's cost when adding to it: hundreds are built in a fast scroll. No container queries in cards (they tripled the layout work), and nothing a touch screen never shows.
+- Never measure every card. Cards run down the page in order: find the first by halving, and stop below the screen (`cardsAround`, `nextNearRange`). Read sizes before writing styles.
 - Large lists render lazily (`content-visibility: auto` on library cards). Callbacks passed to cards keep the same identity (`useCallback`, refs), so typing doesn't re-render every card.
 
 ## 3. Battery
@@ -142,7 +145,7 @@ Fix these when you are working nearby.
 - New animations don't yet check `prefers-reduced-motion`.
 - The first turn after opening a heavy score that was never opened before can take up to about 260 ms while workers start.
 - A score opened before its first pages are saved is still drawn from scratch: when it is opened within moments of arriving, or in the first minutes after a restore or a big sync, before the library has been prepared. That takes 0.1–1.4 s, and 1–5 s for heavy scans, inside PDF.js's inline-image painting (`paintInlineImageXObject`).
-- With 1,500 scores and a CPU slowed 4×, the live library is ready about 2.5 s after the start (its picture shows after 0.4–0.5 s). Almost all of that is the browser rebuilding every pen stroke in the records; keeping ink apart from the record would remove it.
+- With 1,500 scores and a CPU slowed 4×, the live library is ready about 1 s after the start (its picture shows after 0.3–0.4 s), the first letter of a search and clearing it take about 125 ms, a new sort 100–130 ms, and the longest frame of a very fast scroll is 84 ms.
 - If the benchmark ever says `-1` (a page that never appeared), it is a bug, not noise: the two found so far were (a draw cancelled while a page waited for it, and a picture that arrived just before the page looked for it).
 - The benchmark's slow CPU setting slows the page's main thread, not the drawing workers, so it flatters scores that still have to be drawn.
 - The very first start, and the first after an update or on a new screen size, has no picture of the library yet. After a restart of the browser, reading the app's files from disk comes on top.

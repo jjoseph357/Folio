@@ -164,8 +164,18 @@ interface LibraryScrollMemory {
   anchors: { id: string; top: number }[];
 }
 let savedLibraryScroll: LibraryScrollMemory | null = null;
-// A card's measured height, so the rebuilt page is the right height from its first frame.
-let savedCardHeight = '';
+// A card's measured height, so the rebuilt page is the right height from its first frame. Kept
+// for the next visit too, for this width: a height that turned out wrong has the browser work
+// out every place in the library twice as it starts.
+const CARD_HEIGHT_KEY = 'folio-card-height-v1';
+let savedCardHeight = (() => {
+  try {
+    const [width, height] = (localStorage.getItem(CARD_HEIGHT_KEY) ?? '').split(':');
+    return Number(width) === window.innerWidth && /^\d+px$/.test(height) ? height : '';
+  } catch {
+    return '';
+  }
+})();
 // The search, tab and tag you were looking through, kept while you read a score.
 const savedLibraryView = {
   query: '',
@@ -199,6 +209,19 @@ const CARD_CHUNK = 16;
 const KEEP_ALL_CARDS = 240;
 // Longest a chunk of cards waits for the pictures of the cards before it.
 const PICTURE_WAIT = 300;
+/**
+ * Bigger libraries lay their cards out in blocks of this many, each its own grid: whole rows
+ * of 2, 3, 4 or 5 columns, so it looks like one. A change then only touches the blocks it is
+ * in; with one grid, each step of a scroll built and laid out all 1,500 places again.
+ */
+const CARDS_PER_BLOCK = 60;
+const CARD_GRID = 'grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5';
+/**
+ * Whether the browser holds the page still while cards above the screen fill in and turn out a
+ * little taller or shorter. Safari doesn't: there they are built in the same frame as the
+ * screen, or what you are looking at would move a moment later.
+ */
+const KEEPS_PLACE = typeof CSS !== 'undefined' && CSS.supports('overflow-anchor', 'auto');
 /** Cards [from, to) in grid order. */
 type NearRange = readonly [number, number];
 
@@ -575,6 +598,67 @@ interface ScoreCardProps {
 const BAR_BUTTON =
   'inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35 pointer-coarse:h-11 pointer-coarse:px-3.5 pointer-coarse:text-sm';
 
+/** The place of a card that isn't built: as tall as one, so the page keeps its height. */
+function CardPlace({ id }: { id: string }) {
+  return (
+    <article
+      data-score-id={id}
+      aria-hidden
+      className="score-card min-h-[var(--score-card-h,280px)] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+    />
+  );
+}
+
+interface CardBlockProps {
+  scores: ScoreRecord[];
+  /** Which of its cards are built, and which of those draw their picture at once: [from, to)
+      within the block, both 0 for none. */
+  builtFrom: number;
+  builtTo: number;
+  eagerFrom: number;
+  eagerTo: number;
+  /** Null when none of its built cards is selected. */
+  selectedIds: ReadonlySet<string> | null;
+  selectMode: boolean;
+  hasPlaylists: boolean;
+  /** The score whose playlist picker is open, if it is in this block, and the playlists. */
+  pickerId: string | null;
+  playlists: PlaylistRecord[] | null;
+  actions: React.RefObject<CardActions>;
+}
+
+/** Some rows of a big library. Drawn again only when something in it changes. */
+const CardBlock = React.memo(
+  function CardBlock(p: CardBlockProps) {
+    return (
+      <div className={`${CARD_GRID} contain-layout`}>
+        {p.scores.map((score, i) =>
+          i >= p.builtFrom && i < p.builtTo ? (
+            <ScoreCard
+              key={score.id}
+              score={score}
+              isSelected={p.selectedIds?.has(score.id) ?? false}
+              selectMode={p.selectMode}
+              hasPlaylists={p.hasPlaylists}
+              pickerPlaylists={p.pickerId === score.id ? p.playlists : null}
+              eager={i >= p.eagerFrom && i < p.eagerTo}
+              actions={p.actions}
+            />
+          ) : (
+            // By position: a new order then only renames the places instead of making them anew.
+            <CardPlace key={i} id={score.id} />
+          ),
+        )}
+      </div>
+    );
+  },
+  (a, b) =>
+    // A new list of the very same scores is no change.
+    a.scores.length === b.scores.length &&
+    a.scores.every((s, i) => s === b.scores[i]) &&
+    (Object.keys(a) as (keyof CardBlockProps)[]).every((k) => k === 'scores' || a[k] === b[k]),
+);
+
 const ScoreCard = React.memo(function ScoreCard({
   score,
   isSelected,
@@ -585,11 +669,19 @@ const ScoreCard = React.memo(function ScoreCard({
   actions: a,
 }: ScoreCardProps) {
   const pbBpm = bestBpmFor(score);
+  // The buttons a mouse uncovers, and the star of a score that isn't a favourite: built once
+  // a mouse or the keyboard gets to this card. They are most of a card's elements, a touch
+  // screen never shows them, and each is also in the card's "…" menu.
+  const [reached, setReached] = useState(false);
   return (
     <article
       key={score.id}
       data-score-id={score.id}
-      className={`score-card group @container relative flex flex-col overflow-hidden rounded-2xl border bg-[var(--bg-surface)] shadow-sm hover:shadow-md ${
+      onPointerEnter={(e) => {
+        if (e.pointerType !== 'touch') setReached(true);
+      }}
+      onFocusCapture={() => setReached(true)}
+      className={`score-card group relative flex flex-col overflow-hidden rounded-2xl border bg-[var(--bg-surface)] shadow-sm hover:shadow-md ${
         isSelected
           ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
           : 'border-[var(--border-subtle)]'
@@ -726,7 +818,7 @@ const ScoreCard = React.memo(function ScoreCard({
         >
           {isSelected && <Check className="h-4 w-4" />}
         </button>
-      ) : (
+      ) : (score.favorite || reached) && (
         <button
           type="button"
           onClick={(e) => {
@@ -760,7 +852,7 @@ const ScoreCard = React.memo(function ScoreCard({
         </span>
       )}
 
-      {!selectMode && (
+      {!selectMode && reached && (
         // Narrow cards show fewer of these (Share, Download, Playlist go first); every one is
         // also in the card's "…" menu.
         <div className="absolute top-2.5 right-2.5 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
@@ -785,7 +877,7 @@ const ScoreCard = React.memo(function ScoreCard({
               }}
               title="Add to Playlist"
               aria-label={`Add ${score.title} to playlist`}
-              className="hidden @min-[242px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black/85"
+              className="card-tool-3 hidden h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black/85"
             >
               <ListMusic className="h-3.5 w-3.5" />
             </button>
@@ -810,7 +902,7 @@ const ScoreCard = React.memo(function ScoreCard({
             }}
             title="Share Score"
             aria-label={`Share ${score.title}`}
-            className="hidden @min-[178px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black/85"
+            className="card-tool-1 hidden h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black/85"
           >
             <Share2 className="h-3.5 w-3.5" />
           </button>
@@ -822,7 +914,7 @@ const ScoreCard = React.memo(function ScoreCard({
             }}
             title="Download PDF"
             aria-label={`Download ${score.title} as PDF`}
-            className="hidden @min-[210px]:flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black/85"
+            className="card-tool-2 hidden h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black/85"
           >
             <Download className="h-3.5 w-3.5" />
           </button>
@@ -1605,7 +1697,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const margin = need === 'visible' ? 0 : vh / 2;
     if (from <= firstEndingBelow(-margin) && to >= firstStartingBelow(vh + margin)) return null;
     // A screen and a half each way, so it's redone about once a screen of scrolling.
-    const next: NearRange = [firstEndingBelow(-1.5 * vh), firstStartingBelow(2.5 * vh)];
+    let next: NearRange = [firstEndingBelow(-1.5 * vh), firstStartingBelow(2.5 * vh)];
+    if (need === 'visible') {
+      // In the frame that needs them: the screen itself, a little over, and what is built
+      // already. The rest follows between frames ('soon'). Building all four screens at once
+      // is what held up a fast scroll.
+      const a = KEEPS_PLACE ? firstEndingBelow(-0.25 * vh) : next[0];
+      const b = firstStartingBelow(1.25 * vh);
+      const [keepFrom, keepTo] = [Math.max(from, next[0]), Math.min(to, next[1])];
+      next = keepFrom < keepTo && keepFrom <= b && keepTo >= a ? [Math.min(a, keepFrom), Math.max(b, keepTo)] : [a, b];
+    }
     return next[0] === from && next[1] === to ? null : next;
   }, []);
   // After every change while coming back (the list reloading, cards being built around the
@@ -1719,10 +1820,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         }
         // The placeholder height is inside the border, so measure inside it too.
         const h = card.clientHeight;
-        if (h > 0) {
+        const w = card.clientWidth;
+        // Only when it changed: every card's place depends on it.
+        if (h > 0 && root.style.getPropertyValue('--score-card-h') !== `${h}px`) {
           savedCardHeight = `${h}px`;
           root.style.setProperty('--score-card-h', savedCardHeight);
+          try {
+            localStorage.setItem(CARD_HEIGHT_KEY, `${window.innerWidth}:${savedCardHeight}`);
+          } catch {
+            // Storage is off: measured again next time
+          }
         }
+        // How many of the extra hover buttons a card has room for (index.css). Asked once here
+        // for all of them: each card working it out by itself (a container query) was most of
+        // the work of scrolling a big library.
+        const room = w >= 242 ? '3' : w >= 210 ? '2' : w >= 178 ? '1' : '0';
+        if (root.dataset.cardRoom !== room) root.dataset.cardRoom = room;
         return;
       }
     };
@@ -1731,7 +1844,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     ro.observe(grid);
     return () => ro.disconnect();
     // Grouped and ungrouped sorts lay the cards out in different grid elements.
-  }, [filtered.length > 0, sortGroups !== null, covered]);
+  }, [filtered.length > 0, sortGroups !== null, keepAll, covered]);
 
   const selectedScores = useMemo(
     () => scores.filter((s) => selectedIds.has(s.id)),
@@ -1916,6 +2029,44 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     onRequestDeleteScores,
     onToggleScoreInPlaylist,
   };
+  // A big library's cards, in blocks that each change only when something in them does.
+  const renderBlocks = (list: ScoreRecord[]) => {
+    const blocks: React.ReactNode[] = [];
+    for (let i = 0; i < list.length; i += CARDS_PER_BLOCK) {
+      const part = list.slice(i, i + CARDS_PER_BLOCK);
+      const start = cardIndex;
+      cardIndex += part.length;
+      // The same for every block a range doesn't reach, so those stay as they are.
+      const within = (from: number, to: number): NearRange => {
+        const a = Math.max(0, from - start);
+        const b = Math.min(part.length, to - start);
+        return a < b ? [a, b] : [0, 0];
+      };
+      const [builtFrom, builtTo] = within(nearRange[0], nearRange[1]);
+      const [eager0, eager1] = within(eagerFrom, eagerTo);
+      const built = part.slice(builtFrom, builtTo);
+      for (const s of built) builtNow.add(s.id);
+      const any = built.length > 0;
+      const picked = any && playlistPickerScoreId !== null && built.some((s) => s.id === playlistPickerScoreId);
+      blocks.push(
+        <CardBlock
+          key={i}
+          scores={part}
+          builtFrom={builtFrom}
+          builtTo={builtTo}
+          eagerFrom={eager0}
+          eagerTo={eager1}
+          selectedIds={any && selectedIds.size > 0 && built.some((s) => selectedIds.has(s.id)) ? selectedIds : null}
+          selectMode={any && selectMode}
+          hasPlaylists={any && playlists.length > 0}
+          pickerId={picked ? playlistPickerScoreId : null}
+          playlists={picked ? playlists : null}
+          actions={cardActions}
+        />,
+      );
+    }
+    return blocks;
+  };
   let cardIndex = 0;
   const builtNow = new Set<string>();
   useLayoutEffect(() => {
@@ -1927,16 +2078,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       (i >= nearRange[0] && i < nearRange[1]) ||
       (keepAll && (i < mountedCards || builtIdsRef.current.has(score.id)));
     if (drawn) builtNow.add(score.id);
-    else {
-      return (
-        <article
-          key={score.id}
-          data-score-id={score.id}
-          aria-hidden
-          className="score-card min-h-[var(--score-card-h,280px)] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-        />
-      );
-    }
+    else return <CardPlace key={score.id} id={score.id} />;
     return (
       <ScoreCard
         key={score.id}
@@ -2579,18 +2721,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </span>
                   <div className="h-px flex-1 bg-[var(--border-subtle)]" />
                 </div>
-                <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-                  {group.scores.map(renderScoreCard)}
-                </div>
+                {keepAll ? (
+                  <div className={CARD_GRID}>{group.scores.map(renderScoreCard)}</div>
+                ) : (
+                  <div className="flex flex-col gap-5">{renderBlocks(group.scores)}</div>
+                )}
               </section>
             ))}
           </div>
-        ) : (
-          <div
-            ref={gridRef}
-            className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5"
-          >
+        ) : keepAll ? (
+          <div key="one" ref={gridRef} className={CARD_GRID}>
             {filtered.map(renderScoreCard)}
+          </div>
+        ) : (
+          <div key="blocks" ref={gridRef} className="flex flex-col gap-5">
+            {renderBlocks(filtered)}
           </div>
         )}
 
@@ -2608,7 +2753,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {filtered.length > 0 && (
         <LibraryOverview
           thumbsReady={railReady}
-          gridKey={sortGroups ? 'grouped' : 'flat'}
+          gridKey={sortGroups ? 'grouped' : keepAll ? 'flat' : 'blocks'}
           items={overviewItems}
           gridRef={gridRef}
           topInset={topInset}

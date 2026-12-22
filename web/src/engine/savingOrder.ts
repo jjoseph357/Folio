@@ -27,6 +27,31 @@ function isNear(card: CardOnPage, windowHeight: number): boolean {
 }
 
 /**
+ * Where the cards on screen and in the next screenful are. Cards run down the page in order,
+ * so the first is found by halving: measuring every card of a big library, after each search
+ * or scroll, took several frames on a slow device.
+ */
+export function cardsAround(
+  cards: ArrayLike<{ dataset: { scoreId?: string }; getBoundingClientRect(): { top: number; bottom: number } }>,
+  windowHeight: number,
+): CardOnPage[] {
+  let lo = 0;
+  let hi = cards.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cards[mid].getBoundingClientRect().bottom <= 0) lo = mid + 1;
+    else hi = mid;
+  }
+  const around: CardOnPage[] = [];
+  for (let i = lo; i < cards.length; i++) {
+    const { top, bottom } = cards[i].getBoundingClientRect();
+    if (top >= 2 * windowHeight) break;
+    around.push({ scoreId: cards[i].dataset.scoreId ?? '', top, bottom });
+  }
+  return around;
+}
+
+/**
  * The scores whose cards are on screen or in the next screenful down: the ones worth
  * dropping other saving for (a search, a scroll).
  */

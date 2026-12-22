@@ -19,6 +19,9 @@ export interface OverviewItem {
   landmark?: string;
 }
 
+/** Up to this many cards, the map is measured in the frame that changes them. */
+const MEASURE_AT_ONCE = 240;
+
 interface Tile {
   id: string;
   x: number;
@@ -134,6 +137,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     [],
   );
 
+  const manyItems = items.length > MEASURE_AT_ONCE;
   const measure = useCallback(() => {
     const grid = gridRef.current;
     const rail = railRef.current;
@@ -173,8 +177,20 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   // favourite, which leave every card where it was.
   const order = useMemo(() => items.map((it) => it.id).join('\n'), [items]);
   useLayoutEffect(() => {
-    measure();
-  }, [measure, order, gridKey, topInset, bottomInset]);
+    if (!manyItems) {
+      measure();
+      return;
+    }
+    // A big library's new results show first, and the map follows a frame later.
+    let timer = 0;
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(measure);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [measure, order, gridKey, topInset, bottomInset, manyItems]);
 
   // Not while a score is open over the library: nothing to measure then. Observing again
   // on the way back measures once, in case the screen turned meanwhile.
@@ -184,16 +200,34 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     const grid = gridRef.current;
     const rail = railRef.current;
     if (!grid || !rail) return;
-    const ro = new ResizeObserver(() => measure());
+    // Cards filling in as the page scrolls change its height by a few pixels: the map is
+    // measured again once the page rests, not on every step (that is every card's place).
+    let scrolledAt = -Infinity;
+    let timer = 0;
+    const soon = () => {
+      window.clearTimeout(timer);
+      const wait = scrolledAt + 150 - performance.now();
+      if (wait > 0) timer = window.setTimeout(soon, wait);
+      // A big library fills in over several frames: measured once they are done.
+      else if (manyItems) timer = window.setTimeout(measure, 120);
+      else measure();
+    };
+    const onScroll = () => {
+      scrolledAt = performance.now();
+    };
+    const ro = new ResizeObserver(soon);
     ro.observe(grid);
     ro.observe(rail);
     window.addEventListener('resize', measure);
+    window.addEventListener('scroll', onScroll, { passive: true });
     return () => {
+      window.clearTimeout(timer);
       ro.disconnect();
       window.removeEventListener('resize', measure);
+      window.removeEventListener('scroll', onScroll);
     };
     // A change of sort can put the cards in a different grid element.
-  }, [gridRef, measure, gridKey, covered]);
+  }, [gridRef, measure, gridKey, covered, manyItems]);
 
   useEffect(() => {
     let frame = 0;
@@ -210,6 +244,10 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       if (frame) cancelAnimationFrame(frame);
     };
   }, []);
+
+  // Kept between scroll steps: with a big library, building these took part of every frame.
+  const byId = useMemo(() => new Map(items.map((it) => [it.id, it])), [items]);
+  const selectedCount = useMemo(() => items.filter((i) => i.selected).length, [items]);
 
   const visibleH = Math.max(1, viewH - topInset - bottomInset);
   // Only worth showing once the library runs well past one screen.
@@ -270,7 +308,6 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       else ctx.rect(x, y, w, h);
       ctx.fill();
     };
-    const byId = new Map(items.map((it) => [it.id, it]));
     for (const t of layout.tiles) {
       const it = byId.get(t.id);
       if (!it) continue;
@@ -305,7 +342,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       }
     }
     ctx.globalAlpha = 1;
-  }, [layout, visible, items, showThumbs, pictureTick, themeTick, pictureArrived]);
+  }, [layout, visible, byId, showThumbs, pictureTick, themeTick, pictureArrived]);
 
   if (!layout || !visible) {
     return (
@@ -321,7 +358,6 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   const { tiles, gridTop, railHeight, scale } = layout;
   const winTop = (scrollY + topInset - gridTop) * scale;
   const winH = visibleH * scale;
-  const byId = new Map(items.map((it) => [it.id, it]));
   geometryRef.current = { gridTop, scale, topInset, visibleH, railHeight };
 
   const jumpTo = (railY: number) => {
@@ -397,8 +433,6 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     }
     hoverLandmark = current;
   }
-
-  const selectedCount = items.filter((i) => i.selected).length;
 
   return (
     <div

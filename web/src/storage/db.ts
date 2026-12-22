@@ -7,6 +7,7 @@ import {
   type PlaylistRecord,
   type ScoreRecord,
 } from '../types/score';
+import { fromLight, inStep, toLight, type LightRecord } from './lightRecord';
 import { ScoreList } from './scoreList';
 
 export interface CachedPageRecord {
@@ -25,8 +26,10 @@ interface FolioDB extends DBSchema {
   scores: {
     key: string;
     value: ScoreRecord;
-    indexes: { 'by-last-opened': number };
+    indexes: { 'by-last-opened': number; 'by-updated': number };
   };
+  /** A compact copy of each record, written with it (storage/lightRecord.ts). */
+  light: { key: string; value: LightRecord };
   pdfs: {
     key: string;
     value: ArrayBuffer;
@@ -76,8 +79,8 @@ let dbPromise: Promise<IDBPDatabase<FolioDB>> | null = null;
 let pageCacheDbPromise: Promise<IDBPDatabase<PageCacheDB>> | null = null;
 let thumbCacheDbPromise: Promise<IDBPDatabase<ThumbCacheDB>> | null = null;
 
-const FOLIO_DB_VERSION = 3;
-const FOLIO_STORES = ['scores', 'pdfs', 'playlists', 'thumbs'] as const;
+const FOLIO_DB_VERSION = 4;
+const FOLIO_STORES = ['scores', 'pdfs', 'playlists', 'thumbs', 'light'] as const;
 
 async function openFolioDb(): Promise<IDBPDatabase<FolioDB>> {
   const blocking = (
@@ -96,6 +99,9 @@ async function openFolioDb(): Promise<IDBPDatabase<FolioDB>> {
           const store = db.createObjectStore('scores', { keyPath: 'id' });
           store.createIndex('by-last-opened', 'lastOpenedAt');
         }
+        const scores = tx.objectStore('scores');
+        if (!scores.indexNames.contains('by-updated')) scores.createIndex('by-updated', 'updatedAt');
+        if (!db.objectStoreNames.contains('light')) db.createObjectStore('light', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('pdfs')) db.createObjectStore('pdfs');
         if (!db.objectStoreNames.contains('playlists')) {
           db.createObjectStore('playlists', { keyPath: 'id' });
@@ -123,7 +129,7 @@ async function openFolioDb(): Promise<IDBPDatabase<FolioDB>> {
 
 /** Moves each score's picture out of its record into the thumbs store (once, on upgrade). */
 async function moveThumbnailsOut(
-  tx: IDBPTransaction<FolioDB, ('scores' | 'pdfs' | 'playlists' | 'thumbs')[], 'versionchange'>,
+  tx: IDBPTransaction<FolioDB, (typeof FOLIO_STORES)[number][], 'versionchange'>,
 ): Promise<void> {
   const thumbs = tx.objectStore('thumbs');
   let cursor = await tx.objectStore('scores').openCursor();
@@ -224,12 +230,7 @@ export function normalizeScore(raw: ScoreRecord): ScoreRecord {
  * peekThumbnail): the records alone read in milliseconds even for thousands of scores.
  */
 const scoreList = new ScoreList({
-  async ids() {
-    return (await getDb()).getAllKeys('scores');
-  },
-  async readBatch(from, to) {
-    return forList(await (await getDb()).getAll('scores', IDBKeyRange.bound(from, to)));
-  },
+  readLight,
   async readSome(ids) {
     const db = await getDb();
     const tx = db.transaction('scores');
@@ -237,6 +238,83 @@ const scoreList = new ScoreList({
     return found.map((s) => (s ? forList([s])[0] : undefined));
   },
 });
+
+/**
+ * The library from its compact copies, with the ids that have none. Every record's copy is
+ * written with it, so they are the same unless something else saved the record (an older
+ * version of Folio in another tab): then all the records are read, and copied again.
+ */
+async function readLight(): Promise<{ records: ScoreRecord[]; missing: string[] }> {
+  const db = await getDb();
+  const tx = db.transaction(['scores', 'light']);
+  const scores = tx.objectStore('scores');
+  const [ids, copies, byUpdated] = await Promise.all([
+    scores.getAllKeys(),
+    tx.objectStore('light').getAll().catch(() => []),
+    scores.indexNames.contains('by-updated') ? scores.index('by-updated').getAllKeys() : null,
+  ]);
+  const real = new Set(ids);
+  // The one saved last is always read itself: saved again, it would keep its place in the
+  // order, which is all there is to tell a copy that has fallen behind.
+  const last = byUpdated?.at(-1);
+  const current = copies.filter((c) => real.has(c.id) && c.id !== last);
+  if (!byUpdated || !inStep(copies.filter((c) => real.has(c.id)), byUpdated)) {
+    copyLater(ids);
+    return { records: [], missing: ids };
+  }
+  const have = new Set(current.map((c) => c.id));
+  const missing = ids.filter((id) => !have.has(id));
+  copyLater(missing);
+  return { records: current.map(fromLight), missing };
+}
+
+/** Records still to be given a compact copy, and any that could not have one. */
+const toCopy = new Set<string>();
+const uncopied = new Set<string>();
+let copying = false;
+
+/** Once the app has settled, a few at a time, each read afresh in the same transaction. */
+function copyLater(ids: Iterable<string>): void {
+  for (const id of ids) if (!uncopied.has(id)) toCopy.add(id);
+  if (copying || toCopy.size === 0 || typeof window === 'undefined') return;
+  copying = true;
+  const next = () => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(() => void copySome(), { timeout: 5000 });
+    else window.setTimeout(() => void copySome(), 200);
+  };
+  const copySome = async () => {
+    const some = [...toCopy].slice(0, 6);
+    for (const id of some) toCopy.delete(id);
+    try {
+      const db = await getDb();
+      const tx = db.transaction(['scores', 'light'], 'readwrite');
+      for (const id of some) {
+        const record = await tx.objectStore('scores').get(id);
+        if (record) putLight(tx.objectStore('light'), forList([record])[0]);
+      }
+      await tx.done;
+    } catch {
+      // Copies only: without them the records themselves are read
+      toCopy.clear();
+    }
+    if (toCopy.size > 0) next();
+    else copying = false;
+  };
+  window.setTimeout(next, 4000);
+}
+
+/** Writes a record's compact copy in the transaction that writes the record. */
+function putLight(
+  store: {
+    put(value: LightRecord): Promise<unknown>;
+    delete(key: string): Promise<unknown>;
+  },
+  record: ScoreRecord,
+): Promise<unknown> {
+  const light = toLight(record);
+  if (!light) uncopied.add(record.id);
+  return light ? store.put(light) : store.delete(record.id);
+}
 
 function forList(items: ScoreRecord[]): ScoreRecord[] {
   // A picture still inside a record (saved by an older version of the app still open in
@@ -455,18 +533,28 @@ function stamped(score: ScoreRecord, fromSync: boolean | undefined): ScoreRecord
   return fromSync ? score : { ...score, updatedAt: Date.now() };
 }
 
-export async function saveScoreWithPdf(
+// Each save tells the score list from the moment it is asked for (see ScoreList.writing).
+export function saveScoreWithPdf(
+  score: ScoreRecord,
+  pdfBytes: Uint8Array,
+  opts?: { fromSync?: boolean },
+): Promise<void> {
+  return scoreList.writing(writeScoreWithPdf(score, pdfBytes, opts));
+}
+
+async function writeScoreWithPdf(
   score: ScoreRecord,
   pdfBytes: Uint8Array,
   opts?: { fromSync?: boolean },
 ): Promise<void> {
   const db = await getDb();
-  const tx = db.transaction(['scores', 'pdfs', 'thumbs'], 'readwrite');
+  const tx = db.transaction(['scores', 'light', 'pdfs', 'thumbs'], 'readwrite');
   const copy = pdfBytes.slice().buffer;
   const picture = score.thumbnailDataUrl || null;
   const record = withoutThumbnail(normalizeScore(stamped(score, opts?.fromSync)));
   await Promise.all([
     tx.objectStore('scores').put(record),
+    putLight(tx.objectStore('light'), record),
     tx.objectStore('pdfs').put(copy, score.id),
     picture
       ? tx.objectStore('thumbs').put(picture, score.id)
@@ -482,21 +570,28 @@ export async function saveScoreWithPdf(
  * Saves a score's details. Its picture is saved too when the record carries one; a record
  * without one (as listScores gives them) leaves the saved picture alone.
  */
-export async function updateScoreMeta(
-  score: ScoreRecord,
-  opts?: { fromSync?: boolean },
-): Promise<void> {
+export function updateScoreMeta(score: ScoreRecord, opts?: { fromSync?: boolean }): Promise<void> {
+  return scoreList.writing(writeScoreMeta(score, opts));
+}
+
+async function writeScoreMeta(score: ScoreRecord, opts?: { fromSync?: boolean }): Promise<void> {
   const db = await getDb();
   const record = withoutThumbnail(normalizeScore(stamped(score, opts?.fromSync)));
   if (!score.thumbnailDataUrl) {
-    await db.put('scores', record);
+    const tx = db.transaction(['scores', 'light'], 'readwrite');
+    await Promise.all([
+      tx.objectStore('scores').put(record),
+      putLight(tx.objectStore('light'), record),
+      tx.done,
+    ]);
     wroteScore(score.id, record);
     announceChange(opts?.fromSync, { scoreIds: [score.id] });
     return;
   }
-  const tx = db.transaction(['scores', 'thumbs'], 'readwrite');
+  const tx = db.transaction(['scores', 'light', 'thumbs'], 'readwrite');
   await Promise.all([
     tx.objectStore('scores').put(record),
+    putLight(tx.objectStore('light'), record),
     tx.objectStore('thumbs').put(score.thumbnailDataUrl, score.id),
     tx.done,
   ]);
@@ -506,21 +601,29 @@ export async function updateScoreMeta(
 }
 
 /** Saves a PDF fingerprint on a score without touching anything else in its record. */
-export async function setScorePdfHash(id: string, pdfHash: string): Promise<void> {
+export function setScorePdfHash(id: string, pdfHash: string): Promise<void> {
+  return scoreList.writing(writeScorePdfHash(id, pdfHash));
+}
+
+async function writeScorePdfHash(id: string, pdfHash: string): Promise<void> {
   const db = await getDb();
-  const tx = db.transaction('scores', 'readwrite');
-  const current = await tx.store.get(id);
+  const tx = db.transaction(['scores', 'light'], 'readwrite');
+  const current = await tx.objectStore('scores').get(id);
   const record = current && current.pdfHash !== pdfHash ? { ...current, pdfHash } : null;
-  if (record) await tx.store.put(record);
+  if (record) {
+    await tx.objectStore('scores').put(record);
+    await putLight(tx.objectStore('light'), forList([record])[0]);
+  }
   await tx.done;
   if (record) wroteScore(id, forList([record])[0]);
 }
 
-export async function deleteScore(id: string, opts?: { fromSync?: boolean }): Promise<void> {
+async function removeScore(id: string, opts?: { fromSync?: boolean }): Promise<void> {
   const db = await getDb();
-  const tx = db.transaction(['scores', 'pdfs', 'thumbs'], 'readwrite');
+  const tx = db.transaction(['scores', 'light', 'pdfs', 'thumbs'], 'readwrite');
   await Promise.all([
     tx.objectStore('scores').delete(id),
+    tx.objectStore('light').delete(id),
     tx.objectStore('pdfs').delete(id),
     tx.objectStore('thumbs').delete(id),
     tx.done,
@@ -528,6 +631,10 @@ export async function deleteScore(id: string, opts?: { fromSync?: boolean }): Pr
   thumbMemory.delete(id);
   wroteScore(id, null);
   announceChange(opts?.fromSync, { scoreIds: [id] });
+}
+
+export async function deleteScore(id: string, opts?: { fromSync?: boolean }): Promise<void> {
+  await scoreList.writing(removeScore(id, opts));
 
   // Clean up cached page bitmaps & overview thumbnails in separate cache DBs
   try {
@@ -685,10 +792,20 @@ export async function savePlaylist(
   announceChange(opts?.fromSync, { playlists: true });
 }
 
-export async function deletePlaylist(id: string, opts?: { fromSync?: boolean }): Promise<void> {
+export function deletePlaylist(id: string, opts?: { fromSync?: boolean }): Promise<void> {
+  // Asked for before this counts as a save itself, or it would wait for its own end.
+  const scores = listScores();
+  return scoreList.writing(removePlaylist(id, scores, opts));
+}
+
+async function removePlaylist(
+  id: string,
+  scores: Promise<ScoreRecord[]>,
+  opts?: { fromSync?: boolean },
+): Promise<void> {
   const db = await getDb();
-  const members = (await listScores()).filter((s) => s.playlistIds.includes(id)).map((s) => s.id);
-  const tx = db.transaction(['playlists', 'scores'], 'readwrite');
+  const members = (await scores).filter((s) => s.playlistIds.includes(id)).map((s) => s.id);
+  const tx = db.transaction(['playlists', 'scores', 'light'], 'readwrite');
   await tx.objectStore('playlists').delete(id);
   // Only the scores in it are read and saved again.
   const written: ScoreRecord[] = [];
@@ -697,6 +814,7 @@ export async function deletePlaylist(id: string, opts?: { fromSync?: boolean }):
     if (!s?.playlistIds?.includes(id)) continue;
     const record = stamped({ ...s, playlistIds: s.playlistIds.filter((pid) => pid !== id) }, opts?.fromSync);
     await tx.objectStore('scores').put(record);
+    await putLight(tx.objectStore('light'), forList([record])[0]);
     written.push(record);
   }
   await tx.done;

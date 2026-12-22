@@ -5,8 +5,8 @@ import type { ScoreRecord } from '../types/score';
  * device stamps updatedAt and a sync carries the other device's, so a score with the same
  * stamp, picture and counts is the same score.
  */
-function scoreKey(s: ScoreRecord): string {
-  const a = s.annotations;
+function scoreKey(s: ScoreRecord, marks: boolean): string {
+  const a = marks ? s.annotations : undefined;
   return [
     s.updatedAt ?? '',
     s.lastOpenedAt,
@@ -39,7 +39,9 @@ export function keepUnchangedScores(previous: ScoreRecord[], next: ScoreRecord[]
   let same = previous.length === next.length;
   const out = next.map((s, i) => {
     const old = byId.get(s.id);
-    if (old && old.updatedAt !== undefined && scoreKey(old) === scoreKey(s)) {
+    // The very same markings are not looked into: strokes are built when first asked for.
+    const marks = old !== undefined && old.annotations !== s.annotations;
+    if (old && old.updatedAt !== undefined && scoreKey(old, marks) === scoreKey(s, marks)) {
       if (previous[i] !== old) same = false;
       return old;
     }

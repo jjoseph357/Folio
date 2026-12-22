@@ -6,23 +6,23 @@ const rec = (id: string, lastOpenedAt = 0, title = id) =>
   ({ id, title, lastOpenedAt, annotations: { strokes: [], stickers: [] } }) as unknown as ScoreRecord;
 
 /** A database that counts its reads, and can be held up part-way. */
-function database(records: ScoreRecord[]) {
+function database(records: ScoreRecord[], copied: string[] = []) {
   const data = new Map(records.map((r) => [r.id, r]));
-  const calls = { batches: 0, some: [] as string[][] };
+  const calls = { light: 0, some: [] as string[][] };
   let gate: Promise<void> = Promise.resolve();
   const source: ScoreSource = {
-    async ids() {
-      return [...data.keys()].sort();
-    },
-    async readBatch(from, to) {
-      calls.batches++;
-      const batch = [...data.keys()].sort().filter((id) => id >= from && id <= to).map((id) => data.get(id)!);
-      await gate;
-      return batch;
+    async readLight() {
+      calls.light++;
+      return {
+        records: copied.map((id) => data.get(id)!),
+        missing: [...data.keys()].filter((id) => !copied.includes(id)),
+      };
     },
     async readSome(ids) {
       calls.some.push(ids);
-      return ids.map((id) => data.get(id));
+      const found = ids.map((id) => data.get(id));
+      await gate;
+      return found;
     },
   };
   const hold = () => {
@@ -43,7 +43,14 @@ describe('ScoreList', () => {
     expect(ids(first).slice(0, 2)).toEqual(['s099', 's098']);
     expect(ids(second)).toEqual(ids(first));
     await list.all();
-    expect(db.calls.batches).toBe(3);
+    expect(db.calls.light).toBe(1);
+    expect(db.calls.some.map((ids) => ids.length)).toEqual([48, 48, 4]);
+  });
+
+  it('reads only the records that have no compact copy', async () => {
+    const db = database([rec('a', 1), rec('b', 2), rec('c', 3)], ['a', 'c']);
+    expect(ids(await new ScoreList(db.source).all())).toEqual(['c', 'b', 'a']);
+    expect(db.calls.some).toEqual([['b']]);
   });
 
   it('orders scores never opened as the database index did', async () => {
@@ -59,7 +66,7 @@ describe('ScoreList', () => {
     list.saved(rec('c', 5));
     list.deleted('b');
     expect((await list.all()).map((s) => s.title)).toEqual(['renamed', 'c']);
-    expect(db.calls.batches).toBe(1);
+    expect(db.calls.light).toBe(1);
   });
 
   it('keeps what was saved and deleted while the first read was running', async () => {
@@ -74,6 +81,24 @@ describe('ScoreList', () => {
     expect((await list.all()).map((s) => s.title)).toEqual(['new']);
   });
 
+  it('waits for the saves asked for before it, also when one fails', async () => {
+    const list = new ScoreList(database([rec('a', 1, 'old'), rec('b', 2)]).source);
+    await list.all();
+    let finish!: () => void;
+    let fail!: (e: Error) => void;
+    void list.writing(new Promise<void>((r) => (finish = r)).then(() => list.saved(rec('a', 1, 'new'))));
+    list.writing(new Promise<void>((_, r) => (fail = r))).catch(() => undefined);
+    let answered = false;
+    const reading = list.all().then((all) => ((answered = true), all));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(answered).toBe(false);
+    fail(new Error('no room'));
+    finish();
+    expect((await reading).map((s) => s.title)).toEqual(['b', 'new']);
+    // Nothing left to wait for.
+    expect(await list.all()).toHaveLength(2);
+  });
+
   it('reads again only what another tab changed', async () => {
     const db = database([rec('a', 1), rec('b', 2), rec('c', 3)]);
     const list = new ScoreList(db.source);
@@ -82,9 +107,9 @@ describe('ScoreList', () => {
     db.data.delete('b');
     list.changedInAnotherTab(['a', 'b']);
     expect((await list.all()).map((s) => s.title)).toEqual(['c', 'from the other tab']);
-    expect(db.calls.some).toEqual([['a', 'b']]);
+    expect(db.calls.some.slice(1)).toEqual([['a', 'b']]);
     await list.all();
-    expect(db.calls.some).toHaveLength(1);
+    expect(db.calls.some).toHaveLength(2);
   });
 
   it('is not changed by a field set on what it gave out', async () => {
@@ -98,7 +123,7 @@ describe('ScoreList', () => {
     let fail = true;
     const list = new ScoreList({
       ...db.source,
-      readBatch: (from, to) => (fail ? Promise.reject(new Error('busy')) : db.source.readBatch(from, to)),
+      readSome: (ids) => (fail ? Promise.reject(new Error('busy')) : db.source.readSome(ids)),
     });
     await expect(list.all()).rejects.toThrow('busy');
     fail = false;

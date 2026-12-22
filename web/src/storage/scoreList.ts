@@ -5,14 +5,13 @@ import type { ScoreRecord } from '../types/score';
  *
  * Reading a record makes the browser build every pen stroke in it again, on the main thread:
  * with 1,500 scores that froze the app for a third of a second at the start, and again each
- * time a score was closed. So the whole library is read once, a few records at a time, and
- * kept up to date by the saves themselves (all of them go through storage/db.ts). Changes made
+ * time a score was closed. So the whole library is read once, from compact copies where there
+ * are any and otherwise a few records at a time, and kept up to date by the saves themselves (all of them go through storage/db.ts). Changes made
  * in another tab are named to this one, and only those are read again.
  */
 export interface ScoreSource {
-  ids(): Promise<string[]>;
-  /** The records from one id to another, both included. */
-  readBatch(from: string, to: string): Promise<ScoreRecord[]>;
+  /** Every record there is a compact copy of (storage/lightRecord.ts), and the ids of the rest. */
+  readLight(): Promise<{ records: ScoreRecord[]; missing: string[] }>;
   readSome(ids: string[]): Promise<Array<ScoreRecord | undefined>>;
 }
 
@@ -25,6 +24,7 @@ export class ScoreList {
   /** Saved or deleted (null) while the first read runs: newer than anything it reads. */
   private meanwhile = new Map<string, ScoreRecord | null>();
   private changedElsewhere = new Set<string>();
+  private underWay = new Set<Promise<unknown>>();
 
   constructor(private readonly source: ScoreSource) {}
 
@@ -33,6 +33,10 @@ export class ScoreList {
    * field on one changes nothing here; what is inside them is shared, and never changed in place.
    */
   async all(): Promise<ScoreRecord[]> {
+    // As the database itself does, a save asked for before this is in it. Without that, a
+    // library read just as a score closed gave back the score from before its last changes,
+    // and the next change to it would have been saved on top of those.
+    if (this.underWay.size > 0) await Promise.allSettled(this.underWay);
     const records = this.records ?? (await this.readAll());
     while (this.changedElsewhere.size > 0) {
       const ids = [...this.changedElsewhere];
@@ -45,6 +49,14 @@ export class ScoreList {
       });
     }
     return [...records.values()].sort(lastOpenedFirst).map((s) => ({ ...s }));
+  }
+
+  /** Every save and delete, from the moment it is asked for until `saved` or `deleted`. */
+  writing<T>(write: Promise<T>): Promise<T> {
+    this.underWay.add(write);
+    const done = () => this.underWay.delete(write);
+    write.then(done, done);
+    return write;
   }
 
   /** After a record has been written. */
@@ -80,12 +92,13 @@ export class ScoreList {
     // eslint-disable-next-line prefer-const -- compared with itself once the read is done
     reading = (async () => {
       const records = new Map<string, ScoreRecord>();
-      const ids = await this.source.ids();
-      const batches: Promise<ScoreRecord[]>[] = [];
+      const light = await this.source.readLight();
+      for (const s of light.records) records.set(s.id, s);
+      const batches: Promise<Array<ScoreRecord | undefined>>[] = [];
       // All asked for at once, so none waits for the one before; each still arrives by itself.
-      for (let i = 0; i < ids.length; i += BATCH)
-        batches.push(this.source.readBatch(ids[i], ids[Math.min(i + BATCH, ids.length) - 1]));
-      for (const batch of await Promise.all(batches)) for (const s of batch) records.set(s.id, s);
+      for (let i = 0; i < light.missing.length; i += BATCH)
+        batches.push(this.source.readSome(light.missing.slice(i, i + BATCH)));
+      for (const batch of await Promise.all(batches)) for (const s of batch) if (s) records.set(s.id, s);
       // Forgotten meanwhile: right for whoever asked, but not kept.
       if (this.reading !== reading) return records;
       for (const [id, record] of this.meanwhile) {

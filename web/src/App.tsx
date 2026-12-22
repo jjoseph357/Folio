@@ -38,7 +38,7 @@ import {
   seedScoreBytes,
   warmScore,
 } from './engine/enginePool';
-import { cardsNearScreen, likelyToOpenNext, type CardOnPage } from './engine/savingOrder';
+import { cardsAround, cardsNearScreen, likelyToOpenNext, type CardOnPage } from './engine/savingOrder';
 import { deleteScorePassageTemplates } from './services/handsFree';
 import {
   consumePendingReopenProvider,
@@ -555,10 +555,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!ready || activeScoreId !== null) return;
     const cards = (): CardOnPage[] =>
-      [...document.querySelectorAll<HTMLElement>('.folio-library article[data-score-id]')].map((card) => {
-        const r = card.getBoundingClientRect();
-        return { scoreId: card.dataset.scoreId ?? '', top: r.top, bottom: r.bottom };
-      });
+      cardsAround(document.querySelectorAll<HTMLElement>('.folio-library article[data-score-id]'), window.innerHeight);
     const order = (): ScoreRecord[] => likelyToOpenNext(scoresRef.current, cards(), window.innerHeight);
     const near = () => cardsNearScreen(cards(), window.innerHeight);
     let saver: ReturnType<typeof prepareOpeningPages> | null = null;

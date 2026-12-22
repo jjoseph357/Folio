@@ -164,6 +164,14 @@ dialog.folio-dialog::backdrop {
   contain-intrinsic-size: auto none auto var(--score-card-h, 280px);
 }
 
+/* Hover buttons a wide enough card has room for: Share, Download, then Playlist (LibraryView
+   measures a card and sets data-card-room). */
+.folio-library:is([data-card-room='1'], [data-card-room='2'], [data-card-room='3']) .card-tool-1,
+.folio-library:is([data-card-room='2'], [data-card-room='3']) .card-tool-2,
+.folio-library[data-card-room='3'] .card-tool-3 {
+  display: flex;
+}
+
 /* On touch screens (iPad) the cards are always drawn. There the page scrolls in another
    process, and a fast swipe brings a skipped card on screen before Safari gets to draw it:
    an empty dark box for a moment, then the card. The cards that are built are only those

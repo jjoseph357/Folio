@@ -776,3 +776,134 @@ test.describe('adding files', () => {
     await expect(other.locator('article[data-score-id]')).toHaveCount(2);
   });
 });
+
+test.describe('the compact copies the library starts from', () => {
+  type Raw = { id: string; title: string; updatedAt: number; annotations: { strokes: { points: unknown[] }[] } };
+  /** Straight from the database: the records, and which have a compact copy. */
+  const stores = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<{ scores: Raw[]; light: string[] }>((resolve, reject) => {
+          const req = indexedDB.open('folio-sheet-music-v1');
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const tx = req.result.transaction(['scores', 'light']);
+            const scores = tx.objectStore('scores').getAll();
+            const light = tx.objectStore('light').getAllKeys();
+            tx.oncomplete = () => (req.result.close(), resolve({ scores: scores.result, light: light.result as string[] }));
+          };
+        }),
+    );
+  /** Saves a record as an older version of Folio would: knowing nothing of copies. */
+  const saveAsOldVersion = (page: Page, title: string, change: { title?: string; strokes?: number }) =>
+    page.evaluate(
+      ([title, change]) =>
+        new Promise<void>((resolve, reject) => {
+          const req = indexedDB.open('folio-sheet-music-v1');
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const tx = req.result.transaction('scores', 'readwrite');
+            const all = tx.objectStore('scores').getAll();
+            all.onsuccess = () => {
+              const s = all.result.find((r: { title: string }) => r.title === title);
+              s.updatedAt = Date.now();
+              if (change.title) s.title = change.title;
+              s.annotations.strokes = Array.from({ length: change.strokes ?? 0 }, (_, i) => ({
+                id: `old-${i}`,
+                page: 1,
+                tool: 'pen',
+                color: '#e11d48',
+                width: 6,
+                opacity: 1,
+                layer: 'over',
+                points: Array.from({ length: 30 }, (_, k) => ({ x: 0.2 + k * 0.02, y: 0.3 + i * 0.1, pressure: 0.6 })),
+              }));
+              tx.objectStore('scores').put(s);
+            };
+            tx.oncomplete = () => (req.result.close(), resolve());
+            tx.onerror = () => reject(tx.error);
+          };
+        }),
+      [title, change] as const,
+    );
+
+  test('markings and changes are never lost to an out-of-date copy', async ({ page }) => {
+    await page.goto('./');
+    const dialog = page.getByRole('dialog', { name: 'Import Sheet Music' });
+    await page.getByRole('button', { name: 'Import PDFs or Images' }).or(dialog).first().waitFor();
+    if (!(await dialog.isVisible())) await page.getByRole('button', { name: 'Import PDFs or Images' }).click();
+    await dialog.locator('input[type=file]').setInputFiles(
+      ['One', 'Two', 'Three'].map((t) => ({ name: `${t}.pdf`, mimeType: 'application/pdf', buffer: makeScorePdf(2) })),
+    );
+    await dialog.getByRole('button', { name: 'Import 3 Scores' }).click();
+    await expect(page.locator('article[data-score-id]')).toHaveCount(3, { timeout: 60_000 });
+    expect((await stores(page)).light).toHaveLength(3);
+    const titles = () => page.locator('article[data-score-id] h2').allTextContents();
+
+    // The one saved last, saved again: its place in the order gives nothing away.
+    const last = (await stores(page)).scores.sort((a, b) => b.updatedAt - a.updatedAt)[0].title;
+    await saveAsOldVersion(page, last, { title: 'Latest changed', strokes: 2 });
+    await page.reload();
+    await expect.poll(titles).toContain('Latest changed');
+
+    // Then another one, which moves in the order.
+    const other = (await stores(page)).scores.find((s) => s.title !== 'Latest changed')!.title;
+    await saveAsOldVersion(page, other, { title: 'Other changed', strokes: 3 });
+    await page.reload();
+    await expect.poll(titles).toContain('Other changed');
+    await expect.poll(titles).toContain('Latest changed');
+
+    // The copies are made anew by themselves, and the markings are on the page and still whole
+    // after a change that has nothing to do with them.
+    await page.waitForTimeout(6000);
+    await page.reload();
+    const card = page.locator('article[data-score-id]', { hasText: 'Other changed' });
+    await card.locator('> button').first().click();
+    await page.locator('[data-page]').first().waitFor();
+    await expect.poll(() => inkPixels(page, 1)).toBeGreaterThan(500);
+    await page.locator('[aria-label="Back to Library"]').click();
+    await page.waitForTimeout(1500);
+    const after = await stores(page);
+    expect(after.light).toHaveLength(3);
+    const saved = after.scores.find((s) => s.title === 'Other changed')!;
+    expect(saved.annotations.strokes.map((s) => s.points.length)).toEqual([30, 30, 30]);
+  });
+});
+
+test.describe('cards in the library', () => {
+  const importOne = async (page: Page) => {
+    await page.goto('./');
+    const dialog = page.getByRole('dialog', { name: 'Import Sheet Music' });
+    await page.getByRole('button', { name: 'Import PDFs or Images' }).or(dialog).first().waitFor();
+    if (!(await dialog.isVisible())) await page.getByRole('button', { name: 'Import PDFs or Images' }).click();
+    await dialog.locator('input[type=file]').setInputFiles({ name: 'Card Study.pdf', mimeType: 'application/pdf', buffer: makeScorePdf(2) });
+    await dialog.getByRole('button', { name: 'Add to Library' }).click();
+    await page.locator('article[data-score-id]').first().waitFor({ timeout: 30_000 });
+    await page.mouse.move(2, 2);
+  };
+  const share = (page: Page) => page.getByRole('button', { name: 'Share Card Study' });
+  const favorite = (page: Page) => page.getByRole('button', { name: /avorite Card Study/ });
+
+  test('the hover buttons come with the mouse, and the star stays on a favourite', async ({ page }) => {
+    await importOne(page);
+    await expect(share(page)).toHaveCount(0);
+    await page.locator('article[data-score-id]').first().hover();
+    await expect(share(page)).toBeVisible();
+    await favorite(page).click();
+    await page.mouse.move(2, 2);
+    await expect(page.getByRole('button', { name: 'Unfavorite Card Study' })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Unfavorite Card Study' })).toBeVisible();
+  });
+
+  test('the keyboard reaches them too', async ({ page }) => {
+    await importOne(page);
+    await page.locator('article[data-score-id] > button').first().focus();
+    const reached: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press('Tab');
+      reached.push(await page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? ''));
+    }
+    expect(reached).toEqual(expect.arrayContaining(['More actions for Card Study', 'Favorite Card Study', 'Select Card Study', 'Share Card Study']));
+  });
+});

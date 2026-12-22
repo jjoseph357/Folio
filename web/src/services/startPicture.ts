@@ -43,6 +43,17 @@ const onScreen = (el: Element) => {
   return r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth;
 };
 
+/** The cards on screen, first to last. They run down the page in order: past the first one
+    below the screen there is no need to look (a big library has over a thousand). */
+function cardsOnScreen(library: ParentNode): HTMLElement[] {
+  const seen: HTMLElement[] = [];
+  for (const card of library.querySelectorAll<HTMLElement>('article[data-score-id]')) {
+    if (card.getBoundingClientRect().top >= window.innerHeight) break;
+    if (onScreen(card)) seen.push(card);
+  }
+  return seen;
+}
+
 /**
  * Covers for the picture, by cover and width: at exactly the size they are shown (so just as
  * sharp), as JPEG, which is the quickest to draw. The first paint waits for them.
@@ -83,6 +94,7 @@ function coverFor(img: HTMLImageElement): string {
  */
 function stillLibrary(library: HTMLElement): string {
   const paper = document.implementation.createHTMLDocument('');
+  let belowScreen = false;
   const still = (from: Node): Node | null => {
     if (!(from instanceof Element)) return paper.importNode(from, false);
     if (from.matches('dialog, script, [popover], [role=status], [role=alert]')) return null;
@@ -101,7 +113,10 @@ function stillLibrary(library: HTMLElement): string {
       return img;
     }
     const scoreId = from.matches('article[data-score-id]') ? from.getAttribute('data-score-id') : null;
-    if (scoreId !== null && from.getBoundingClientRect().top >= window.innerHeight) return null;
+    if (scoreId !== null) {
+      belowScreen ||= from.getBoundingClientRect().top >= window.innerHeight;
+      if (belowScreen) return null;
+    }
     const to = paper.importNode(from, false);
     if (scoreId !== null) {
       to.setAttribute('data-start-score', scoreId);
@@ -189,7 +204,7 @@ export function saveStartPicture(from: string): void {
     if (document.documentElement.classList.contains('folio-reading')) return;
     if (document.getElementById('start-picture') || document.querySelector('dialog[open]')) return;
     // Every cover on screen has to be in it (a cover still being read isn't there yet).
-    const cards = [...library.querySelectorAll('article[data-score-id]')].filter(onScreen);
+    const cards = cardsOnScreen(library);
     if (cards.length === 0) return;
     if (cards.some((card) => !card.querySelector('img')?.src.startsWith('data:'))) return;
     const html = stillLibrary(library);
@@ -263,9 +278,8 @@ export function handOverStartPicture(at: 'covers' | 'now'): void {
   const look = () => {
     if (!picture.isConnected) return;
     const waited = performance.now() - started;
-    const covers = [...document.querySelectorAll<HTMLElement>('.folio-library:not([inert]) article[data-score-id]')]
-      .filter(onScreen)
-      .map((card) => card.querySelector('img'));
+    const library = document.querySelector('.folio-library:not([inert])');
+    const covers = library ? cardsOnScreen(library).map((card) => card.querySelector('img')) : [];
     const drawn = covers.length > 0 && covers.every((img) => img?.complete && img.naturalWidth > 0);
     if (drawn || waited > MAX_WAIT) {
       // Decoded first, so the cover underneath is there in the frame the picture goes.
