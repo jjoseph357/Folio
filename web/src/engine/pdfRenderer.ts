@@ -474,8 +474,22 @@ export class PdfRenderEngine {
   /** Pages on screen to size pictures for, when not the open reader's (see prepareOpeningPages). */
   private drawnFor: number | null = null;
 
-  drawForPagesOnScreen(count: number): void {
-    this.drawnFor = Math.max(1, count);
+  drawForPagesOnScreen(count: number | null): void {
+    this.drawnFor = count === null ? null : Math.max(1, count);
+  }
+
+  /**
+   * A score being saved in the background is opening: the reader's own from now on. The
+   * draws under way of the pages it opens on go to the front, and no longer count as
+   * drawn ahead, so they aren't cancelled as such.
+   */
+  takeOverForReader(shownPages: number[], targetCssWidth: number): void {
+    this.background = false;
+    for (const p of shownPages) {
+      const key = this.cacheKey(p, targetCssWidth);
+      this.prefetchTaskKeys.delete(key);
+      this.activeRenderTasks.get(key)?.setPriority?.(0);
+    }
   }
 
   private isClosedBitmap(bmp: ImageBitmap | HTMLCanvasElement): boolean {
@@ -595,19 +609,36 @@ export class PdfRenderEngine {
    */
   cancelBackgroundRenders(preserveKey?: string): void {
     for (const key of [...this.prefetchTaskKeys]) {
-      if (key === preserveKey) continue;
-      const task = this.activeRenderTasks.get(key);
-      if (task) {
-        try {
-          task.cancel();
-        } catch {
-          // Ignore already cancelled
-        }
-        this.activeRenderTasks.delete(key);
-      }
-      this.prefetchTaskKeys.delete(key);
+      if (key !== preserveKey) this.cancelPrefetch(key);
     }
     this.cancelThumbnailTasks();
+  }
+
+  /**
+   * Cancels what is being drawn ahead, once every page of the spread has been asked for:
+   * they ask one after another in the same task, so cancelling at the first one would
+   * throw away the other pages' draws under way.
+   */
+  private cancelStalePrefetchSoon(): void {
+    const ahead = [...this.prefetchTaskKeys];
+    queueMicrotask(() => {
+      if (this.destroyed) return;
+      for (const key of ahead) if (this.prefetchTaskKeys.has(key)) this.cancelPrefetch(key);
+      this.cancelThumbnailTasks();
+    });
+  }
+
+  private cancelPrefetch(key: string): void {
+    const task = this.activeRenderTasks.get(key);
+    if (task) {
+      try {
+        task.cancel();
+      } catch {
+        // Ignore already cancelled
+      }
+      this.activeRenderTasks.delete(key);
+    }
+    this.prefetchTaskKeys.delete(key);
   }
 
   cancelThumbnailTasks(): void {
@@ -658,8 +689,10 @@ export class PdfRenderEngine {
     }
 
     if (priority === 'urgent') {
-      // Promote this page to the front of the PDF.js worker by cancelling stale background jobs
-      this.cancelBackgroundRenders(key);
+      // To the front of the drawing workers: this page's own draw ahead, if there is one,
+      // goes on, and draws ahead of pages not needed now are cancelled.
+      this.prefetchTaskKeys.delete(key);
+      this.cancelStalePrefetchSoon();
     }
 
     if (!this.hasDocument()) {
@@ -707,10 +740,16 @@ export class PdfRenderEngine {
       }
       try {
         return await pending;
+      } catch (err) {
+        // The draw this page joined was cancelled as one no longer needed: draw it afresh,
+        // or the page on screen would never get its picture.
+        const cancelled = (err as Error)?.name === 'RenderingCancelledException';
+        if (!cancelled || priority !== 'urgent' || signal?.aborted || this.destroyed) throw err;
       } finally {
         signal?.removeEventListener('abort', onAbort);
         leave();
       }
+      return this.renderPage(pageNumber, targetCssWidth, priority, signal);
     }
 
     if (priority === 'prefetch') {

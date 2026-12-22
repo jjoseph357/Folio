@@ -38,7 +38,7 @@ import {
   seedScoreBytes,
   warmScore,
 } from './engine/enginePool';
-import { likelyToOpenNext } from './engine/savingOrder';
+import { cardsNearScreen, likelyToOpenNext, type CardOnPage } from './engine/savingOrder';
 import { deleteScorePassageTemplates } from './services/handsFree';
 import {
   consumePendingReopenProvider,
@@ -534,50 +534,62 @@ export const App: React.FC = () => {
   }, [ready, activeScoreId, scores]);
 
   // Scores most likely to be opened next that have no opening pages saved (they came by
-  // sync or a backup) get them drawn once, in the background, a few seconds after the
-  // library settles, so their first open is instant too. Most likely means: the cards on
-  // screen, then the next screenful down, then the scores opened or added most recently.
-  // Scrolling, cards changing (a search, a sort, a filter, new scores) or coming back to the
-  // app looks again, without dropping the page being drawn.
+  // sync or a backup) get them drawn once, in the background, so their first open is
+  // instant too. Most likely means: the cards on screen, then the next screenful down, then
+  // the scores opened or added most recently. It starts a few seconds after the library
+  // settles, or as soon as you type in the search box, so a score you search for is ready
+  // by the time you tap it. Scrolling, cards changing (a search, a sort, a filter, new
+  // scores) or coming back to the app looks again; a score whose card has gone is dropped
+  // for the ones that came.
   const scoresRef = useRef(scores);
   scoresRef.current = scores;
   useEffect(() => {
     if (!ready || activeScoreId !== null) return;
-    const order = (): ScoreRecord[] =>
-      likelyToOpenNext(
-        scoresRef.current,
-        [...document.querySelectorAll<HTMLElement>('.folio-library article[data-score-id]')].map((card) => {
-          const r = card.getBoundingClientRect();
-          return { scoreId: card.dataset.scoreId ?? '', top: r.top, bottom: r.bottom };
-        }),
-        window.innerHeight,
-      );
+    const cards = (): CardOnPage[] =>
+      [...document.querySelectorAll<HTMLElement>('.folio-library article[data-score-id]')].map((card) => {
+        const r = card.getBoundingClientRect();
+        return { scoreId: card.dataset.scoreId ?? '', top: r.top, bottom: r.bottom };
+      });
+    const order = (): ScoreRecord[] => likelyToOpenNext(scoresRef.current, cards(), window.innerHeight);
+    const near = () => cardsNearScreen(cards(), window.innerHeight);
     let saver: ReturnType<typeof prepareOpeningPages> | null = null;
+    const start = () => {
+      window.clearTimeout(startTimer);
+      saver ??= prepareOpeningPages(order, near);
+    };
     let lookTimer: number | null = null;
-    // Once things settle: not on every scroll step or keystroke.
+    let typed = false;
+    // Once things settle: not on every scroll step or keystroke. A search starts it early
+    // (remembered: the results changing right after a keystroke sets the wait anew).
     const lookSoon = () => {
       if (lookTimer !== null) window.clearTimeout(lookTimer);
       lookTimer = window.setTimeout(() => {
         lookTimer = null;
+        if (typed) start();
         saver?.refresh();
-      }, 600);
+      }, 200);
     };
     const onVisible = () => {
       if (!document.hidden) lookSoon();
     };
-    const t = window.setTimeout(() => {
-      saver = prepareOpeningPages(order);
-    }, 3000);
+    const onTyping = (e: Event) => {
+      if (!(e.target instanceof HTMLInputElement) || e.target.type !== 'search') return;
+      typed = true;
+      lookSoon();
+    };
+    const startTimer = window.setTimeout(start, 3000);
     const library = document.querySelector('.folio-library');
     const cardsChanged = library ? new MutationObserver(lookSoon) : null;
     if (library) cardsChanged?.observe(library, { childList: true, subtree: true });
     window.addEventListener('scroll', lookSoon, { passive: true });
+    document.addEventListener('input', onTyping);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
-      window.clearTimeout(t);
+      window.clearTimeout(startTimer);
       if (lookTimer !== null) window.clearTimeout(lookTimer);
       cardsChanged?.disconnect();
       window.removeEventListener('scroll', lookSoon);
+      document.removeEventListener('input', onTyping);
       document.removeEventListener('visibilitychange', onVisible);
       saver?.stop();
     };

@@ -27,13 +27,31 @@ function evictIfNeeded(): void {
   }
 }
 
+/**
+ * The score prepareOpeningPages is drawing right now. A score about to open (a press, a
+ * hover, a tap) takes its engine over with the pages already drawn or half drawn, rather
+ * than starting them again.
+ */
+let beingSaved: { scoreId: string; engine: PdfRenderEngine; bytes: Uint8Array; handOver(): void } | null = null;
+
+/** Stops a background save's engine; nothing can take it over any more. */
+function stopSaving(engine: PdfRenderEngine | null): void {
+  if (beingSaved?.engine === engine) beingSaved = null;
+  engine?.destroy();
+}
+
 function getOrCreateEntry(scoreId: string): PoolEntry {
   let entry = pool.get(scoreId);
   if (!entry) {
+    const saving = beingSaved?.scoreId === scoreId ? beingSaved : null;
+    if (saving) {
+      beingSaved = null;
+      saving.handOver();
+    }
     entry = {
       scoreId,
-      engine: new PdfRenderEngine(scoreId),
-      pdfBytes: null,
+      engine: saving?.engine ?? new PdfRenderEngine(scoreId),
+      pdfBytes: saving?.bytes ?? null,
       bytesPromise: null,
       lastUsed: performance.now(),
     };
@@ -51,7 +69,10 @@ function getOrCreateEntry(scoreId: string): PoolEntry {
  */
 export function acquireScoreEngine(scoreId: string): PdfRenderEngine {
   pinnedScoreId = scoreId;
-  return getOrCreateEntry(scoreId).engine;
+  const { engine } = getOrCreateEntry(scoreId);
+  // From here on the reader says how many pages share the screen.
+  engine.drawForPagesOnScreen(null);
+  return engine;
 }
 
 export function releasePinnedScore(scoreId: string): void {
@@ -150,6 +171,8 @@ export function warmScore(score: ScoreRecord, renderIfUncached = true): void {
   const landingPages = [...new Set(spread.slots.map((s) => s.pageNumber))];
   const fitW = estimateStageFitWidth(score, landingPages.length);
 
+  // At the size the reader will ask for: it isn't open yet to say how many pages it shows.
+  if (pinnedScoreId !== score.id) entry.engine.drawForPagesOnScreen(spread.slots.length);
   // Read by as many drawing workers as pages will be on screen, so they draw side by side.
   entry.engine.setParallelPages(landingPages.length);
   // Step 1: Instant disk-cache hydration (~3-8ms, zero PDF.js parsing needed)
@@ -181,15 +204,19 @@ export function evictScoreEngine(scoreId: string): void {
 
 const preparedThisVisit = new Set<string>();
 
-function idlePause(): Promise<void> {
+/** A moment for the library to settle first: short for a card on screen (a search result). */
+function idlePause(short: boolean): Promise<void> {
   return new Promise((resolve) => {
-    window.setTimeout(() => {
-      if (typeof requestIdleCallback === 'function') {
-        requestIdleCallback(() => resolve(), { timeout: 2000 });
-      } else {
-        resolve();
-      }
-    }, 400);
+    window.setTimeout(
+      () => {
+        if (typeof requestIdleCallback === 'function') {
+          requestIdleCallback(() => resolve(), { timeout: short ? 300 : 2000 });
+        } else {
+          resolve();
+        }
+      },
+      short ? 50 : 400,
+    );
   });
 }
 
@@ -197,7 +224,10 @@ function idlePause(): Promise<void> {
 const SAVE_PAGES_AT_ONCE = 2;
 
 export interface OpeningPagesSaver {
-  /** The order may have changed (the library scrolled, scores came or went): look again. */
+  /**
+   * The order may have changed (the library scrolled, a search, scores came or went): look
+   * again. A score being drawn whose card has gone from the screen is dropped for now.
+   */
   refresh(): void;
   /** A score is opening, or the library is gone: stop, mid-page if need be. */
   stop(): void;
@@ -210,12 +240,18 @@ export interface OpeningPagesSaver {
  * first open of each is as instant as every later one.
  *
  * `order` gives the scores most likely to be opened next, first; it is asked again after
- * each score, so what is on screen now comes next without stopping the page being drawn.
+ * each score. `near` gives the scores whose cards are on screen or just below: the score
+ * being drawn is dropped when its card goes (a search that doesn't find it, a scroll away),
+ * so the cards that came instead start at once.
  */
-export function prepareOpeningPages(order: () => ScoreRecord[]): OpeningPagesSaver {
+export function prepareOpeningPages(
+  order: () => ScoreRecord[],
+  near: () => ReadonlySet<string>,
+): OpeningPagesSaver {
   let stopped = false;
   let running = false;
-  let drawing: PdfRenderEngine | null = null;
+  /** The score being drawn: dropped (its card went) or handed over (it is opening). */
+  let current: { scoreId: string; engine: PdfRenderEngine | null; dropped: boolean; handedOver: boolean } | null = null;
 
   const nextScore = async (): Promise<{ score: ScoreRecord; pages: number[] } | null> => {
     for (const score of order()) {
@@ -229,6 +265,18 @@ export function prepareOpeningPages(order: () => ScoreRecord[]): OpeningPagesSav
     return null;
   };
 
+  /** Whether a score on screen or just below still needs its opening pages saved. */
+  const nearScoreUnsaved = async (nearIds: ReadonlySet<string>): Promise<boolean> => {
+    for (const score of order()) {
+      if (!nearIds.has(score.id)) continue;
+      if (preparedThisVisit.has(score.id) || pool.has(score.id) || score.pageCount < 1) continue;
+      const pages = landingPagesFor(score.pageCount, score.layout, score.lastCursor);
+      const saved = await Promise.all(pages.map((p) => hasCachedPageRecord(score.id, p)));
+      if (!saved.every(Boolean)) return true;
+    }
+    return false;
+  };
+
   const run = async () => {
     running = true;
     try {
@@ -236,46 +284,58 @@ export function prepareOpeningPages(order: () => ScoreRecord[]): OpeningPagesSav
         const next = await nextScore();
         if (!next) return;
         const { score, pages } = next;
-        await idlePause();
-        if (stopped || document.hidden) {
-          preparedThisVisit.delete(score.id);
-          return;
-        }
-        const bytes = await getScorePdf(score.id).catch(() => null);
-        if (!bytes || stopped) {
-          if (stopped) preparedThisVisit.delete(score.id);
-          continue;
-        }
-        const engine = new PdfRenderEngine(score.id);
-        // Waits behind every page the reader wants, in the shared drawing workers.
-        engine.background = true;
-        drawing = engine;
+        const job: NonNullable<typeof current> = { scoreId: score.id, engine: null, dropped: false, handedOver: false };
+        current = job;
+        const goOn = () => !stopped && !job.dropped && !job.handedOver;
         try {
-          await engine.ensureLoaded(bytes);
-          engine.setLandingPages(pages);
+          await idlePause(near().has(score.id));
+          if (!goOn() || document.hidden) continue;
+          const bytes = await getScorePdf(score.id).catch(() => null);
+          if (!bytes || !goOn() || pool.has(score.id)) continue;
           const safeLayout = {
             ...score.layout,
             flipStep: clampFlipStep(score.layout.pagesPerView, score.layout.flipStep),
           };
-          const shownCount = visibleSpread(score.pageCount, safeLayout, score.lastCursor).slots.length;
-          const fitW = estimateStageFitWidth(score, shownCount);
-          engine.drawForPagesOnScreen(shownCount);
+          const shown = visibleSpread(score.pageCount, safeLayout, score.lastCursor).slots.map((s) => s.pageNumber);
+          const fitW = estimateStageFitWidth(score, new Set(shown).size);
+          const engine = new PdfRenderEngine(score.id);
+          engine.drawForPagesOnScreen(shown.length);
+          // Waits behind every page the reader wants, in the shared drawing workers.
+          engine.background = true;
+          job.engine = engine;
+          beingSaved = {
+            scoreId: score.id,
+            engine,
+            bytes,
+            handOver: () => {
+              job.handedOver = true;
+              engine.takeOverForReader(shown, fitW);
+            },
+          };
+          await engine.ensureLoaded(bytes);
+          // Opening already: the reader decides its pages now.
+          if (!goOn()) continue;
+          engine.setLandingPages(pages);
           const left = [...pages];
           await Promise.all(
             Array.from({ length: Math.min(SAVE_PAGES_AT_ONCE, left.length) }, async () => {
-              for (let p = left.shift(); p !== undefined && !stopped; p = left.shift()) {
+              for (let p = left.shift(); p !== undefined && goOn(); p = left.shift()) {
                 await engine.renderPage(p, fitW, 'prefetch');
               }
             }),
           );
-          if (stopped) preparedThisVisit.delete(score.id);
-          else await engine.saveLandingPages();
+          if (goOn()) await engine.saveLandingPages();
         } catch {
-          // Left for the reader to draw when the score is opened, or for next time
-          if (stopped) preparedThisVisit.delete(score.id);
+          // Left for the reader to draw when the score is opened, or for later
         } finally {
-          drawing = null;
-          engine.destroy();
+          if (job.engine && beingSaved?.engine === job.engine) beingSaved = null;
+          current = null;
+          // Handed over: the reader's engine now, and it saves its own opening pages.
+          if (!job.handedOver) {
+            stopSaving(job.engine);
+            // Not done: tried again when its card is back, the app is back, or next time round.
+            if (stopped || job.dropped || document.hidden) preparedThisVisit.delete(score.id);
+          }
         }
       }
     } finally {
@@ -286,12 +346,26 @@ export function prepareOpeningPages(order: () => ScoreRecord[]): OpeningPagesSav
   void run();
   return {
     refresh: () => {
-      if (!stopped && !running) void run();
+      if (stopped) return;
+      if (!running) {
+        void run();
+        return;
+      }
+      const job = current;
+      if (!job || job.handedOver) return;
+      const nearIds = near();
+      if (nearIds.has(job.scoreId)) return;
+      // Its card has gone: dropped if a card now on screen has no opening pages saved.
+      void nearScoreUnsaved(nearIds).then((waiting) => {
+        if (!waiting || current !== job || job.handedOver || stopped) return;
+        job.dropped = true;
+        stopSaving(job.engine);
+      });
     },
     stop: () => {
       stopped = true;
       // A score is opening: stop this page mid-draw so it has the drawing workers to itself.
-      drawing?.destroy();
+      if (current && !current.handedOver) stopSaving(current.engine);
     },
   };
 }

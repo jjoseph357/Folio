@@ -2,19 +2,23 @@
 //
 //   npx vite build
 //   npx vite preview --port 4173 --strictPort      (in another terminal)
-//   node perf/bench.mjs <library.foliolib>
+//   node perf/bench.mjs <library.foliolib>      (or: node perf/bench.mjs <score.pdf> <score.pdf> ...)
 //
-// The library is a Folio backup file (Library > Backup). It is imported into a new, empty
-// Chrome profile in the system temp folder, and that profile is deleted at the end, so your
-// own browser and its data are never touched. See perf/README.md for what the numbers mean.
+// The library is a Folio backup file (Library > Backup), or PDFs to import as scores. It is
+// imported into a new, empty Chrome profile in the system temp folder, and that profile is
+// deleted at the end, so your own browser and its data are never touched. See perf/README.md for what the numbers mean.
 //
 // Settings (environment variables):
 //   APP=http://localhost:4173/  the app to test
 //   THROTTLE=4                  slow the CPU down this many times (a slow iPad: 4)
 //   COUNT=8                     how many scores to open
 //   WAIT=0                      seconds on the library first, while Folio saves opening pages
+//   UNSAVED=1                   start with no opening pages saved, as after a sync or a restore
 //   WARMUP=0                    skip the first, separately counted open (one-time costs)
 //   REOPEN=1                    also open each score again (saved pages), then after a reload
+//   SEARCH=1                    open each score from a search instead: scores from further down
+//                               the library, found by typing part of the title, then tapped
+//   PAUSE=800                   with SEARCH: milliseconds between the last letter and the tap
 //   TRACE=open:2 | back:2       save a DevTools trace of opening / going back from score #2
 //   CHROME=<path>               Chrome or Chromium to use
 //   PORT=9381                   the DevTools port for that Chrome
@@ -23,9 +27,10 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-const lib = process.argv[2];
-if (!lib || !existsSync(lib)) {
-  console.error('Usage: node perf/bench.mjs <library.foliolib>');
+// A library backup, or PDFs (imported as scores).
+const files = process.argv.slice(2);
+if (!files.length || !files.every((f) => existsSync(f))) {
+  console.error('Usage: node perf/bench.mjs <library.foliolib> | <score.pdf>...');
   process.exit(2);
 }
 const APP = process.env.APP ?? 'http://localhost:4173/';
@@ -169,7 +174,7 @@ try {
   }
   const doc = await send('DOM.getDocument');
   const q = await send('DOM.querySelector', { nodeId: doc.result.root.nodeId, selector: fileInput });
-  await send('DOM.setFileInputFiles', { nodeId: q.result.nodeId, files: [resolve(lib)] });
+  await send('DOM.setFileInputFiles', { nodeId: q.result.nodeId, files: files.map((f) => resolve(f)) });
   await sleep(800);
   await ev(`document.querySelector('${fileInput}').closest('dialog').querySelector('button[type=submit]').click()`);
   if (!(await waitFor(`!!document.querySelector('[data-score-id]')`, 300000))) throw new Error('import failed ' + pageErrors.join(' | '));
@@ -181,6 +186,10 @@ try {
     await sleep(1000);
   }
   await ev(`(document.querySelectorAll('dialog[open]').forEach((d) => d.close()), localStorage.setItem('folio-library-sort-v1', 'title'), 1)`);
+  // As if every score came by sync or a backup: no opening pages saved yet.
+  if (process.env.UNSAVED)
+    await ev(`new Promise((done) => { const q = indexedDB.open('folio-page-cache-v1'); q.onsuccess = () => {
+      const tx = q.result.transaction('pageCache', 'readwrite'); tx.objectStore('pageCache').clear(); tx.oncomplete = () => (q.result.close(), done(1)); }; })`);
   await send('Page.reload');
   await waitFor(`document.querySelectorAll('article[data-score-id]').length > 0`, 30000);
   await sleep(4000);
@@ -249,7 +258,22 @@ try {
     });
     return 1; })()`;
   await ev(HELPERS);
-  const ids = await ev(`[...document.querySelectorAll('article[data-score-id]')].slice(0, ${COUNT}).map((a) => a.dataset.scoreId)`);
+  const SEARCH = !!process.env.SEARCH;
+  const PAUSE = Number(process.env.PAUSE ?? 800);
+  // From a search: scores spread through the rest of the library, past the first two screens,
+  // so their cards were never on screen. Otherwise the first COUNT cards.
+  const ids = await ev(`(() => { const all = [...document.querySelectorAll('article[data-score-id]')].map((a) => a.dataset.scoreId);
+    if (!${SEARCH}) return all.slice(0, ${COUNT});
+    const from = Math.min(24, Math.floor(all.length / 4)), to = all.length - 1, step = Math.max(1, Math.floor((to - from) / ${COUNT}));
+    return Array.from({ length: ${COUNT} }, (_, i) => all[from + i * step]).filter(Boolean); })()`);
+  // Types into the library's search box the way React sees typing: one input event a letter.
+  const typeSearch = (text) =>
+    ev(`(async () => { const box = document.querySelector('input[type=search][placeholder*="( / )"]');
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; box.focus();
+      const text = ${JSON.stringify(text)};
+      for (let i = text ? 1 : 0; i <= text.length; i++) { set.call(box, text.slice(0, i)); box.dispatchEvent(new Event('input', { bubbles: true }));
+        if (text) await new Promise((r) => setTimeout(r, 90)); }
+      return 1; })()`);
   const scrollTo = (sid) => ev(`window.scrollTo(0, document.querySelector('article[data-score-id="${sid}"]').getBoundingClientRect().top + scrollY - 300)`);
 
   // The first open of a visit also pays one-time costs: the reader's code running for the first
@@ -271,9 +295,28 @@ try {
 
   const rows = [];
   for (const [i, sid] of ids.entries()) {
-    await scrollTo(sid);
-    await sleep(800);
-    const title = await ev(`document.querySelector('article[data-score-id="${sid}"]').innerText.trim().split('\\n')[0].slice(0, 26)`);
+    // After a search is cleared, the cards come back over a few frames.
+    await waitFor(`!!document.querySelector('article[data-score-id="${sid}"] h2')`);
+    const title = await ev(`document.querySelector('article[data-score-id="${sid}"] h2').textContent.trim().slice(0, 26)`);
+    if (SEARCH) {
+      await ev(`(window.scrollTo(0, 0), 1)`);
+      const card = `document.querySelector('article[data-score-id="${sid}"] > button')`;
+      await typeSearch(title.slice(0, 14).toLowerCase());
+      if (!(await ev(`!!${card}`))) await typeSearch(title.split(/\s+/)[0].toLowerCase());
+      if (!(await ev(`!!${card}`))) {
+        log(`  ${title.padEnd(27)} not found by searching: skipped`);
+        await typeSearch('');
+        continue;
+      }
+      await sleep(PAUSE);
+      // A finger on the card, the way a tap starts, a moment before the tap itself.
+      await ev(`(document.querySelector('article[data-score-id="${sid}"] > button').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', isPrimary: true })), 1)`);
+      await sleep(90);
+      await ev(`(document.querySelector('article[data-score-id="${sid}"] > button').dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', isPrimary: true })), 1)`);
+    } else {
+      await scrollTo(sid);
+      await sleep(800);
+    }
     const open = () => ev(`__open('${sid}')`);
     const r = traceWhat === 'open' && Number(traceAt) === i ? await trace(`open-${i}`, open) : await open();
     const slow = await ev(`__flips(6, 700)`);
@@ -294,6 +337,7 @@ try {
     log(`     turns every 0.7 s:  moved ${list(slow, 'moved')} | picture ${list(slow, 'pic')} | sharp ${list(slow, 'sharp')} | longest frame ${list(slow, 'longest')}`);
     log(`     turns every 0.12 s: moved ${list(fast, 'moved')} | picture ${list(fast, 'pic')} | longest frame ${list(fast, 'longest')}`);
     log(`     back: library on screen ${b.gone} ms, frames ${b.frames.join(' ')}, long tasks ${JSON.stringify(b.longtasks)}`);
+    if (SEARCH) await typeSearch('');
     await sleep(1500);
   }
 

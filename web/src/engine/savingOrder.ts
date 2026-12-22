@@ -17,6 +17,19 @@ interface Dated {
 /** Scores opened or added most recently that are also saved for, wherever their cards are. */
 export const RECENT_TO_SAVE = 24;
 
+/** On screen or in the next screenful down, and drawn (not zero height). */
+function isNear(card: CardOnPage, windowHeight: number): boolean {
+  return card.bottom > card.top && card.bottom > 0 && card.top < 2 * windowHeight;
+}
+
+/**
+ * The scores whose cards are on screen or in the next screenful down: the ones worth
+ * dropping other saving for (a search, a scroll).
+ */
+export function cardsNearScreen(cards: readonly CardOnPage[], windowHeight: number): Set<string> {
+  return new Set(cards.filter((c) => isNear(c, windowHeight)).map((c) => c.scoreId));
+}
+
 /**
  * The scores most likely to be opened next, most likely first: the cards on screen (in the
  * library's order), then the next screenful down, then the scores opened or added most
@@ -33,7 +46,7 @@ export function likelyToOpenNext<S extends Dated>(
   const below: S[] = [];
   for (const card of cards) {
     const score = byId.get(card.scoreId);
-    if (!score || card.bottom <= card.top || card.bottom <= 0 || card.top >= 2 * windowHeight) continue;
+    if (!score || !isNear(card, windowHeight)) continue;
     (card.top < windowHeight ? onScreen : below).push(score);
   }
   const recent = [...scores]

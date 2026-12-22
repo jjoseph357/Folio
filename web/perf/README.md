@@ -6,7 +6,7 @@ It runs a headless Chrome of its own with a new, empty profile in the system tem
 
 ## Running it
 
-You need a Folio backup file (`.foliolib`, from Library → Backup) with real scores in it. Keep it outside the repository: it holds your own scores and markings.
+You need a Folio backup file (`.foliolib`, from Library → Backup) with real scores in it. Keep it outside the repository: it holds your own scores and markings. PDFs work too: give one or more instead (`node perf/bench.mjs a.pdf b.pdf`), and they are imported as scores.
 
 ```powershell
 cd web
@@ -37,6 +37,9 @@ Settings are environment variables:
 | `WAIT` | `0` | seconds to stay on the library first, while Folio saves each score's opening pages in the background |
 | `WARMUP` | on | `0` skips the warm-up: by default one score (the library's last) is opened first and reported on its own line |
 | `REOPEN` | off | also opens each score again in the same visit, then after a reload (saved pages) |
+| `SEARCH` | off | opens each score from a search instead: scores past the first two screens are found by typing part of the title (a letter every 90 ms), then tapped (a press, then a tap 90 ms later) |
+| `PAUSE` | `800` | with `SEARCH`: milliseconds between the last letter and the tap |
+| `UNSAVED` | off | starts with no opening pages saved, as after a sync or a restore from backup |
 | `TRACE` | off | `open:2` or `back:2` saves a DevTools trace of opening, or of going back from, score #2 (counting from 0) |
 | `CHROME` | found | the Chrome or Chromium to use |
 | `PORT` | `9381` | the DevTools port for that Chrome |
@@ -45,7 +48,7 @@ Settings are environment variables:
 
 All times are in milliseconds from the tap.
 
-- **open: on screen / picture / sharp**: the reader appears, every page shows a picture (saved or drawn), and every page is drawn at full size. The first line says how many pages are saved. A score with nothing saved yet (just imported) shows its picture only once it is drawn, so use `WAIT` or `REOPEN` to measure everyday opening.
+- **open: on screen / picture / sharp**: the reader appears, every page shows a picture (saved or drawn), and every page is drawn at full size. The first line says how many pages are saved. A score with nothing saved yet (just imported) shows its picture only once it is drawn, so use `WAIT` or `REOPEN` to measure everyday opening. `-1` means it hadn't happened after 15 s: that is a bug to find, not noise. With `SEARCH`, times count from the tap, which follows a 90 ms press (a score starts getting ready at the press).
 - **first open of the visit**: the warm-up open. It also pays one-time costs: the reader's code running for the first time, and the GPU setting up its first page drawing (about 150–250 ms here). A browser keeps the GPU part between visits, but the benchmark's new profile doesn't, so this line is counted apart from the others.
 - **turns every 0.7 s**: a player's pace. *moved* is when the new page number was on screen, *picture* when its picture showed, *sharp* when it was drawn at full size, and *longest frame* the longest gap between frames during the turn. The longest frame should stay at or under 33 ms.
 - **turns every 0.12 s**: someone paging through quickly. Pictures may lag here, but frames must not.

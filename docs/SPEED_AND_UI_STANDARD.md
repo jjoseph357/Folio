@@ -13,6 +13,7 @@ A frame is 16.7 ms on a 60 Hz screen and 8.3 ms on the iPad's 120 Hz screen. "Lo
 | Turn a page (tap, swipe, key, pedal) | the new page, the same frame | longest frame ≤ 33 ms, no long task | ≤ 30 ms / ≤ 33 ms |
 | Open a score | its first pages, first frame (from the saved picture) | sharp pages ≤ 100 ms for a score opened before | picture ≈ 8 ms, sharp from disk ≈ 38 ms |
 | Open a score never opened, whose card was on screen for a minute | its saved first pages | ≤ 100 ms | 25–74 ms / 100–170 ms (was 26–1,799 ms / 111–841 ms) |
+| Open a score found by search, nothing saved yet, tapped as soon as the last letter is typed | its first pages | ≤ 100 ms | sharp in 5–10 ms, once 286 ms (was 5–816 ms) / usually 53–146 ms, twice 0.6–1.1 s |
 | Back to the library | the library, next frame | no long task | 7–10 ms / 35–51 ms |
 | First turn after opening a heavy score | the new page | ≤ 100 ms | 3–263 ms (still being improved) |
 | Typing in search, filters, sort | results, next frame | ≤ 50 ms | |
@@ -35,7 +36,8 @@ These are the reasons for the numbers above. Don't undo one without measuring th
 - Every score keeps its opening pages saved (memory, then disk). Opening shows them in the first frame, and sharp pages replace them when they arrive. Never show a blank page when a saved picture exists.
 - Draw priority: 0 = on screen, 1 = next spread, 2 = background. Work for pages no longer needed is cancelled. Never let background work delay what is on screen.
 - The next spread starts at once on spare workers, so the next turn is already drawn.
-- Scores whose first pages aren't saved yet (they came by sync, a backup or an older version) get them saved in the background while the library sits idle (`prepareOpeningPages` in `engine/enginePool.ts`). The order is the cards on screen, then the next screenful down, then the most recent scores (`engine/savingOrder.ts`). It looks again after scrolling, a search, a sort or filter, or new scores, without dropping the page being drawn. It draws two pages at a time, so the reader keeps the other workers, and it stops mid-page when a score opens.
+- Scores whose first pages aren't saved yet (they came by sync, a backup or an older version) get them saved in the background while the library sits idle (`prepareOpeningPages` in `engine/enginePool.ts`). The order is the cards on screen, then the next screenful down, then the most recent scores (`engine/savingOrder.ts`). It starts 3 s after the library shows, or as soon as you type in the search box. It looks again 200 ms after scrolling, a search, a sort or filter, or new scores. When the score it is drawing has left the screen and a card on screen has nothing saved, it drops that score and starts on the card. It draws two pages at a time, so the reader keeps the other workers. When the score it is drawing is opened (or pressed, or hovered), the reader takes over its engine with the pages already drawn (`beingSaved` in `enginePool.ts`); any other score opening stops it mid-page.
+- A page needed on screen joins its own draw ahead (prefetch) instead of starting again. Draws ahead are cancelled only after every page of the spread has been asked for (`cancelStalePrefetchSoon` in `pdfRenderer.ts`), and a page whose joined draw was cancelled is drawn afresh. Without this, the second of two pages could stay without its picture. `engine/sharedDraws.test.ts` covers it.
 
 **Leaving is free.**
 - The library stays mounted under the reader. It is hidden with `content-visibility: hidden` (`html.folio-reading .folio-library` in `index.css`), so going back doesn't rebuild it or lose its scroll position. Refreshing the library after going back waits for idle time (`requestIdleCallback`).
@@ -123,7 +125,8 @@ Fix these when you are working nearby.
 
 - New animations don't yet check `prefers-reduced-motion`.
 - The first turn after opening a heavy score that was never opened before can take up to about 260 ms while workers start.
-- A score opened before its first pages are saved is still drawn from scratch. This happens when it is opened within a few seconds of arriving, or straight from a search. That takes 0.1–1.4 s, and 1–5 s for heavy scans: one page of a scanned score in the test library took 1–5.4 s to draw, inside PDF.js's inline-image painting (`paintInlineImageXObject`). In those runs the picture once took over 15 s to appear, which couldn't be reproduced afterwards.
+- A score opened before its first pages are saved is still drawn from scratch: when it is opened within moments of arriving, or a heavy score is tapped the instant a search finds it on a slow device. That takes 0.1–1.4 s, and 1–5 s for heavy scans, inside PDF.js's inline-image painting (`paintInlineImageXObject`).
+- On a CPU slowed 4×, a score used to open without its page ever appearing in 6 of 11 benchmark runs, mostly on the first open of a visit (`picture -1`: over 15 s). It hasn't happened in 12 runs since draws under way are no longer lost (see section 2). If a `-1` shows up in the benchmark again, treat it as a bug, not noise.
 - The first open of a visit pays one-time costs of about 150–250 ms: the reader's code running for the first time, and the GPU setting up its first page drawing. The benchmark reports it on its own line.
 - At 4× slower CPU, going back to the library has one main-thread task of about 80 ms, about 20 ms at full speed. It was there before the saving order changed.
 - Apple Pencil, Safari and the feel on a real iPad can't be tested automatically. Check them by hand.

@@ -431,3 +431,78 @@ test.describe('back and forward on a computer', () => {
     expect(page.url()).toBe(app);
   });
 });
+
+test.describe('opening from search', () => {
+  test.use({ viewport: { width: 760, height: 520 } });
+
+  /** Saved opening pages of one score, straight from the app's page store. */
+  const savedPages = (page: Page, scoreId: string) =>
+    page.evaluate(
+      (id) =>
+        new Promise<number>((resolve, reject) => {
+          const req = indexedDB.open('folio-page-cache-v1');
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains('pageCache')) return (db.close(), resolve(0));
+            const keys = db.transaction('pageCache').objectStore('pageCache').getAllKeys();
+            keys.onsuccess = () => {
+              db.close();
+              resolve(keys.result.filter((k) => String(k).startsWith(`${id}:`)).length);
+            };
+            keys.onerror = () => reject(keys.error);
+          };
+        }),
+      scoreId,
+    );
+
+  test('a score found by search gets its first pages saved at once, before the library would start on its own', async ({ page }) => {
+    await page.goto('./');
+    const dialog = page.getByRole('dialog', { name: 'Import Sheet Music' });
+    await page.getByRole('button', { name: 'Import PDFs or Images' }).or(dialog).first().waitFor();
+    if (!(await dialog.isVisible())) await page.getByRole('button', { name: 'Import PDFs or Images' }).click();
+    const titles = ['Alpha Prelude', 'Beta Etude', 'Gamma Nocturne', 'Gavotte in D', 'Epsilon March', 'Zeta Minuet'];
+    await dialog.locator('input[type=file]').setInputFiles(
+      titles.map((t) => ({ name: `${t}.pdf`, mimeType: 'application/pdf', buffer: makeScorePdf(4) })),
+    );
+    await dialog.getByRole('button', { name: `Import ${titles.length} Scores` }).click();
+    await expect(page.locator('article[data-score-id]')).toHaveCount(titles.length, { timeout: 60_000 });
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => (d as HTMLDialogElement).close()));
+    const card = (title: string) => page.locator('article[data-score-id]', { has: page.locator('h2', { hasText: title }) });
+    const gamma = (await card('Gamma Nocturne').getAttribute('data-score-id'))!;
+
+    // Two others opened lately, so the library would warm those first by itself.
+    for (const t of ['Alpha Prelude', 'Beta Etude']) {
+      await card(t).locator('> button').first().click();
+      await page.locator('[data-page]').first().waitFor();
+      await page.locator('[aria-label="Back to Library"]').click();
+      await page.locator('[data-page]').first().waitFor({ state: 'detached' });
+    }
+    // As if every score came by sync: nothing saved.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const req = indexedDB.open('folio-page-cache-v1');
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const tx = req.result.transaction('pageCache', 'readwrite');
+            tx.objectStore('pageCache').clear();
+            tx.oncomplete = () => (req.result.close(), resolve());
+            tx.onerror = () => reject(tx.error);
+          };
+        }),
+    );
+    await page.reload();
+    await page.locator('article[data-score-id]').first().waitFor();
+
+    // The library starts saving by itself 3 s after it shows; typing starts it at once, also
+    // when the last letter is the one that changes the results.
+    const search = page.locator('input[aria-label="Search library"]:visible').first();
+    await search.pressSequentially('gam', { delay: 120 });
+    await expect(page.locator('article[data-score-id]')).toHaveCount(1);
+    await expect.poll(() => savedPages(page, gamma), { timeout: 2000 }).toBeGreaterThan(0);
+
+    await card('Gamma Nocturne').locator('> button').first().click();
+    await expectPages(page, [1]);
+  });
+});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { likelyToOpenNext, RECENT_TO_SAVE, type CardOnPage } from './savingOrder';
+import { cardsNearScreen, likelyToOpenNext, RECENT_TO_SAVE, type CardOnPage } from './savingOrder';
 
 const score = (id: string, lastOpenedAt = 0, addedAt = 0) => ({ id, lastOpenedAt, addedAt });
 const ids = (list: { id: string }[]) => list.map((s) => s.id);
@@ -44,5 +44,18 @@ describe('likelyToOpenNext', () => {
 
   it('ignores cards for scores it does not know', () => {
     expect(ids(likelyToOpenNext([score('a')], column(['gone', 'a']), 1000))).toEqual(['a']);
+  });
+});
+
+describe('cardsNearScreen', () => {
+  it('has the cards on screen and in the next screenful, not those scrolled past, far below or not drawn', () => {
+    const cards = [
+      { scoreId: 'past', top: -900, bottom: -620 },
+      { scoreId: 'shown', top: 100, bottom: 380 },
+      { scoreId: 'next', top: 1500, bottom: 1780 },
+      { scoreId: 'far', top: 2500, bottom: 2780 },
+      { scoreId: 'flat', top: 400, bottom: 400 },
+    ];
+    expect([...cardsNearScreen(cards, 1000)].sort()).toEqual(['next', 'shown']);
   });
 });
