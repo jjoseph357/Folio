@@ -4,6 +4,7 @@ import {
   cleanDetails,
   countDetails,
   KEY_SUGGESTIONS,
+  makeScoreSearch,
   makeSearchMatcher,
   normalizeForSearch,
   pageCountQuery,
@@ -179,6 +180,32 @@ describe('pageCountQuery', () => {
     expect(pageCountQuery('12345 pages')).toBeNull();
     expect(pageCountQuery('page 12')).toBeNull();
     expect(pageCountQuery('')).toBeNull();
+  });
+});
+
+describe('makeScoreSearch', () => {
+  const finds = (query: string, title: string, pageCount: number) =>
+    makeScoreSearch(normalizeForSearch(query))({ pageCount }, normalizeForSearch(title));
+
+  it('keeps finding a score while the word after a number is typed', () => {
+    for (const typed of ['201', '201 p', '201 po', '201 pokemon']) {
+      expect(finds(typed, 'Route 201 - Day\nPokémon', 2), typed).toBe(true);
+    }
+    for (const typed of ['12 p', '12 pa', '12 pag', '12 page', '12 pages', '12 pages of']) {
+      expect(finds(typed, '12 Pages of Dances', 3), typed).toBe(true);
+    }
+  });
+
+  it('finds scores by their number of pages', () => {
+    for (const typed of ['12 p', '12 pa', '12 pag', '12 page', '12 pages', '12pp', '12p']) {
+      expect(finds(typed, 'Sonata', 12), typed).toBe(true);
+      expect(finds(typed, 'Sonata', 11), typed).toBe(false);
+    }
+  });
+
+  it('leaves out scores that match neither', () => {
+    expect(finds('201 p', 'Route 201 - Day', 2)).toBe(false);
+    expect(finds('12', 'Sonata', 12)).toBe(false);
   });
 });
 

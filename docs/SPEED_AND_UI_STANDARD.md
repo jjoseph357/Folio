@@ -145,7 +145,7 @@ Fix these when you are working nearby.
 - New animations don't yet check `prefers-reduced-motion`.
 - The first turn after opening a heavy score that was never opened before can take up to about 260 ms while workers start.
 - A score opened before its first pages are saved is still drawn from scratch: when it is opened within moments of arriving, or in the first minutes after a restore or a big sync, before the library has been prepared. That takes 0.1–1.4 s, and 1–5 s for heavy scans, inside PDF.js's inline-image painting (`paintInlineImageXObject`).
-- With 1,500 scores and a CPU slowed 4×, the live library is ready about 1 s after the start (its picture shows after 0.3–0.4 s), the first letter of a search and clearing it take about 125 ms, a new sort 100–130 ms, and the longest frame of a very fast scroll is 84 ms.
+- With 1,500 scores and a CPU slowed 4×, the live library is ready 0.8–1.2 s after the start (its picture shows after 0.3–0.5 s), the first letter of a search and clearing it take 100–230 ms, a new sort 85–170 ms, and the longest frame of a very fast scroll is 84–150 ms (three rounds).
 - If the benchmark ever says `-1` (a page that never appeared), it is a bug, not noise: the two found so far were (a draw cancelled while a page waited for it, and a picture that arrived just before the page looked for it).
 - The benchmark's slow CPU setting slows the page's main thread, not the drawing workers, so it flatters scores that still have to be drawn.
 - The very first start, and the first after an update or on a new screen size, has no picture of the library yet. After a restart of the browser, reading the app's files from disk comes on top.

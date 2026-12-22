@@ -103,11 +103,12 @@ export function scoreSearchText(score: ScoreRecord): string {
 }
 
 /**
- * A search for a page count, like "12 pages", "12pp" or "12p": returns the count, else null.
+ * A search for a page count, like "12 pages", "12pp" or "12p", also half-typed ("12 pag"):
+ * returns the count, else null.
  * A bare number is left to the text search, so "12" still finds "Étude No. 12".
  */
 export function pageCountQuery(q: string): number | null {
-  const m = /^(\d{1,4})\s*(p|pp|pg|pgs|page|pages)$/i.exec(q.trim());
+  const m = /^(\d{1,4})\s*(p|pp|pg|pgs|pa|pag|page|pages)$/i.exec(q.trim());
   return m ? Number(m[1]) : null;
 }
 
@@ -131,4 +132,17 @@ export function makeSearchMatcher(normalizedQuery: string): (text: string) => bo
     return (t: string) => re.test(t);
   });
   return (text) => text.includes(phrase) || tests.every((test) => test(text));
+}
+
+/**
+ * The library's search. A page count ("12 p", "12 pages") finds scores that long as well as
+ * those whose text matches: "201 p" may be the start of "201 pokemon", and results must not
+ * vanish between one letter and the next.
+ */
+export function makeScoreSearch(
+  normalizedQuery: string,
+): (score: Pick<ScoreRecord, 'pageCount'>, text: string) => boolean {
+  const pages = pageCountQuery(normalizedQuery);
+  const matches = makeSearchMatcher(normalizedQuery);
+  return (score, text) => (pages !== null && score.pageCount === pages) || matches(text);
 }

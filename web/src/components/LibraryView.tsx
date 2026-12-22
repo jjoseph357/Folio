@@ -51,9 +51,8 @@ import { LibraryCoveredContext } from './libraryCover';
 import { groupComposers, UNKNOWN_COMPOSER } from '../utils/composerNames';
 import { loadThumbnail } from '../storage/db';
 import {
-  makeSearchMatcher,
+  makeScoreSearch,
   normalizeForSearch,
-  pageCountQuery,
   scoreSearchText,
 } from '../services/scoreDetails';
 
@@ -1474,9 +1473,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const filtered = useMemo(() => {
     const q = normalizeForSearch(listQuery.trim());
-    const pages = pageCountQuery(q);
-    const matches = makeSearchMatcher(q);
-    const searchText = q && pages === null ? getSearchText(scores) : null;
+    const found = makeScoreSearch(q);
+    const searchText = q ? getSearchText(scores) : null;
     const list = scores.filter((s) => {
       if (collection === 'favorites' && !s.favorite) return false;
       if (
@@ -1490,9 +1488,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         return false;
       }
       if (!q) return true;
-      if (pages !== null) return s.pageCount === pages;
-      const text = searchText?.get(s.id) ?? '';
-      return matches(text);
+      return found(s, searchText?.get(s.id) ?? '');
     });
 
     // Worked out once per score, not on every comparison
