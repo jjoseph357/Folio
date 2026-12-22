@@ -3,11 +3,12 @@ import { LibraryCoveredContext } from './libraryCover';
 import { loadThumbnail } from '../storage/db';
 
 /**
- * A scaled-down map of the whole library grid pinned to the right edge (an overview + detail
+ * A scaled-down map of the whole library (the Recently Played shelf, then the grid) pinned to
+ * the right edge (an overview + detail
  * layout, after Gutwin & Cockburn's work on spatial overviews for finding and revisiting
  * items). Every card keeps the same place in the map as in the grid, so you learn where
- * things live. Selected scores light up, so a scattered selection stays visible while you
- * scroll, and pressing or dragging anywhere on the map jumps the grid there.
+ * things live. Favourites are gold, and selected scores light up, so a scattered selection
+ * stays visible while you scroll, and pressing or dragging anywhere on the map jumps the grid there.
  */
 
 export interface OverviewItem {
@@ -19,6 +20,9 @@ export interface OverviewItem {
   landmark?: string;
 }
 
+/** A score on the Recently Played shelf; its card there carries data-recent-id. */
+export type OverviewRecent = Pick<OverviewItem, 'id' | 'title' | 'favorite'>;
+
 /** Up to this many cards, the map is measured in the frame that changes them. */
 const MEASURE_AT_ONCE = 240;
 
@@ -28,10 +32,16 @@ interface Tile {
   y: number;
   w: number;
   h: number;
+  /** On the Recently Played shelf, not in the grid. */
+  recent?: boolean;
 }
 
 interface LibraryOverviewProps {
   items: OverviewItem[];
+  /** The scores on the Recently Played shelf; none while it is off or hidden. */
+  recents: OverviewRecent[];
+  /** The element that holds the shelf's cards, above the grid. */
+  recentsRef: React.RefObject<HTMLElement | null>;
   /** The element that holds every card; cards carry data-score-id. */
   gridRef: React.RefObject<HTMLElement | null>;
   /** Pixels at the top of the window covered by sticky bars. */
@@ -50,6 +60,8 @@ const RAIL_WIDTH = 46;
 const GAP = 2;
 /** Room around the tiles on the canvas for selection rings and group lines. */
 const EDGE = 4;
+/** Favourites on the map: a gold with at least 3:1 contrast on every theme's background. */
+const FAVORITE = '#c26d00';
 
 // Each score's picture, shrunk to its tile once: the map keeps a few kilobytes per score,
 // never a full-size decoded picture. null: the score has no picture.
@@ -87,6 +99,8 @@ function requestTilePicture(id: string, w: number, h: number, onReady: () => voi
 
 export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   items,
+  recents,
+  recentsRef,
   gridRef,
   topInset,
   bottomInset,
@@ -98,7 +112,8 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [layout, setLayout] = useState<{
     tiles: Tile[];
-    gridTop: number;
+    /** Where the mapped part of the page starts: the shelf, or the grid without one. */
+    mapTop: number;
     gridHeight: number;
     railHeight: number;
     /** Grid pixels to map pixels, vertically. */
@@ -129,7 +144,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     frame: number;
   } | null>(null);
   // What a frame of dragging needs from the latest render.
-  const geometryRef = useRef({ gridTop: 0, scale: 1, topInset, visibleH: 1, railHeight: 1 });
+  const geometryRef = useRef({ mapTop: 0, scale: 1, topInset, visibleH: 1, railHeight: 1 });
   useEffect(
     () => () => {
       if (dragRef.current?.frame) cancelAnimationFrame(dragRef.current.frame);
@@ -148,34 +163,42 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       return;
     }
     const gridRect = grid.getBoundingClientRect();
-    const gridTop = gridRect.top + window.scrollY;
     const gridHeight = Math.max(1, gridRect.height);
+    const shelf = recentsRef.current;
+    const top = shelf ? Math.min(shelf.getBoundingClientRect().top, gridRect.top) : gridRect.top;
+    const mapHeight = gridRect.top - top + gridHeight;
     const xScale = RAIL_WIDTH / Math.max(1, gridRect.width);
     // Same scale both ways, so the map has the grid's shape; squeeze it vertically only when
     // the library is too long to fit.
-    const scale = Math.min(xScale, rail.clientHeight / gridHeight);
-    const railHeight = gridHeight * scale;
+    const scale = Math.min(xScale, rail.clientHeight / mapHeight);
+    const railHeight = mapHeight * scale;
     const tiles: Tile[] = [];
-    cards.forEach((card) => {
+    const add = (card: HTMLElement, id: string | undefined, recent?: boolean) => {
       const r = card.getBoundingClientRect();
       tiles.push({
-        id: card.dataset.scoreId ?? '',
+        id: id ?? '',
         x: (r.left - gridRect.left) * xScale,
-        y: (r.top - gridRect.top) * scale,
+        y: (r.top - top) * scale,
         w: Math.max(2, r.width * xScale - GAP),
         h: Math.max(1, r.height * scale - GAP),
+        recent,
       });
-    });
-    setLayout({ tiles, gridTop, gridHeight, railHeight, scale });
+    };
+    shelf
+      ?.querySelectorAll<HTMLElement>('[data-recent-id]')
+      .forEach((card) => add(card, card.dataset.recentId, true));
+    cards.forEach((card) => add(card, card.dataset.scoreId));
+    setLayout({ tiles, mapTop: top + window.scrollY, gridHeight, railHeight, scale });
     // The page may have moved since the last scroll event reached here (the library putting
     // you back where you were, as it opens): the box showing the screen starts in place.
     setScrollY(window.scrollY);
     setViewH(window.innerHeight);
-  }, [gridRef]);
+  }, [gridRef, recentsRef]);
 
   // Re-measure whenever the cards or the grid's size change; not for a selection or a
   // favourite, which leave every card where it was.
   const order = useMemo(() => items.map((it) => it.id).join('\n'), [items]);
+  const shelfOrder = useMemo(() => recents.map((it) => it.id).join('\n'), [recents]);
   useLayoutEffect(() => {
     if (!manyItems) {
       measure();
@@ -190,7 +213,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [measure, order, gridKey, topInset, bottomInset, manyItems]);
+  }, [measure, order, shelfOrder, gridKey, topInset, bottomInset, manyItems]);
 
   // Not while a score is open over the library: nothing to measure then. Observing again
   // on the way back measures once, in case the screen turned meanwhile.
@@ -218,6 +241,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     const ro = new ResizeObserver(soon);
     ro.observe(grid);
     ro.observe(rail);
+    if (recentsRef.current) ro.observe(recentsRef.current);
     window.addEventListener('resize', measure);
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => {
@@ -226,8 +250,9 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       window.removeEventListener('resize', measure);
       window.removeEventListener('scroll', onScroll);
     };
-    // A change of sort can put the cards in a different grid element.
-  }, [gridRef, measure, gridKey, covered, manyItems]);
+    // A change of sort can put the cards in a different grid element, and the shelf comes and
+    // goes with a search.
+  }, [gridRef, recentsRef, measure, gridKey, covered, manyItems, recents.length > 0]);
 
   useEffect(() => {
     let frame = 0;
@@ -247,6 +272,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
 
   // Kept between scroll steps: with a big library, building these took part of every frame.
   const byId = useMemo(() => new Map(items.map((it) => [it.id, it])), [items]);
+  const recentById = useMemo(() => new Map(recents.map((it) => [it.id, it])), [recents]);
   const selectedCount = useMemo(() => items.filter((i) => i.selected).length, [items]);
 
   const visibleH = Math.max(1, viewH - topInset - bottomInset);
@@ -279,8 +305,8 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   }, []);
   useEffect(() => () => cancelAnimationFrame(pictureFrameRef.current), []);
 
-  const showThumbs =
-    !!layout && thumbsReady && layout.tiles.length > 0 && layout.tiles[0].h >= 12 && layout.tiles[0].w >= 9;
+  const gridTile = layout?.tiles.find((t) => !t.recent);
+  const showThumbs = thumbsReady && !!gridTile && gridTile.h >= 12 && gridTile.w >= 9;
 
   // Every tile is drawn on one canvas: a map of a thousand scores is one element, and a
   // selection redraws it in well under a millisecond.
@@ -309,40 +335,50 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       ctx.fill();
     };
     for (const t of layout.tiles) {
-      const it = byId.get(t.id);
+      const it = t.recent ? recentById.get(t.id) : byId.get(t.id);
       if (!it) continue;
-      // A line where a group (letter, composer, month) starts.
-      if (it.landmark && t.x < 1) {
+      // The shelf's cards can't be selected, so nor can they here.
+      const { selected = false, landmark } = t.recent ? {} : (it as OverviewItem);
+      // A line where a group (letter, composer, month) starts, the first one under the shelf.
+      if (landmark && t.x < 1) {
         ctx.globalAlpha = 0.4;
         ctx.fillStyle = muted;
         ctx.fillRect(-EDGE, t.y - 1, RAIL_WIDTH + 2 * EDGE, 1);
       }
-      ctx.globalAlpha = it.selected ? 1 : 0.8;
-      ctx.fillStyle = it.selected ? accent : '#ece9df';
-      if (it.selected) box(t.x - 2, t.y - 2, t.w + 4, t.h + 4, 4);
-      else box(t.x, t.y, t.w, t.h, 2);
+      ctx.globalAlpha = 1;
+      if (selected) {
+        ctx.fillStyle = accent;
+        box(t.x - 2, t.y - 2, t.w + 4, t.h + 4, 4);
+      }
+      if (it.favorite) {
+        // Gold, and a little larger than the rest: told apart by more than its colour.
+        const grow = selected ? 0 : 0.75;
+        // Some accents are gold too: while scores are selected, those are what stands out.
+        ctx.globalAlpha = selected || selectedCount === 0 ? 1 : 0.5;
+        ctx.fillStyle = FAVORITE;
+        box(t.x - grow, t.y - grow, t.w + 2 * grow, t.h + 2 * grow, 2);
+      } else if (!selected) {
+        ctx.globalAlpha = 0.8;
+        ctx.fillStyle = '#ece9df';
+        box(t.x, t.y, t.w, t.h, 2);
+      }
       if (showThumbs) {
         const w = Math.max(1, Math.round(t.w * dpr));
         const h = Math.max(1, Math.round(t.h * dpr));
         const picture = tilePictures.get(t.id);
         if (picture) {
-          ctx.globalAlpha = it.selected ? 0.6 : 0.9;
+          ctx.globalAlpha = it.favorite ? 0.45 : selected ? 0.6 : 0.9;
           ctx.drawImage(picture.image, t.x, t.y, t.w, t.h);
         }
-        if (picture === undefined || (picture && (picture.w !== w || picture.h !== h))) {
+        // The shelf makes do with the grid's picture of the same score, whatever its size.
+        const wrongSize = !!picture && !t.recent && (picture.w !== w || picture.h !== h);
+        if (picture === undefined || wrongSize) {
           requestTilePicture(t.id, w, h, pictureArrived);
         }
       }
-      if (it.favorite && !it.selected) {
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = '#fbbf24';
-        ctx.beginPath();
-        ctx.arc(t.x + t.w - 2, t.y + 2, 2, 0, Math.PI * 2);
-        ctx.fill();
-      }
     }
     ctx.globalAlpha = 1;
-  }, [layout, visible, byId, showThumbs, pictureTick, themeTick, pictureArrived]);
+  }, [layout, visible, byId, recentById, selectedCount, showThumbs, pictureTick, themeTick, pictureArrived]);
 
   if (!layout || !visible) {
     return (
@@ -355,14 +391,14 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     );
   }
 
-  const { tiles, gridTop, railHeight, scale } = layout;
-  const winTop = (scrollY + topInset - gridTop) * scale;
+  const { tiles, mapTop, railHeight, scale } = layout;
+  const winTop = (scrollY + topInset - mapTop) * scale;
   const winH = visibleH * scale;
-  geometryRef.current = { gridTop, scale, topInset, visibleH, railHeight };
+  geometryRef.current = { mapTop, scale, topInset, visibleH, railHeight };
 
   const jumpTo = (railY: number) => {
     const g = geometryRef.current;
-    const docY = g.gridTop + railY / g.scale - g.topInset - g.visibleH / 2;
+    const docY = g.mapTop + railY / g.scale - g.topInset - g.visibleH / 2;
     window.scrollTo({ top: Math.max(0, docY), behavior: 'auto' });
   };
 
@@ -425,10 +461,11 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   if (pointerY !== null) {
     let current = '';
     for (const t of tiles) {
-      const it = byId.get(t.id);
-      if (it?.landmark && t.y <= pointerY) current = it.landmark;
-      if (t.y <= pointerY && pointerY <= t.y + t.h + GAP) {
-        hoverTitle = it?.title ?? '';
+      const it = t.recent ? recentById.get(t.id) : byId.get(t.id);
+      const landmark = t.recent ? 'Recently Played' : byId.get(t.id)?.landmark;
+      if (landmark && t.y <= pointerY) current = landmark;
+      if (it && t.y <= pointerY && pointerY <= t.y + t.h + GAP) {
+        hoverTitle = it.favorite ? `★ ${it.title}` : it.title;
       }
     }
     hoverLandmark = current;

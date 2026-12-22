@@ -46,7 +46,7 @@ import type {
 import { getThemeLabel, type ThemeId } from '../themes/themes';
 import { AnnotatedThumbnail } from './AnnotatedThumbnail';
 import { InstallAppBanner } from './InstallAppBanner';
-import { LibraryOverview, type OverviewItem } from './LibraryOverview';
+import { LibraryOverview, type OverviewItem, type OverviewRecent } from './LibraryOverview';
 import { LibraryCoveredContext } from './libraryCover';
 import { groupComposers, UNKNOWN_COMPOSER } from '../utils/composerNames';
 import { loadThumbnail } from '../storage/db';
@@ -1987,6 +1987,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       };
     });
   }, [filtered, sortBy, selectedIds, composerGroups]);
+  // The shelf above the grid is on the map too, while it shows.
+  const overviewRecents = useMemo<OverviewRecent[]>(
+    () => (searching ? [] : recentScores.map(({ id, title, favorite }) => ({ id, title, favorite }))),
+    [recentScores, searching],
+  );
 
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
@@ -2355,6 +2360,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 {recentScores.map((score) => (
                   <div
                     key={`recent-${score.id}`}
+                    data-recent-id={score.id}
                     className="group relative flex w-[104px] shrink-0 snap-start flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-left shadow-xs transition-transform hover:-translate-y-0.5 hover:border-[var(--accent)] sm:w-auto"
                   >
                     <button
@@ -2751,6 +2757,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           thumbsReady={railReady}
           gridKey={sortGroups ? 'grouped' : keepAll ? 'flat' : 'blocks'}
           items={overviewItems}
+          recents={overviewRecents}
+          recentsRef={recentRowRef}
           gridRef={gridRef}
           topInset={topInset}
           bottomInset={selectMode ? selBarH + 24 : 0}

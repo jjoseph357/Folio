@@ -953,6 +953,77 @@ test.describe('the compact copies the library starts from', () => {
   });
 });
 
+test.describe('the overview beside the library', () => {
+  /** How many pixels of the map are the favourites' gold. */
+  const gold = (page: Page) =>
+    page.evaluate(() => {
+      const c = document.querySelector<HTMLCanvasElement>('[role=scrollbar][aria-label^="Library overview"] canvas');
+      if (!c) return -1;
+      const { data } = c.getContext('2d')!.getImageData(0, 0, c.width, c.height);
+      let count = 0;
+      // Clearly orange, also where the page's picture shows through it.
+      for (let i = 0; i < data.length; i += 4) if (data[i + 3] > 200 && data[i] - data[i + 2] > 90) count++;
+      return count;
+    });
+
+  test('favourites are gold, the Recently Played shelf is on it, and a press goes where it points', async ({ page }) => {
+    await page.goto('./');
+    const dialog = page.getByRole('dialog', { name: 'Import Sheet Music' });
+    await page.getByRole('button', { name: 'Import PDFs or Images' }).or(dialog).first().waitFor();
+    if (!(await dialog.isVisible())) await page.getByRole('button', { name: 'Import PDFs or Images' }).click();
+    await dialog.locator('input[type=file]').setInputFiles(
+      Array.from({ length: 18 }, (_, i) => ({
+        name: `Etude ${String(i + 1).padStart(2, '0')}.pdf`,
+        mimeType: 'application/pdf',
+        buffer: makeScorePdf(2),
+      })),
+    );
+    await dialog.getByRole('button', { name: 'Import 18 Scores' }).click();
+    const cards = page.locator('article[data-score-id]');
+    await expect(cards).toHaveCount(18, { timeout: 60_000 });
+    // Scores just added are on the shelf too: six, as it is set at first.
+    const shelf = page.locator('[data-recent-id]');
+    await expect(shelf).toHaveCount(6);
+    const map = page.getByRole('scrollbar', { name: /Library overview/ });
+    await expect(map).toBeVisible();
+    expect(await gold(page)).toBe(0);
+
+    const id = await shelf.first().getAttribute('data-recent-id');
+    const card = page.locator(`article[data-score-id="${id}"]`);
+    await card.hover();
+    await card.locator('button[title="Favorite"]').click();
+    await expect.poll(() => gold(page)).toBeGreaterThan(20);
+    const both = await gold(page);
+
+    // Without the shelf, only the card in the grid is left.
+    const count = page.getByLabel('Recently played count');
+    await count.selectOption('0');
+    await expect(shelf).toHaveCount(0);
+    await expect.poll(() => gold(page)).toBeLessThan(both);
+    expect(await gold(page)).toBeGreaterThan(20);
+    await count.selectOption('6');
+    await expect.poll(() => gold(page)).toBe(both);
+
+    const box = (await map.boundingBox())!;
+    const press = (y: number) => page.mouse.click(box.x + box.width / 2, box.y + y);
+    await press(box.height - 4);
+    await expect(cards.last()).toBeInViewport();
+    await press(3);
+    await expect(shelf.first()).toBeInViewport();
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    // Pressing a card's place brings that card to the middle: the ninth, by where it is on the page.
+    const ninth = cards.nth(8);
+    const place = await ninth.evaluate((el) => {
+      const mid = (r: DOMRect) => r.top + r.height / 2;
+      const shelf = document.querySelector('[data-recent-id]')!.parentElement!.getBoundingClientRect().top;
+      const last = [...document.querySelectorAll('article[data-score-id]')].at(-1)!.getBoundingClientRect().bottom;
+      return (mid(el.getBoundingClientRect()) - shelf) / (last - shelf);
+    });
+    await press(box.height * place);
+    await expect(ninth).toBeInViewport({ ratio: 0.9 });
+  });
+});
+
 test.describe('cards in the library', () => {
   const importOne = async (page: Page) => {
     await page.goto('./');

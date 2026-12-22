@@ -64,6 +64,7 @@ These are the reasons for the numbers above. Don't undo one without measuring th
 - Reading a record makes the browser rebuild every point of every pen stroke in it, so each record has a compact copy (`storage/lightRecord.ts`, the `light` store) whose strokes are only built when asked for. It is written in the same transaction as the record. The record itself is what counts: if a copy is missing or out of step, the record is read. Don't look into `annotations.strokes` for the whole library at once.
 - Big libraries lay their cards out in blocks of 60 (`CardBlock` in `LibraryView.tsx`), so a change only touches the blocks it is in, and card places are reused for a new order. Look at a card's cost when adding to it: hundreds are built in a fast scroll. No container queries in cards (they tripled the layout work), and nothing a touch screen never shows.
 - Never measure every card. Cards run down the page in order: find the first by halving, and stop below the screen (`cardsAround`, `nextNearRange`). Read sizes before writing styles.
+- The overview beside the library is one canvas, and keeps one picture per score at one size. The Recently Played tiles on it reuse the grid's picture: asking for another size for the same score would make the two draw each other away for ever.
 - Large lists render lazily (`content-visibility: auto` on library cards). Callbacks passed to cards keep the same identity (`useCallback`, refs), so typing doesn't re-render every card.
 
 ## 3. Battery
