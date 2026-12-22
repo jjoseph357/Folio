@@ -1,7 +1,5 @@
-import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
-// Importing the renderer configures the shared PDF.js worker.
-import './pdfRenderer';
+import { loadPdfjs } from './pdfjs';
 
 const BASE_PREFIX = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
 
@@ -10,7 +8,7 @@ const BASE_PREFIX = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
  * (nothing is written to the page/thumbnail caches).
  */
 export async function openPdfPreview(bytes: Uint8Array): Promise<PDFDocumentProxy> {
-  const task = pdfjsLib.getDocument({
+  const task = (await loadPdfjs()).getDocument({
     data: bytes.slice(),
     cMapUrl: `${BASE_PREFIX}pdfjs/cmaps/`,
     cMapPacked: true,

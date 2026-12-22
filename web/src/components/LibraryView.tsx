@@ -1957,6 +1957,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         if (bulkMenu) setBulkMenu(null);
       }}
       ref={rootRef}
+      // How the library looks when Folio starts: only then is a picture kept for next time
+      // (services/startPicture.ts).
+      data-start-view={
+        query === '' && collection === 'all' && !selectedTag && !selectMode && !dragging && !phoneSearchOpen
+          ? ''
+          : undefined
+      }
       // Set from the first frame: the cards' guessed height has to be right before
       // anything measures them, or the spot we come back to lands short.
       style={savedCardHeight ? ({ '--score-card-h': savedCardHeight } as React.CSSProperties) : undefined}
@@ -2147,7 +2154,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
       {/* Non-blocking status toast */}
       {toastMessage && !selectMode && (
-        <div className="fixed right-4 bottom-20 z-50 rounded-full bg-[var(--bg-surface)] px-4 py-2 text-xs font-semibold shadow-xl ring-1 ring-[var(--accent)]/40">
+        <div role="status" className="fixed right-4 bottom-20 z-50 rounded-full bg-[var(--bg-surface)] px-4 py-2 text-xs font-semibold shadow-xl ring-1 ring-[var(--accent)]/40">
           {toastMessage}
         </div>
       )}

@@ -14,8 +14,12 @@ interface Dated {
   addedAt: number;
 }
 
-/** Scores opened or added most recently that are also saved for, wherever their cards are. */
-export const RECENT_TO_SAVE = 24;
+/**
+ * How many scores get their opening pages saved, the most recent first: the whole library
+ * unless it is very big. A score's pages take about 0.5 MB, and MAX_DISK_CACHED_PAGES in
+ * storage/db.ts has room for this many.
+ */
+export const SCORES_TO_SAVE = 300;
 
 /** On screen or in the next screenful down, and drawn (not zero height). */
 function isNear(card: CardOnPage, windowHeight: number): boolean {
@@ -32,9 +36,8 @@ export function cardsNearScreen(cards: readonly CardOnPage[], windowHeight: numb
 
 /**
  * The scores most likely to be opened next, most likely first: the cards on screen (in the
- * library's order), then the next screenful down, then the scores opened or added most
- * recently. Each score once; cards further away, or not drawn (zero height), wait until
- * the library is scrolled to them.
+ * library's order), then the next screenful down, then every other score, the ones opened
+ * or added most recently first (up to SCORES_TO_SAVE). Each score once.
  */
 export function likelyToOpenNext<S extends Dated>(
   scores: readonly S[],
@@ -51,6 +54,6 @@ export function likelyToOpenNext<S extends Dated>(
   }
   const recent = [...scores]
     .sort((a, b) => Math.max(b.lastOpenedAt, b.addedAt) - Math.max(a.lastOpenedAt, a.addedAt))
-    .slice(0, RECENT_TO_SAVE);
+    .slice(0, SCORES_TO_SAVE);
   return [...new Set([...onScreen, ...below, ...recent])];
 }

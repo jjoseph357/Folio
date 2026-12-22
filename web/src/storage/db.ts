@@ -551,8 +551,9 @@ export async function putThumbRecord(record: CachedThumbRecord): Promise<void> {
 
 // Each score keeps only the pages it opens on (see keepOnlyCachedPages), so this is a
 // safety cap, not the working limit: 160 used to push out the opening pages of most of
-// a 100-score library, and those scores then drew their first page from scratch.
-const MAX_DISK_CACHED_PAGES = 400;
+// a 100-score library, and those scores then drew their first page from scratch. Room for the
+// opening pages of SCORES_TO_SAVE scores (engine/savingOrder.ts), two pages side by side.
+const MAX_DISK_CACHED_PAGES = 1300;
 let pageCacheWritesSincePrune = 0;
 
 export async function getCachedPageRecord(
@@ -567,13 +568,13 @@ export async function getCachedPageRecord(
   }
 }
 
-/** Whether this page is saved, without reading its picture. */
-export async function hasCachedPageRecord(scoreId: string, pageNumber: number): Promise<boolean> {
+/** Which pages are saved, as `${scoreId}:${pageNumber}`, without reading their pictures. */
+export async function savedPageKeys(): Promise<Set<string>> {
   try {
     const db = await getPageCacheDb();
-    return (await db.getKey('pageCache', `${scoreId}:${pageNumber}`)) !== undefined;
+    return new Set((await db.getAllKeys('pageCache')).map(String));
   } catch {
-    return false;
+    return new Set();
   }
 }
 

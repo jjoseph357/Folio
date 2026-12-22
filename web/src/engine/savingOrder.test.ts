@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cardsNearScreen, likelyToOpenNext, RECENT_TO_SAVE, type CardOnPage } from './savingOrder';
+import { cardsNearScreen, likelyToOpenNext, SCORES_TO_SAVE, type CardOnPage } from './savingOrder';
 
 const score = (id: string, lastOpenedAt = 0, addedAt = 0) => ({ id, lastOpenedAt, addedAt });
 const ids = (list: { id: string }[]) => list.map((s) => s.id);
@@ -35,11 +35,11 @@ describe('likelyToOpenNext', () => {
   });
 
   it('keeps to the most recent few when no card is drawn (zero height) or the library is hidden', () => {
-    const scores = Array.from({ length: RECENT_TO_SAVE + 10 }, (_, i) => score(`s${i}`, i));
+    const scores = Array.from({ length: SCORES_TO_SAVE + 10 }, (_, i) => score(`s${i}`, i));
     const cards = scores.map((s) => ({ scoreId: s.id, top: 0, bottom: 0 }));
     const order = likelyToOpenNext(scores, cards, 1000);
-    expect(order).toHaveLength(RECENT_TO_SAVE);
-    expect(order[0].id).toBe(`s${RECENT_TO_SAVE + 9}`);
+    expect(order).toHaveLength(SCORES_TO_SAVE);
+    expect(order[0].id).toBe(`s${SCORES_TO_SAVE + 9}`);
   });
 
   it('ignores cards for scores it does not know', () => {

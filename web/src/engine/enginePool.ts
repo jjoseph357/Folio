@@ -1,4 +1,4 @@
-import { getScorePdf, hasCachedPageRecord } from '../storage/db';
+import { getScorePdf, savedPageKeys } from '../storage/db';
 import { clampFlipStep, type LayoutConfig, type ScoreRecord } from '../types/score';
 import { stepForward, visibleSpread } from '../wasm/engine';
 import { computeFitCssWidth, PdfRenderEngine } from './pdfRenderer';
@@ -253,28 +253,31 @@ export function prepareOpeningPages(
   /** The score being drawn: dropped (its card went) or handed over (it is opening). */
   let current: { scoreId: string; engine: PdfRenderEngine | null; dropped: boolean; handedOver: boolean } | null = null;
 
+  const isUnchecked = (s: ScoreRecord) =>
+    !preparedThisVisit.has(s.id) && !pool.has(s.id) && s.pageCount >= 1;
+
   const nextScore = async (): Promise<{ score: ScoreRecord; pages: number[] } | null> => {
-    for (const score of order()) {
-      if (stopped) return null;
-      if (preparedThisVisit.has(score.id) || pool.has(score.id) || score.pageCount < 1) continue;
+    const unchecked = order().filter(isUnchecked);
+    if (unchecked.length === 0) return null;
+    const saved = await savedPageKeys();
+    if (stopped) return null;
+    for (const score of unchecked) {
+      if (!isUnchecked(score)) continue;
       preparedThisVisit.add(score.id);
       const pages = landingPagesFor(score.pageCount, score.layout, score.lastCursor);
-      const saved = await Promise.all(pages.map((p) => hasCachedPageRecord(score.id, p)));
-      if (!saved.every(Boolean)) return { score, pages };
+      if (!pages.every((p) => saved.has(`${score.id}:${p}`))) return { score, pages };
     }
     return null;
   };
 
   /** Whether a score on screen or just below still needs its opening pages saved. */
   const nearScoreUnsaved = async (nearIds: ReadonlySet<string>): Promise<boolean> => {
-    for (const score of order()) {
-      if (!nearIds.has(score.id)) continue;
-      if (preparedThisVisit.has(score.id) || pool.has(score.id) || score.pageCount < 1) continue;
-      const pages = landingPagesFor(score.pageCount, score.layout, score.lastCursor);
-      const saved = await Promise.all(pages.map((p) => hasCachedPageRecord(score.id, p)));
-      if (!saved.every(Boolean)) return true;
-    }
-    return false;
+    const unchecked = order().filter((s) => nearIds.has(s.id) && isUnchecked(s));
+    if (unchecked.length === 0) return false;
+    const saved = await savedPageKeys();
+    return unchecked.some((s) =>
+      landingPagesFor(s.pageCount, s.layout, s.lastCursor).some((p) => !saved.has(`${s.id}:${p}`)),
+    );
   };
 
   const run = async () => {

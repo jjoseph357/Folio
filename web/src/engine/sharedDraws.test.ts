@@ -22,7 +22,7 @@ vi.mock('../wasm/engine', () => ({
 }));
 vi.mock('../storage/db', () => ({
   getCachedPageRecord: async () => undefined,
-  hasCachedPageRecord: async () => false,
+  savedPageKeys: async () => new Set<string>(),
   keepOnlyCachedPages: async () => undefined,
   getScoreThumbnails: async () => ({}),
   putCachedPageRecord: async () => undefined,

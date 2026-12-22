@@ -506,3 +506,139 @@ test.describe('opening from search', () => {
     await expectPages(page, [1]);
   });
 });
+
+test.describe('starting the app', () => {
+  const importTwo = async (page: Page) => {
+    await page.goto('./');
+    const dialog = page.getByRole('dialog', { name: 'Import Sheet Music' });
+    await page.getByRole('button', { name: 'Import PDFs or Images' }).or(dialog).first().waitFor();
+    if (!(await dialog.isVisible())) await page.getByRole('button', { name: 'Import PDFs or Images' }).click();
+    await dialog.locator('input[type=file]').setInputFiles(
+      ['Alpha Prelude', 'Beta Etude'].map((t) => ({ name: `${t}.pdf`, mimeType: 'application/pdf', buffer: makeScorePdf(4) })),
+    );
+    await dialog.getByRole('button', { name: 'Import 2 Scores' }).click();
+    await expect(page.locator('article[data-score-id]')).toHaveCount(2, { timeout: 60_000 });
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => (d as HTMLDialogElement).close()));
+  };
+  const kept = (page: Page) =>
+    page.evaluate(() => {
+      const key = Object.keys(localStorage).find((k) => k.startsWith('folio-start:'));
+      return key ? (JSON.parse(localStorage.getItem(key)!) as { html: string }).html : null;
+    });
+  /** Holds the app's code back, as a slow device would. */
+  const holdApp = async (page: Page) => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    await page.route('**/assets/index-*.js', async (route) => {
+      await held;
+      await route.continue();
+    });
+    return release;
+  };
+
+  test('shows the library as it was before any code has run, and a score tapped then opens', async ({ page }) => {
+    await importTwo(page);
+    await expect.poll(() => kept(page), { timeout: 15_000 }).toContain('Beta Etude');
+    const place = () => page.locator('article', { hasText: 'Beta Etude' }).first().boundingBox();
+    const before = await place();
+
+    const release = await holdApp(page);
+    await page.reload({ waitUntil: 'commit' });
+    const picture = page.locator('#start-picture');
+    await expect(picture.locator('[data-start-score]')).toHaveCount(2);
+    // Where it was, with its cover.
+    expect(await place()).toEqual(before);
+    expect(await picture.locator('[data-start-score] img').first().evaluate((i: HTMLImageElement) => i.naturalWidth)).toBeGreaterThan(100);
+    const box = (await place())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 3);
+    release();
+    await page.locator('[data-page]').first().waitFor();
+    await expect(picture).toHaveCount(0);
+    expect(await page.title()).toContain('Folio');
+    await expect(page.locator('body')).toContainText('Beta Etude');
+  });
+
+  test('the live library takes over in the same place, and works', async ({ page }) => {
+    await importTwo(page);
+    await expect.poll(() => kept(page), { timeout: 15_000 }).toContain('Alpha Prelude');
+    const card = page.locator('article[data-score-id]', { hasText: 'Alpha Prelude' });
+    const before = await card.boundingBox();
+    await page.reload();
+    await expect(page.locator('#start-picture')).toHaveCount(0);
+    expect(await card.boundingBox()).toEqual(before);
+    await card.locator('> button').first().click();
+    await page.locator('[data-page]').first().waitFor();
+  });
+
+  test('leaving from inside a score, the next start already has it as the last opened', async ({ page }) => {
+    await importTwo(page);
+    await page.evaluate(() => localStorage.setItem('folio-library-sort-v1', 'lastOpened'));
+    await page.reload();
+    const first = () => page.locator('article[data-score-id]').first();
+    const last = (await page.locator('article[data-score-id]').last().locator('h2').textContent())!;
+    await page.waitForTimeout(500);
+    await page.locator('article[data-score-id]').last().locator('> button').first().click();
+    await page.locator('[data-page]').first().waitFor();
+    // Another app comes to the front.
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    const firstTitle = await page.evaluate((html) => {
+      const doc = new DOMParser().parseFromString(html!, 'text/html');
+      return doc.querySelector('[data-start-score] h2')?.textContent;
+    }, await kept(page));
+    expect(firstTitle).toBe(last);
+    // The open score is still there, and going back works as before.
+    await expect(page.locator('html')).toHaveClass(/folio-reading/);
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.locator('[aria-label="Back to Library"]').click();
+    await expect(first().locator('h2')).toHaveText(last);
+  });
+
+  test('a deleted score is not in the next start', async ({ page }) => {
+    await importTwo(page);
+    await expect.poll(() => kept(page), { timeout: 15_000 }).toContain('Beta Etude');
+    const id = await page.locator('article[data-score-id]', { hasText: 'Beta Etude' }).getAttribute('data-score-id');
+    // As sync does when it was deleted on another device: gone from the library.
+    await page.evaluate(
+      (id) =>
+        new Promise<void>((resolve, reject) => {
+          const req = indexedDB.open('folio-sheet-music-v1');
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const tx = req.result.transaction('scores', 'readwrite');
+            tx.objectStore('scores').delete(id!);
+            tx.oncomplete = () => (req.result.close(), resolve());
+          };
+        }),
+      id,
+    );
+    await page.reload();
+    await expect(page.locator('article[data-score-id]')).toHaveCount(1);
+    await expect.poll(() => kept(page), { timeout: 15_000 }).not.toContain('Beta Etude');
+  });
+});
+
+test('a browser whose workers cannot draw (Safari before 16.4) still opens and turns pages', async ({ page }) => {
+  await page.addInitScript(() => {
+    delete (window as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+  });
+  await importAndOpen(page);
+  await setLayout(page, 1);
+  const painted = (n: number) =>
+    page.evaluate((n) => {
+      const c = [...document.querySelectorAll<HTMLCanvasElement>(`[data-page="${n}"] canvas`)][0];
+      if (!c?.width) return false;
+      const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+      for (let i = 0; i < d.length; i += 4) if (d[i] < 80 && d[i + 3] > 200) return true;
+      return false;
+    }, n);
+  await expect.poll(() => painted(1)).toBe(true);
+  await key(page, 'ArrowRight');
+  await expectPages(page, [2]);
+  await expect.poll(() => painted(2)).toBe(true);
+});

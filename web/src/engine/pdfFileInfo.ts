@@ -1,7 +1,7 @@
-import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFPageProxy } from 'pdfjs-dist/types/src/display/api';
 import { getScorePdf } from '../storage/db';
 import { getCachedPdfBytes } from './enginePool';
+import { loadPdfjs } from './pdfjs';
 import { openPdfPreview } from './pdfPreview';
 
 /** What the score details show about the file itself. */
@@ -19,8 +19,6 @@ export interface PdfFileInfo {
   /** Pixel size of that scan's page image; null when the page is made of strips. */
   scanPixels: { width: number; height: number } | null;
 }
-
-const { OPS } = pdfjsLib;
 
 type Matrix = [number, number, number, number, number, number];
 
@@ -49,6 +47,7 @@ interface PageScan {
  * big picture (or a few strips) covering the page; engraved music is all lines and text.
  */
 async function scanPage(page: PDFPageProxy): Promise<PageScan> {
+  const { OPS } = await loadPdfjs();
   const view = page.view; // [x0, y0, x1, y1] in points
   const pageArea = Math.abs((view[2] - view[0]) * (view[3] - view[1])) || 1;
   const ops = await page.getOperatorList();

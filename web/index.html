@@ -40,6 +40,40 @@
   </head>
   <body>
     <div class="ios-top-band" aria-hidden="true"></div>
+    <!-- The library as it was last seen, until the app is ready (src/services/startPicture.ts). -->
+    <script>
+      (function () {
+        try {
+          var p = JSON.parse(localStorage.getItem('folio-start:' + innerWidth + 'x' + innerHeight));
+          var app = document.querySelector('script[type=module][src]');
+          if (!p || !app || p.v !== app.getAttribute('src') || p.dpr !== devicePixelRatio) return;
+          // A sign-in coming back or a friend's invite opens something else first.
+          if (location.search || location.hash) return;
+          var html = document.documentElement;
+          if (p.theme) html.setAttribute('data-theme', p.theme);
+          if (p.style) html.setAttribute('style', p.style);
+          var el = document.createElement('div');
+          el.id = 'start-picture';
+          el.setAttribute('aria-hidden', 'true');
+          // As wide as the library was beside its scrollbar; the transform makes the bars fixed
+          // to the window keep to that width too.
+          el.style.cssText = 'position:fixed;top:0;bottom:0;left:0;overflow:hidden;z-index:60;touch-action:none;transform:translateZ(0);background:var(--bg-canvas);width:' + p.width + 'px';
+          el.innerHTML = p.html;
+          // A tap before the app is ready isn't lost: the score opens as soon as it can.
+          el.addEventListener('click', function (e) {
+            var cards = el.querySelectorAll('[data-start-score]');
+            for (var i = 0; i < cards.length; i++) {
+              var r = cards[i].getBoundingClientRect();
+              if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom)
+                window.__folioTap = cards[i].getAttribute('data-start-score');
+            }
+          });
+          document.body.appendChild(el);
+          // Should the app never start, its own message must not stay covered.
+          setTimeout(function () { el.remove(); }, 8000);
+        } catch (e) {}
+      })();
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

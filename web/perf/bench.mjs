@@ -19,6 +19,7 @@
 //   SEARCH=1                    open each score from a search instead: scores from further down
 //                               the library, found by typing part of the title, then tapped
 //   PAUSE=800                   with SEARCH: milliseconds between the last letter and the tap
+//   START=5                     only measure starting the app, this many times
 //   TRACE=open:2 | back:2       save a DevTools trace of opening / going back from score #2
 //   CHROME=<path>               Chrome or Chromium to use
 //   PORT=9381                   the DevTools port for that Chrome
@@ -199,6 +200,37 @@ try {
   if (THROTTLE !== 1) await send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
   log(`${scores} scores, ${await idbCount('folio-page-cache-v1', 'pageCache')} saved pages, CPU slowed ${THROTTLE}x`);
 
+  // Starting the app: from asking for the page to something drawn, the first cards, and every
+  // cover on screen.
+  if (process.env.START) {
+    await send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => { const s = (window.__start = { look: -1, cards: -1, covers: -1, long: [] });
+        new PerformanceObserver((l) => { for (const e of l.getEntries()) s.long.push(Math.round(e.duration)); }).observe({ type: 'longtask', buffered: true });
+        const tick = () => { const now = Math.round(performance.now());
+          const cards = [...document.querySelectorAll('article[data-score-id], [data-start-score]')].filter((a) => { const r = a.getBoundingClientRect(); return r.height > 0 && r.top < innerHeight && r.bottom > 0; });
+          if (s.look < 0 && cards.length) s.look = now;
+          const real = cards.some((c) => Object.keys(c).some((k) => k.startsWith('__react')));
+          if (s.cards < 0 && real) s.cards = now;
+          if (s.covers < 0 && cards.length && cards.every((a) => { const i = a.querySelector('img'); return i && i.complete && i.naturalWidth; })) s.covers = now;
+          if (s.covers < 0 || s.cards < 0) requestAnimationFrame(tick); };
+        requestAnimationFrame(tick); })();`,
+    });
+    const runs = [];
+    for (let i = 0; i < Number(process.env.START); i++) {
+      await send('Page.reload');
+      await sleep(300);
+      await waitFor(`window.__start?.covers >= 0 && window.__start?.cards >= 0`, 20000);
+      // Long enough for Folio to keep its picture of the library for the next start.
+      await sleep(4500);
+      const r = await ev(`({ ...window.__start, paint: Math.round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime ?? -1) })`);
+      runs.push(r);
+      log(`  start ${i + 1}: first paint ${r.paint}, cards seen ${r.look}, live ${r.cards}, covers ${r.covers} ms, long tasks ${JSON.stringify(r.long)}`);
+    }
+    const mid = (k) => runs.map((r) => r[k]).sort((a, b) => a - b)[Math.floor(runs.length / 2)];
+    log(`median start: first paint ${mid('paint')}, cards seen ${mid('look')}, live ${mid('cards')}, covers ${mid('covers')} ms`);
+    throw null;
+  }
+
   const HELPERS = `(() => {
     const sharpOn = (p, t0) => window.__draws.some((d) => d.t >= t0 && d.page === p.dataset.page && d.src >= d.dst * 0.9);
     const pageState = (p) => { const img = p.querySelector('img'); const cv = [...p.querySelectorAll('canvas')].find((c) => c.parentElement === p);
@@ -374,8 +406,11 @@ try {
   log(`page-drawing workers used: ${await ev(`performance.getEntriesByType('resource').some((e) => e.name.includes('pageDrawWorker'))`)}`);
   if (pageErrors.length) log('page errors: ' + pageErrors.slice(0, 3).join(' | '));
 } catch (e) {
-  console.error('FAIL ' + e.message);
-  process.exitCode = 1;
+  // null: done early, on purpose (START).
+  if (e) {
+    console.error('FAIL ' + e.message);
+    process.exitCode = 1;
+  }
 } finally {
   // Always stop this Chrome (and its child processes) and delete its profile: ask it to close,
   // and kill it only if it hasn't within 5 s.

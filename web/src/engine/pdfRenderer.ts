@@ -1,4 +1,3 @@
-import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
 import {
   getCachedPageRecord,
@@ -20,14 +19,10 @@ import {
   type DrawnPicture,
   type DrawPriority,
 } from './pageDrawPool';
+import { loadPdfjs } from './pdfjs';
 import { computeClampedPixelSize, readerPixelSize } from './pixelSize';
 
 export { computeClampedPixelSize };
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs',
-  import.meta.url,
-).toString();
 
 export interface RenderedPage {
   pageNumber: number;
@@ -135,6 +130,8 @@ const PDFJS_DOC_OPTIONS = {
 } as const;
 
 configurePageDrawing(PDFJS_DOC_OPTIONS);
+// Pages are drawn here then, so it is needed with the first score.
+if (typeof window !== 'undefined' && !pageDrawingInWorkers()) void loadPdfjs().catch(() => undefined);
 
 let documentsOpened = 0;
 const newDocKey = () => `doc-${++documentsOpened}`;
@@ -151,7 +148,7 @@ export async function inspectAndThumbnailPdf(
   thumbWidth = 440,
   preCacheScoreId?: string,
 ): Promise<{ pageCount: number; thumbnailDataUrl: string }> {
-  const task = pdfjsLib.getDocument({
+  const task = (await loadPdfjs()).getDocument({
     ...PDFJS_DOC_OPTIONS,
     data: pdfBytes.slice(),
   });
@@ -431,7 +428,7 @@ export class PdfRenderEngine {
     this.spawnLanes();
 
     const promise = (async () => {
-      const task = pdfjsLib.getDocument({
+      const task = (await loadPdfjs()).getDocument({
         ...PDFJS_DOC_OPTIONS,
         data: pdfBytes.slice(),
       });
@@ -1441,9 +1438,9 @@ export class PdfRenderEngine {
     while (1 + this.lanes.length < this.laneTarget) {
       const lane: DecoderLane = { doc: null, ready: Promise.resolve(null), busy: 0 };
       this.lanes.push(lane);
-      lane.ready = pdfjsLib
-        .getDocument({ ...PDFJS_DOC_OPTIONS, data: bytes.slice() })
-        .promise.then((doc) => {
+      lane.ready = loadPdfjs()
+        .then((pdfjs) => pdfjs.getDocument({ ...PDFJS_DOC_OPTIONS, data: bytes.slice() }).promise)
+        .then((doc) => {
           if (this.destroyed || !this.lanes.includes(lane)) {
             doc.destroy().catch(() => undefined);
             return null;

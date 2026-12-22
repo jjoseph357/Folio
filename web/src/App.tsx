@@ -1,5 +1,6 @@
 import { RefreshCw } from 'lucide-react';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { takeInviteFromUrl } from './utils/friendInvite';
 import { holdUpdates, setUpdateIdleCheck, useUpdateReady, applyUpdate } from './services/appUpdate';
 import {
@@ -103,6 +104,14 @@ import {
   type ThemeId,
 } from './themes/themes';
 import { safeUuid } from './utils/uuid';
+import {
+  forgetStartPictures,
+  handOverStartPicture,
+  librarySignature,
+  saveStartPicture,
+  saveStartPictureSoon,
+  takeEarlyTap,
+} from './services/startPicture';
 import { clearDrop, fetchDropFile, fetchDrops, getDropKey, isPdf } from './services/dropBox';
 import {
   findSamePdf,
@@ -215,6 +224,11 @@ function discardPreviewCaches(scoreId: string): void {
   deleteScore(scoreId).catch(() => undefined);
 }
 
+// The music engine and the library, asked for as soon as this file runs rather than once the
+// interface is up: they load side by side with it.
+const boot = Promise.all([ensureFolioEngine(), listScores(), listPlaylists()]);
+boot.catch(() => undefined);
+
 export const App: React.FC = () => {
   const [ready, setReady] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
@@ -296,7 +310,8 @@ export const App: React.FC = () => {
     }, 3600);
   }, []);
 
-  useEffect(() => {
+  // Before the first paint: the start screen is in your colours too.
+  useLayoutEffect(() => {
     applyThemeToDocument(theme);
     try {
       localStorage.setItem('folio-theme', theme);
@@ -334,12 +349,7 @@ export const App: React.FC = () => {
     let cancelled = false;
     (async () => {
       try {
-        // The engine and the library load side by side.
-        const [, existingScores, existingPlaylists] = await Promise.all([
-          ensureFolioEngine(),
-          listScores(),
-          listPlaylists(),
-        ]);
+        const [, existingScores, existingPlaylists] = await boot;
 
         if (!cancelled) {
           setScores(existingScores);
@@ -1461,6 +1471,68 @@ export const App: React.FC = () => {
     };
   }, [covering]);
 
+  // The picture of the library shown while the app started: the library takes over from it,
+  // and a score tapped on it opens.
+  useLayoutEffect(() => {
+    if (bootError) handOverStartPicture('now');
+    if (!ready) return;
+    const tapped = takeEarlyTap();
+    const opens = tapped !== null && scores.some((s) => s.id === tapped);
+    handOverStartPicture(opens ? 'now' : 'covers');
+    if (opens) handleOpenScore(tapped);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as the library appears
+  }, [ready, bootError]);
+
+  // The picture for the next start: taken a moment after the library changes, and as Folio
+  // goes out of sight. With a score open then, the library under it catches up first (the
+  // score you're reading is now the last opened), which nobody sees: the page is hidden.
+  const [catchUp, setCatchUp] = useState(false);
+  const shownByLibrary = useMemo(
+    () => librarySignature(scores, JSON.stringify([playlists, settings.recentLimit])),
+    [scores, playlists, settings.recentLimit],
+  );
+  const shownByLibraryRef = useRef(shownByLibrary);
+  shownByLibraryRef.current = shownByLibrary;
+  const libraryIds = useMemo(() => new Set(scores.map((s) => s.id)), [scores]);
+  const knownIdsRef = useRef(libraryIds);
+  useEffect(() => {
+    if (!ready) return;
+    const gone = [...knownIdsRef.current].some((id) => !libraryIds.has(id));
+    knownIdsRef.current = libraryIds;
+    if (gone) forgetStartPictures();
+  }, [ready, libraryIds]);
+  useEffect(() => {
+    if (!ready || covering) return;
+    let idle = 0;
+    const t = window.setTimeout(() => {
+      const save = () => void saveStartPictureSoon(shownByLibrary);
+      if (typeof requestIdleCallback === 'function') idle = requestIdleCallback(save, { timeout: 3000 });
+      else save();
+    }, 2000);
+    return () => {
+      window.clearTimeout(t);
+      if (idle) cancelIdleCallback(idle);
+    };
+  }, [ready, covering, shownByLibrary, theme]);
+  useEffect(() => {
+    if (!ready) return;
+    const onHidden = () => {
+      if (!document.hidden) return;
+      const root = document.documentElement;
+      if (!root.classList.contains('folio-reading')) {
+        saveStartPicture(shownByLibraryRef.current);
+        return;
+      }
+      flushSync(() => setCatchUp(true));
+      root.classList.remove('folio-reading');
+      saveStartPicture(shownByLibraryRef.current);
+      root.classList.add('folio-reading');
+      setCatchUp(false);
+    };
+    document.addEventListener('visibilitychange', onHidden);
+    return () => document.removeEventListener('visibilitychange', onHidden);
+  }, [ready]);
+
   if (bootError) {
     return (
       <div className="flex h-full items-center justify-center p-6 text-center">
@@ -1491,7 +1563,7 @@ export const App: React.FC = () => {
           focused or read out, and the page doesn't scroll (folio-reading in index.css). */}
       <LibraryCoveredContext value={readerOpen}>
         <KeptLibrary
-          frozen={readerOpen}
+          frozen={readerOpen && !catchUp}
           scores={scores}
           playlists={playlists}
           settings={settings}

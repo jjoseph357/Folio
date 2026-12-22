@@ -130,7 +130,7 @@ export const InstallAppBanner: React.FC = () => {
 
   return (
     <>
-      <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--accent)]/35 bg-[var(--bg-surface)] px-3.5 py-2.5 shadow-xs">
+      <div data-install-banner className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--accent)]/35 bg-[var(--bg-surface)] px-3.5 py-2.5 shadow-xs">
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)]/15 text-[var(--accent)]">
             <Smartphone className="h-4 w-4" />

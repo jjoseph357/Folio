@@ -39,6 +39,7 @@ Settings are environment variables:
 | `REOPEN` | off | also opens each score again in the same visit, then after a reload (saved pages) |
 | `SEARCH` | off | opens each score from a search instead: scores past the first two screens are found by typing part of the title (a letter every 90 ms), then tapped (a press, then a tap 90 ms later) |
 | `PAUSE` | `800` | with `SEARCH`: milliseconds between the last letter and the tap |
+| `START` | off | only measures starting the app, this many times: first paint, cards and covers seen (in the picture of the library or the live one), and the live library ready |
 | `UNSAVED` | off | starts with no opening pages saved, as after a sync or a restore from backup |
 | `TRACE` | off | `open:2` or `back:2` saves a DevTools trace of opening, or of going back from, score #2 (counting from 0) |
 | `CHROME` | found | the Chrome or Chromium to use |
