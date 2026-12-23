@@ -108,6 +108,28 @@ test.describe('page turns', () => {
     await expectPages(page, [PAGES - 1, PAGES]);
   });
 
+  test('every page is drawn in the screen\'s own pixels, so nothing resizes it on its way there', async ({ browser }) => {
+    // iPad sizes, held upright and on its side; and a Windows screen at 150%.
+    for (const [width, height, deviceScaleFactor] of [[820, 1180, 2], [1180, 820, 2], [1280, 800, 1.5]]) {
+      const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor, serviceWorkers: 'block' });
+      const page = await context.newPage();
+      await blockOutside(page);
+      await importAndOpen(page, PAGES);
+      for (const count of [1, 2, 3] as const) {
+        await setLayout(page, count);
+        await expectPages(page, Array.from({ length: count }, (_, i) => i + 1));
+        const sizes = await page.locator('[data-page] > canvas:first-child').evaluateAll((els) =>
+          (els as HTMLCanvasElement[]).map((c) => {
+            const r = c.getBoundingClientRect();
+            return [c.width - r.width * devicePixelRatio, c.height - r.height * devicePixelRatio];
+          }),
+        );
+        for (const off of sizes.flat()) expect(Math.abs(off), `${width}x${height}, ${count} pages`).toBeLessThan(0.02);
+      }
+      await context.close();
+    }
+  });
+
   test('the page the reader rests on, and the one after, are what the score keeps saved', async ({ page }) => {
     await key(page, 'ArrowRight', 4);
     await expectPages(page, [5]);
@@ -449,8 +471,11 @@ test.describe('the library under the reader', () => {
     await expect(page.locator('article[data-score-id]')).toHaveCount(14, { timeout: 60_000 });
     await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => (d as HTMLDialogElement).close()));
 
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    const libraryY = await page.evaluate(() => window.scrollY);
+    const box = page.locator('.library-scroll');
+    const libraryY = await box.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop;
+    });
     expect(libraryY).toBeGreaterThan(200);
     const search = page.locator('input[aria-label="Search library"]:visible').first();
     await search.focus();
@@ -469,7 +494,7 @@ test.describe('the library under the reader', () => {
 
     await page.locator('[aria-label="Back to Library"]').click();
     await page.locator('[data-page]').first().waitFor({ state: 'detached' });
-    expect(Math.abs((await page.evaluate(() => window.scrollY)) - libraryY)).toBeLessThanOrEqual(2);
+    expect(Math.abs((await box.evaluate((el) => el.scrollTop)) - libraryY)).toBeLessThanOrEqual(2);
   });
 });
 
@@ -736,11 +761,53 @@ test.describe('the bars at the top, on iPad', () => {
     expect(await topmost(page)).toBe('ios-top-band');
   });
 
+  test('the page never scrolls: the library does, under a header nothing can move or get behind', async ({ page }) => {
+    await page.setViewportSize({ width: 820, height: 700 });
+    await page.goto('./');
+    const dialog = page.getByRole('dialog', { name: 'Import Sheet Music' });
+    await page.getByRole('button', { name: 'Import PDFs or Images' }).or(dialog).first().waitFor();
+    if (!(await dialog.isVisible())) await page.getByRole('button', { name: 'Import PDFs or Images' }).click();
+    await dialog.locator('input[type=file]').setInputFiles(
+      Array.from({ length: 24 }, (_, i) => ({ name: `Etude ${i + 1}.pdf`, mimeType: 'application/pdf', buffer: makeScorePdf(1) })),
+    );
+    await dialog.getByRole('button', { name: 'Import 24 Scores' }).click();
+    await expect(page.locator('article[data-score-id]')).toHaveCount(24, { timeout: 60_000 });
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => (d as HTMLDialogElement).close()));
+    const look = () =>
+      page.evaluate(() => {
+        const header = document.querySelector('.folio-library > header')!;
+        const box = document.querySelector('.library-scroll')!;
+        const bar = document.querySelector('.library-bar')!.getBoundingClientRect();
+        return {
+          page: [scrollY, document.documentElement.scrollHeight - innerHeight, document.body.scrollTop],
+          headerIs: getComputedStyle(header).position,
+          headerTop: header.getBoundingClientRect().top,
+          gap: box.getBoundingClientRect().top - header.getBoundingClientRect().bottom,
+          scrolled: box.scrollTop > 0,
+          barStuck: Math.abs(bar.top - box.getBoundingClientRect().top) < 1,
+        };
+      });
+    const still = { page: [0, 0, 0], headerIs: 'relative', headerTop: 0, gap: 0 };
+    expect(await look()).toEqual({ ...still, scrolled: false, barStuck: false });
+    await page.mouse.move(400, 400);
+    for (const dy of [600, 3000, -900, 5000]) {
+      await page.mouse.wheel(0, dy);
+      await expect.poll(look).toEqual({ ...still, scrolled: true, barStuck: true });
+    }
+    // The keys that scroll a page scroll the library, with nothing clicked first.
+    await page.reload();
+    await page.locator('article[data-score-id]').first().waitFor();
+    await expect(page.locator('#start-picture')).toHaveCount(0);
+    await page.keyboard.press('PageDown');
+    await expect.poll(async () => (await look()).scrolled).toBe(true);
+    expect((await look()).page).toEqual([0, 0, 0]);
+  });
+
   test('the library keeps its bars tied to the screen while a score is open', async ({ page }) => {
     await importAndOpen(page, 2);
     await expect(page.locator('html')).toHaveClass(/folio-reading/);
     const bars = await page.evaluate(() =>
-      ['.folio-library > header', '.library-bar'].map((selector) => {
+      ['.library-bar'].map((selector) => {
         const bar = document.querySelector<HTMLElement>(selector)!;
         const tiedTo: string[] = [];
         for (let el = bar.parentElement; el; el = el.parentElement) {
@@ -751,7 +818,6 @@ test.describe('the bars at the top, on iPad', () => {
       }),
     );
     expect(bars).toEqual([
-      { tiedTo: [], skipped: false, inert: true },
       { tiedTo: [], skipped: false, inert: true },
     ]);
     // The cards aren't worked on meanwhile, and the score is what you see and reach.
@@ -1033,18 +1099,22 @@ test.describe('the overview beside the library', () => {
         if (data[i + 3] > 200 && want.every((v, k) => Math.abs(data[i + k] - v) < 12)) count++;
       return count;
     }, [mark, shelfOnly] as const);
-  /** The color a card's border has, as one of the marks. */
+  /** The color a card's border has, as one of the marks; both, for one split corner to corner. */
   const border = (page: Page, selector: string) =>
     page.locator(selector).first().evaluate((el) => {
       const probe = document.createElement('i');
       document.body.append(probe);
-      const own = getComputedStyle(el).borderTopColor;
-      const found = ['favorite', 'recent', 'last-opened'].find((m) => {
-        probe.style.color = `var(--${m})`;
-        return getComputedStyle(probe).color === own;
-      });
+      const own = getComputedStyle(el);
+      const seen = own.backgroundImage.includes('gradient') ? own.backgroundImage : own.borderTopColor;
+      const found = ['favorite', 'recent', 'last-opened']
+        .map((m) => {
+          probe.style.color = `var(--${m})`;
+          return [m, seen.indexOf(getComputedStyle(probe).color)] as const;
+        })
+        .filter(([, at]) => at >= 0)
+        .sort((a, b) => a[1] - b[1]);
       probe.remove();
-      return found ?? 'plain';
+      return found.map(([m]) => m).join('+') || 'plain';
     });
 
   const importEighteen = async (page: Page) => {
@@ -1103,7 +1173,7 @@ test.describe('the overview beside the library', () => {
     await expect(cards.last()).toBeInViewport();
     await press(3);
     await expect(shelf.first()).toBeInViewport();
-    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    expect(await page.locator('.library-scroll').evaluate((el) => el.scrollTop)).toBe(0);
     // Pressing a card's place brings that card to the middle: the ninth, by where it is on the page.
     const ninth = cards.nth(8);
     const place = await ninth.evaluate((el) => {
@@ -1129,7 +1199,7 @@ test.describe('the overview beside the library', () => {
       expect(b.width).toBeGreaterThan(88);
     }
     expect(new Set(boxes.map((b) => Math.round(b.top))).size).toBe(6);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    expect(await page.locator('.library-scroll').evaluate((el) => el.scrollWidth)).toBeLessThanOrEqual(390);
   });
 
   test('cards and overview mark the same scores, and the Themes window switches that off', async ({ page }) => {
@@ -1153,10 +1223,10 @@ test.describe('the overview beside the library', () => {
     const recent = `article[data-score-id="${other}"]`;
     expect(await border(page, recent)).toBe('recent');
     await expect(page.locator(recent).getByLabel('Recently played')).toBeVisible();
-    // A favorite shows over a recent one.
+    // A favorite that is recent too is both, on the card and on the map.
     await page.locator(recent).hover();
     await page.locator(recent).locator('button[title="Favorite"]').click();
-    await expect.poll(() => border(page, recent)).toBe('favorite');
+    await expect.poll(() => border(page, recent)).toBe('favorite+recent');
     expect(await border(page, `[data-recent-id="${other}"]`)).toBe('favorite');
     await expect(page.locator('article[data-score-id]').nth(17)).toBeAttached();
 
@@ -1180,6 +1250,168 @@ test.describe('the overview beside the library', () => {
     await page.reload();
     await page.locator(at).waitFor();
     expect(await border(page, at)).toBe('plain');
+  });
+
+  test('a highlight can have a color of your own, seen on every theme and given back in one press', async ({ page }) => {
+    await importEighteen(page);
+    const card = page.locator('article[data-score-id]').nth(17);
+    const at = `article[data-score-id="${await card.getAttribute('data-score-id')}"]`;
+    await card.scrollIntoViewIfNeeded();
+    await card.hover();
+    await card.locator('button[title="Favorite"]').click();
+    const color = () =>
+      page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--favorite').trim());
+    const theirs = await color();
+
+    await page.getByRole('button', { name: 'Browse & choose color theme' }).click();
+    const themes = page.getByRole('dialog', { name: 'Themes' });
+    await themes.getByText('Score highlights').click();
+    const picker = themes.getByLabel('Favorite color');
+    await expect(themes.getByRole('button', { name: "Use the theme's colors" })).toHaveCount(0);
+    await picker.fill('#ff7ac8');
+    await expect.poll(color).toBe('#ff7ac8');
+    expect(await border(page, at)).toMatch(/^favorite/);
+    // Too dark to see on black: the same color, lighter.
+    await picker.fill('#101060');
+    await expect.poll(color).not.toBe('#ff7ac8');
+    expect(await color()).not.toBe('#101060');
+    await picker.fill('#ff7ac8');
+    // Kept for the next visit and the next theme.
+    await expect.poll(color).toBe('#ff7ac8');
+    await themes.getByRole('button', { name: /Midnight Sapphire|Midnight/ }).first().click();
+    expect(await color()).toBe('#ff7ac8');
+    await page.reload();
+    await page.locator('article[data-score-id]').first().waitFor();
+    expect(await color()).toBe('#ff7ac8');
+    await page.getByRole('button', { name: 'Browse & choose color theme' }).click();
+    await themes.getByText('Score highlights').click();
+    await themes.getByRole('button', { name: "Use the theme's colors" }).click();
+    await expect.poll(color).not.toBe('#ff7ac8');
+    expect(theirs).toMatch(/^#[0-9a-f]{6}$/);
+  });
+});
+
+test.describe('playlists and tags', () => {
+  /** What is saved: each score's tags and playlists, and the playlists. */
+  const saved = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<{ tags: string[][]; lists: string[][]; playlists: { id: string; name: string }[] }>((resolve) => {
+          const open = indexedDB.open('folio-sheet-music-v1');
+          open.onsuccess = () => {
+            const tx = open.result.transaction(['scores', 'playlists']);
+            const scores = tx.objectStore('scores').getAll();
+            const playlists = tx.objectStore('playlists').getAll();
+            tx.oncomplete = () => {
+              open.result.close();
+              const all = scores.result as { title: string; tags: string[]; playlistIds: string[] }[];
+              all.sort((a, b) => a.title.localeCompare(b.title));
+              resolve({
+                tags: all.map((s) => [...s.tags].sort()),
+                lists: all.map((s) => s.playlistIds),
+                playlists: (playlists.result as { id: string; name: string }[]).map(({ id, name }) => ({ id, name })),
+              });
+            };
+          };
+        }),
+    );
+
+  test('both can be renamed, joined with another and deleted, from their chips', async ({ page }) => {
+    await page.goto('./');
+    const importing = page.getByRole('dialog', { name: 'Import Sheet Music' });
+    await page.getByRole('button', { name: 'Import PDFs or Images' }).or(importing).first().waitFor();
+    if (!(await importing.isVisible())) await page.getByRole('button', { name: 'Import PDFs or Images' }).click();
+    await importing.locator('input[type=file]').setInputFiles(
+      [1, 2, 3].map((i) => ({ name: `Etude ${i}.pdf`, mimeType: 'application/pdf', buffer: makeScorePdf(1) })),
+    );
+    await importing.getByRole('button', { name: 'Import 3 Scores' }).click();
+    const cards = page.locator('article[data-score-id]');
+    await expect(cards).toHaveCount(3, { timeout: 60_000 });
+
+    /** Gives the first `n` scores a tag or puts them in a playlist. */
+    const give = async (kind: 'Tag' | 'Playlist', name: string, n: number) => {
+      await page.getByRole('button', { name: 'Select scores', exact: true }).click();
+      for (let i = 0; i < n; i++) await cards.nth(i).getByRole('button', { name: /^Select / }).first().click();
+      await page.getByRole('button', { name: new RegExp(`^${kind}`) }).last().click();
+      await page.getByRole('textbox', { name: `${kind} name` }).fill(name);
+      await page.keyboard.press('Enter');
+      await page.getByRole('button', { name: 'Done selecting' }).first().click();
+    };
+    await give('Tag', 'Recitel', 2);
+    await give('Tag', 'Spring', 1);
+    await give('Playlist', 'Sunday', 2);
+    await give('Playlist', 'Weddings', 3);
+
+    const tags = page.getByRole('group', { name: 'Filter by tag' });
+    const dialog = page.getByRole('dialog', { name: /^Rename/ });
+    const rename = async (to: string) => {
+      await dialog.getByRole('textbox').fill(to);
+      await page.keyboard.press('Enter');
+      await expect(dialog).toBeHidden();
+    };
+
+    // A tag, by right-click: every score with it changes.
+    await tags.getByRole('button', { name: /Recitel/ }).click({ button: 'right' });
+    await expect(dialog).toContainText('Changes on 2 scores.');
+    await rename('Recital');
+    await expect(tags.getByRole('button', { name: /Recital/ })).toBeVisible();
+    await expect(tags).not.toContainText('Recitel');
+    await expect.poll(async () => (await saved(page)).tags).toEqual([['Recital', 'Spring'], ['Recital'], []]);
+
+    // The tag being looked through stays chosen under its new name; this one joins another.
+    await tags.getByRole('button', { name: /Spring/ }).click();
+    await expect(cards).toHaveCount(1);
+    await tags.getByRole('button', { name: 'Rename or delete the tag Spring' }).click();
+    await dialog.getByRole('textbox').fill('recital');
+    await expect(dialog).toContainText('You already have “Recital”');
+    await dialog.getByRole('button', { name: 'Join Them' }).click();
+    await expect(cards).toHaveCount(2);
+    await expect.poll(async () => (await saved(page)).tags).toEqual([['Recital'], ['Recital'], []]);
+    await tags.getByRole('button', { name: 'Recital', exact: true }).click();
+    await expect(cards).toHaveCount(3);
+
+    // A playlist keeps its scores and its id.
+    const before = (await saved(page)).playlists.find((p) => p.name === 'Sunday')!;
+    await page.getByRole('button', { name: /^Sunday \(2\)/ }).click();
+    await page.getByRole('button', { name: 'Rename or delete the playlist Sunday' }).click();
+    await rename('Sunday Service');
+    await expect(page.getByRole('button', { name: /^Sunday Service \(2\)/ })).toBeVisible();
+    await expect(cards).toHaveCount(2);
+    await expect.poll(async () => (await saved(page)).playlists).toContainEqual({ id: before.id, name: 'Sunday Service' });
+
+    // Joining: each score is in the other one once, and that one is shown.
+    await page.getByRole('button', { name: 'Rename or delete the playlist Sunday Service' }).click();
+    await dialog.getByRole('textbox').fill('weddings');
+    await dialog.getByRole('button', { name: 'Join Them' }).click();
+    await expect(page.getByRole('button', { name: /^Weddings \(3\)/ })).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(async () => (await saved(page)).playlists.map((p) => p.name)).toEqual(['Weddings']);
+    expect((await saved(page)).lists.map((l) => l.length)).toEqual([1, 1, 1]);
+
+    // Deleting asks first, and leaves the scores.
+    await page.getByRole('button', { name: 'Rename or delete the playlist Weddings' }).click();
+    await dialog.getByRole('button', { name: 'Delete…' }).click();
+    await expect(dialog).toContainText('The scores stay in your library.');
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(page.getByRole('button', { name: /^Weddings/ })).toHaveCount(0);
+    await expect(cards).toHaveCount(3);
+    await expect.poll(async () => (await saved(page)).playlists).toEqual([]);
+  });
+
+  test('holding a chip with a finger opens it, without choosing it', async ({ page }) => {
+    await importAndOpen(page, 1);
+    await page.locator('[aria-label="Back to Library"]').click();
+    await page.getByRole('button', { name: 'Playlist', exact: true }).click();
+    await page.getByPlaceholder('Playlist name…').fill('Recital');
+    await page.keyboard.press('Enter');
+    const chip = page.getByRole('button', { name: /^Recital \(0\)/ });
+    const box = (await chip.boundingBox())!;
+    const cdp = await page.context().newCDPSession(page);
+    const at = [{ x: box.x + 20, y: box.y + box.height / 2 }];
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at });
+    await expect(page.getByRole('dialog', { name: 'Rename Playlist' })).toBeVisible();
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.keyboard.press('Escape');
+    await expect(chip).toHaveAttribute('aria-pressed', 'false');
   });
 });
 

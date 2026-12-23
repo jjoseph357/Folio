@@ -25,6 +25,7 @@ import {
 import { openDB, type IDBPDatabase } from 'idb';
 import { getUserTagLibrary, rememberUserTags } from '../../storage/tagLibrary';
 import { isCloudConnected, type CloudProvider } from '../cloudStorage';
+import { whenCalm } from '../calm';
 import { fingerprintPdf } from '../duplicates';
 import {
   cachedScoreHash,
@@ -474,6 +475,7 @@ class LibrarySync {
           signal: abort.signal,
           pdfCleanupAgeMs: gcDue ? GC_AGE_MS : undefined,
           quickCheckRev,
+          pause: () => whenCalm(300, 5000),
           onProgress: (progress) => {
             // The quick check stays quiet: nothing on screen changes for it.
             if (quickCheckRev && progress.phase === 'checking') return;
@@ -523,7 +525,7 @@ class LibrarySync {
       this.running = false;
       if (this.abort === abort) this.abort = null;
       // Some of it may have arrived before a failure, so refresh either way.
-      if (result?.changedHere !== false) this.onLibraryChanged?.();
+      if (result?.changedHere !== false) void whenCalm(300, 5000).then(() => this.onLibraryChanged?.());
     }
   }
 }

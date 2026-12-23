@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import {
   computeClampedPixelSize,
   computeFitCssWidth,
-  computeReaderPdfPixelSize,
+  readerPictureHere,
   type PdfRenderEngine,
   type RenderedPage,
 } from '../engine/pdfRenderer';
@@ -137,7 +137,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const [rendered, setRendered] = useState<RenderedPage | null>(() =>
-    engine.getCachedPage(pageNumber, targetCssWidth),
+    engine.getCachedPage(pageNumber, { width: targetCssWidth, maxHeight: maxCssHeight }),
   );
   const [renderError, setRenderError] = useState<string | null>(null);
 
@@ -195,24 +195,28 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     rendered && rendered.pageNumber === pageNumber
       ? rendered.aspectRatio
       : engine.getCachedAspect(pageNumber);
-  const approxFitWidth = computeFitCssWidth(targetCssWidth, maxCssHeight, initialAspect);
-  const approxRenderWidth = approxFitWidth * zoomFactor;
-  const syncCached = engine.getCachedPage(pageNumber, approxRenderWidth);
+  const roomWidth = targetCssWidth * zoomFactor;
+  const roomHeight = maxCssHeight * zoomFactor;
+  const room = { width: roomWidth, maxHeight: roomHeight };
+  const syncCached = engine.getCachedPage(pageNumber, room);
 
   const displayPage: RenderedPage | null =
     rendered &&
     rendered.pageNumber === pageNumber &&
+    !engine.isSharp(syncCached, room) &&
     rendered.width >= (syncCached?.width ?? 0)
       ? rendered
       : syncCached;
 
   const aspectRatio = displayPage?.aspectRatio ?? initialAspect;
   const baseFitWidth = computeFitCssWidth(targetCssWidth, maxCssHeight, aspectRatio);
-  const baseFitHeight = baseFitWidth / Math.max(0.2, aspectRatio);
   // Real layout CSS size scales by settledZoom so Safari/Chrome composite at 1:1 native Retina pixels (zero CSS-scale blur!)
-  const fitWidth = baseFitWidth * zoomFactor;
-  const fitHeight = baseFitHeight * zoomFactor;
-  const effectiveRenderWidth = fitWidth;
+  const {
+    width: pictureWidth,
+    height: pictureHeight,
+    cssWidth: fitWidth,
+    cssHeight: fitHeight,
+  } = readerPictureHere(baseFitWidth * zoomFactor, aspectRatio);
 
   const discardLiveStroke = () => {
     if (liveFrameRef.current !== null) {
@@ -261,8 +265,8 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   // 1. Async fallback ONLY if the synchronous RAM cache didn't already satisfy this page/resolution
   useEffect(() => {
     let cancelled = false;
-    const { width: desiredPx } = computeReaderPdfPixelSize(effectiveRenderWidth, aspectRatio);
-    const cached = engine.getCachedPage(pageNumber, effectiveRenderWidth);
+    const room = { width: roomWidth, maxHeight: roomHeight };
+    const cached = engine.getCachedPage(pageNumber, room);
 
     setRenderError(null);
 
@@ -270,7 +274,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     // render useless: drop it so the PDF.js worker starts on the new size at once.
     // (A render for a page we flipped away from is left to finish and stay cached.)
     const prev = renderRequestRef.current;
-    if (prev && prev.engine === engine && prev.page === pageNumber && prev.width !== effectiveRenderWidth) {
+    if (prev && prev.engine === engine && prev.page === pageNumber && prev.width !== fitWidth) {
       prev.controller.abort();
     }
     renderRequestRef.current = null;
@@ -278,11 +282,11 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     // Drawn since this page was laid out (its draw ended in between): it has to be put up now.
     // Taken as already showing, the page would stay blank for good.
     if (cached && cached !== displayPage) setRendered(cached);
-    if (cached && cached.width >= desiredPx * 0.9) {
+    if (engine.isSharp(cached, room)) {
       return;
     }
     const controller = new AbortController();
-    const request = { engine, page: pageNumber, width: effectiveRenderWidth, controller };
+    const request = { engine, page: pageNumber, width: fitWidth, controller };
     renderRequestRef.current = request;
 
     (async () => {
@@ -291,7 +295,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         const fromDisk = await engine.hydratePageFromDisk(pageNumber);
         if (!cancelled && fromDisk) {
           setRendered(fromDisk);
-          if (fromDisk.width >= desiredPx * 0.9) return;
+          if (engine.isSharp(fromDisk, room)) return;
         }
       }
 
@@ -300,7 +304,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       try {
         const page = await engine.renderPage(
           pageNumber,
-          effectiveRenderWidth,
+          room,
           'urgent',
           controller.signal,
         );
@@ -325,13 +329,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [engine, docReady, pageNumber, effectiveRenderWidth]);
+  }, [engine, docReady, pageNumber, roomWidth, roomHeight]);
 
   // 2. Paint PDF bitmap BEFORE browser paint (useLayoutEffect = true 1-frame zero-flash page flip!)
   useLayoutEffect(() => {
     const canvas = pdfCanvasRef.current;
     if (!canvas) return;
-    const { width: pxW, height: pxH } = computeReaderPdfPixelSize(fitWidth, aspectRatio);
+    const pxW = pictureWidth;
+    const pxH = pictureHeight;
     if (canvas.width !== pxW || canvas.height !== pxH) {
       canvas.width = pxW;
       canvas.height = pxH;
@@ -358,7 +363,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     }
     ctx.fillStyle = '#fcfbf7';
     ctx.fillRect(0, 0, pxW, pxH);
-  }, [displayPage, fitWidth, fitHeight, settledZoom]);
+  }, [displayPage, pictureWidth, pictureHeight]);
 
   // While erasing, the page shows the drag's own copy of its strokes.
   const paintStrokes = eraseView ?? strokes;
@@ -822,8 +827,8 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         spreadPosition === 'single'
           ? 'rounded-[6px] ring-1 ring-black/10 dark:ring-white/10'
           : spreadOrientation === 'vertical'
-            ? `${spreadPosition === 'first' ? 'rounded-t-[6px]' : spreadPosition === 'last' ? 'rounded-b-[6px] border-t border-[#d4d4d8]' : 'border-t border-[#d4d4d8]'}`
-            : `${spreadPosition === 'first' ? 'rounded-l-[6px]' : spreadPosition === 'last' ? 'rounded-r-[6px] border-l border-[#d4d4d8]' : 'border-l border-[#d4d4d8]'}`
+            ? `${spreadPosition === 'first' ? 'rounded-t-[6px]' : spreadPosition === 'last' ? 'rounded-b-[6px]' : ''}`
+            : `${spreadPosition === 'first' ? 'rounded-l-[6px]' : spreadPosition === 'last' ? 'rounded-r-[6px]' : ''}`
       } ${isHighlighted ? 'page-jump-pulse' : ''}`}
     >
       {/* Layer 1: Cached PDF Bitmap */}
@@ -838,6 +843,16 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           draggable={false}
           decoding="sync"
           className="pointer-events-none absolute inset-0 h-full w-full object-contain"
+        />
+      )}
+
+      {/* The line between two pages lies over the edge: as a border it would squeeze the picture. */}
+      {(spreadPosition === 'middle' || spreadPosition === 'last') && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute top-0 left-0 bg-[#d4d4d8] ${
+            spreadOrientation === 'vertical' ? 'h-px w-full' : 'h-full w-px'
+          }`}
         />
       )}
 

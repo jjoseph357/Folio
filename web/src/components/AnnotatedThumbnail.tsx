@@ -21,6 +21,13 @@ interface AnnotatedThumbnailProps {
 }
 
 /**
+ * Safari loads a lazy picture inside a scrolling box only once it is on screen, so on iPad covers
+ * would come in blank for a moment in a fast swipe. Theirs are in memory already (data: URLs), and
+ * a picture is still only decoded when it is drawn.
+ */
+const TOUCH = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+
+/**
  * Renders a crisp sheet-music page thumbnail with live vector annotations & stickers
  * overlaid cleanly (zero idle CPU; repaints only when annotations change).
  */
@@ -99,7 +106,7 @@ export const AnnotatedThumbnail: React.FC<AnnotatedThumbnailProps> = ({
         <img
           src={src}
           alt={alt}
-          loading={eager ? 'eager' : 'lazy'}
+          loading={eager || TOUCH ? 'eager' : 'lazy'}
           fetchPriority={eager ? 'high' : 'auto'}
           decoding={eager ? 'sync' : 'async'}
           draggable={false}

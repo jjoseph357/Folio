@@ -292,6 +292,9 @@ export interface ScoreRecord {
   updatedAt?: number;
 }
 
+/** By mark (services/scoreMarks.ts): last opened, favorite, recently played. */
+export type MarkColors = Partial<Record<'l' | 'f' | 'r', string>>;
+
 export interface AppSettings {
   recentLimit: number;
   googleClientId: string;
@@ -302,6 +305,8 @@ export interface AppSettings {
   markLastOpened: boolean;
   /** The same three on the overview beside the library. */
   markOverview: boolean;
+  /** Colors of your own for them (#rrggbb), in place of the theme's. */
+  markColors: MarkColors;
   /** The "Sync paused" button was put away; the Cloud button's dot still shows it. */
   hideSyncPaused: boolean;
 }
@@ -314,6 +319,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   markRecent: true,
   markLastOpened: true,
   markOverview: true,
+  markColors: {},
   hideSyncPaused: false,
 };
 

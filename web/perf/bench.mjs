@@ -20,6 +20,8 @@
 //                               the library, found by typing part of the title, then tapped
 //   PAUSE=800                   with SEARCH: milliseconds between the last letter and the tap
 //   START=5                     only measure starting the app, this many times
+//   PAGES=2                     show this many pages at once in every score (default: 1)
+//   LANDSCAPE=1                 the iPad on its side (1180 x 820)
 //   TRACE=open:2 | back:2       save a DevTools trace of opening / going back from score #2
 //   CHROME=<path>               Chrome or Chromium to use
 //   PORT=9381                   the DevTools port for that Chrome
@@ -38,6 +40,8 @@ const APP = process.env.APP ?? 'http://localhost:4173/';
 const PORT = Number(process.env.PORT ?? 9381);
 const COUNT = Number(process.env.COUNT ?? 8);
 const THROTTLE = Number(process.env.THROTTLE ?? 1);
+const PAGES = Number(process.env.PAGES ?? 1);
+const [WIDTH, HEIGHT] = process.env.LANDSCAPE ? [1180, 820] : [820, 1180];
 const [traceWhat, traceAt] = (process.env.TRACE ?? '').split(':');
 const CHROME =
   process.env.CHROME ??
@@ -63,7 +67,7 @@ for (const old of readdirSync(tmpdir()).filter((n) => n.startsWith('folio-bench-
 const PROFILE = mkdtempSync(join(tmpdir(), 'folio-bench-'));
 const chrome = spawn(
   CHROME,
-  ['--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${PROFILE}`, '--no-first-run', '--window-size=820,1180', 'about:blank'],
+  ['--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${PROFILE}`, '--no-first-run', `--window-size=${WIDTH},${HEIGHT}`, 'about:blank'],
   { stdio: 'ignore' },
 );
 const out = [];
@@ -149,7 +153,7 @@ try {
   await send('Network.enable');
   await send('Network.setBypassServiceWorker', { bypass: true });
   await send('Network.setBlockedURLs', { urls: ['*workers.dev*', '*imslp.org*', '*127.0.0.1:8787*', '*dropboxapi.com*', '*googleapis.com*'] });
-  await send('Emulation.setDeviceMetricsOverride', { width: 820, height: 1180, deviceScaleFactor: 2, mobile: true });
+  await send('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 2, mobile: true });
   await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await send('Page.enable');
   await send('Runtime.enable');
@@ -187,8 +191,14 @@ try {
     await sleep(1000);
   }
   await ev(`(document.querySelectorAll('dialog[open]').forEach((d) => d.close()), localStorage.setItem('folio-library-sort-v1', 'title'), 1)`);
+  if (PAGES !== 1)
+    await ev(`new Promise((done) => { const q = indexedDB.open('folio-sheet-music-v1'); q.onsuccess = () => {
+      const tx = q.result.transaction('scores', 'readwrite'); const all = tx.objectStore('scores').openCursor();
+      all.onsuccess = () => { const c = all.result; if (!c) return; c.update({ ...c.value, layout: { ...c.value.layout, pagesPerView: ${PAGES}, flipStep: ${PAGES} } }); c.continue(); };
+      tx.oncomplete = () => (q.result.close(), done(1)); }; })`);
   // As if every score came by sync or a backup: no opening pages saved yet.
-  if (process.env.UNSAVED)
+  // Pages saved for one page at a time would be the wrong size with more: start those afresh too.
+  if (process.env.UNSAVED || PAGES !== 1)
     await ev(`new Promise((done) => { const q = indexedDB.open('folio-page-cache-v1'); q.onsuccess = () => {
       const tx = q.result.transaction('pageCache', 'readwrite'); tx.objectStore('pageCache').clear(); tx.oncomplete = () => (q.result.close(), done(1)); }; })`);
   await send('Page.reload');
@@ -198,7 +208,7 @@ try {
   // measure a library in everyday use rather than one just imported.
   await sleep(Number(process.env.WAIT ?? 0) * 1000);
   if (THROTTLE !== 1) await send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
-  log(`${scores} scores, ${await idbCount('folio-page-cache-v1', 'pageCache')} saved pages, CPU slowed ${THROTTLE}x`);
+  log(`${scores} scores, ${await idbCount('folio-page-cache-v1', 'pageCache')} saved pages, CPU slowed ${THROTTLE}x, ${PAGES} page(s) at once, ${WIDTH} x ${HEIGHT}`);
 
   // Starting the app: from asking for the page to something drawn, the first cards, and every
   // cover on screen.
@@ -306,7 +316,7 @@ try {
       for (let i = text ? 1 : 0; i <= text.length; i++) { set.call(box, text.slice(0, i)); box.dispatchEvent(new Event('input', { bubbles: true }));
         if (text) await new Promise((r) => setTimeout(r, 90)); }
       return 1; })()`);
-  const scrollTo = (sid) => ev(`window.scrollTo(0, document.querySelector('article[data-score-id="${sid}"]').getBoundingClientRect().top + scrollY - 300)`);
+  const scrollTo = (sid) => ev(`((box) => { box.scrollTop += document.querySelector('article[data-score-id="${sid}"]').getBoundingClientRect().top - 300; })(document.querySelector('#root .library-scroll') ?? document.scrollingElement)`);
 
   // The first open of a visit also pays one-time costs: the reader's code running for the first
   // time, and the GPU setting up its first page drawing (a browser keeps that between visits,
@@ -331,7 +341,7 @@ try {
     await waitFor(`!!document.querySelector('article[data-score-id="${sid}"] h2')`);
     const title = await ev(`document.querySelector('article[data-score-id="${sid}"] h2').textContent.trim().slice(0, 26)`);
     if (SEARCH) {
-      await ev(`(window.scrollTo(0, 0), 1)`);
+      await ev(`((document.querySelector('#root .library-scroll') ?? document.scrollingElement).scrollTo(0, 0), 1)`);
       const card = `document.querySelector('article[data-score-id="${sid}"] > button')`;
       await typeSearch(title.slice(0, 14).toLowerCase());
       if (!(await ev(`!!${card}`))) await typeSearch(title.split(/\s+/)[0].toLowerCase());
@@ -354,6 +364,7 @@ try {
     const slow = await ev(`__flips(6, 700)`);
     const fast = await ev(`__flips(6, 120)`);
     await sleep(1500);
+    if (i === 0) log(`     pages at once: ${await ev(`document.querySelectorAll('[data-page]').length`)}`);
     const back = () => ev(`__back()`);
     const b = traceWhat === 'back' && Number(traceAt) === i ? await trace(`back-${i}`, back) : await back();
     const list = (rs, k) => rs.map((x) => x[k]).join(' ');

@@ -1,7 +1,7 @@
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LibraryCoveredContext } from './libraryCover';
 import { loadThumbnail } from '../storage/db';
-import { MARK_LABEL, MARK_VAR, type ScoreMark } from '../services/scoreMarks';
+import { coloringMarks, MARK_LABEL, MARK_VAR, type ScoreMark } from '../services/scoreMarks';
 
 /**
  * A scaled-down map of the whole library (the Recently Played shelf, then the grid) pinned to
@@ -46,6 +46,8 @@ interface LibraryOverviewProps {
   recents: OverviewRecent[];
   /** The element that holds the shelf's cards, above the grid. */
   recentsRef: React.RefObject<HTMLElement | null>;
+  /** The box the library scrolls in. */
+  scrollRef: React.RefObject<HTMLElement | null>;
   /** The element that holds every card; cards carry data-score-id. */
   gridRef: React.RefObject<HTMLElement | null>;
   /** Pixels at the top of the window covered by sticky bars. */
@@ -103,6 +105,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   items,
   recents,
   recentsRef,
+  scrollRef,
   gridRef,
   topInset,
   bottomInset,
@@ -121,26 +124,21 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     /** Grid pixels to map pixels, vertically. */
     scale: number;
   } | null>(null);
-  const [scrollY, setScrollY] = useState(() => window.scrollY);
+  const scrolled = useCallback(() => scrollRef.current?.scrollTop ?? 0, [scrollRef]);
+  const [scrollY, setScrollY] = useState(scrolled);
   const [viewH, setViewH] = useState(() => window.innerHeight);
   const [pointerY, setPointerY] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
   /**
-   * A press or drag on the map. Safari on iPad hands a moving finger's position over as if
-   * the page were still where it was a frame or few ago, after the page scrolls itself
-   * (WebKit bug 181954): off by however far it just scrolled. Read as is, each wrong
-   * position sends the library to the far end, and the next one further still: it flickers
-   * between the top and the bottom. So the page positions it may still be using are kept,
-   * and the finger is put where it continues its own path.
+   * A press or drag on the map. (While the page itself scrolled, Safari on iPad gave a moving
+   * finger's position as if the page were still where it was a few frames ago, WebKit bug
+   * 181954, and the library flickered between its ends. Only the box under the header scrolls
+   * now, which that bug isn't about.)
    */
   const dragRef = useRef<{
     pointerId: number;
     /** The map's top on screen; it's pinned, so measured once per drag. */
     railTop: number;
-    /** Where the finger last was, on screen. */
-    fingerY: number;
-    /** Page scroll positions of the last frames, newest last. */
-    scrolls: number[];
     /** Map position to show and scroll to on the next frame. */
     pendingY: number | null;
     frame: number;
@@ -190,12 +188,12 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       ?.querySelectorAll<HTMLElement>('[data-recent-id]')
       .forEach((card) => add(card, card.dataset.recentId, true));
     cards.forEach((card) => add(card, card.dataset.scoreId));
-    setLayout({ tiles, mapTop: top + window.scrollY, gridHeight, railHeight, scale });
+    setLayout({ tiles, mapTop: top + scrolled(), gridHeight, railHeight, scale });
     // The page may have moved since the last scroll event reached here (the library putting
     // you back where you were, as it opens): the box showing the screen starts in place.
-    setScrollY(window.scrollY);
+    setScrollY(scrolled());
     setViewH(window.innerHeight);
-  }, [gridRef, recentsRef]);
+  }, [gridRef, recentsRef, scrolled]);
 
   // Re-measure whenever the cards or the grid's size change; not for a selection or a
   // favourite, which leave every card where it was.
@@ -245,16 +243,17 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     ro.observe(rail);
     if (recentsRef.current) ro.observe(recentsRef.current);
     window.addEventListener('resize', measure);
-    window.addEventListener('scroll', onScroll, { passive: true });
+    const scroller = scrollRef.current;
+    scroller?.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       window.clearTimeout(timer);
       ro.disconnect();
       window.removeEventListener('resize', measure);
-      window.removeEventListener('scroll', onScroll);
+      scroller?.removeEventListener('scroll', onScroll);
     };
     // A change of sort can put the cards in a different grid element, and the shelf comes and
     // goes with a search.
-  }, [gridRef, recentsRef, measure, gridKey, covered, manyItems, recents.length > 0]);
+  }, [gridRef, recentsRef, scrollRef, measure, gridKey, covered, manyItems, recents.length > 0]);
 
   useEffect(() => {
     let frame = 0;
@@ -262,15 +261,16 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        setScrollY(window.scrollY);
+        setScrollY(scrolled());
       });
     };
-    window.addEventListener('scroll', onScroll, { passive: true });
+    const scroller = scrollRef.current;
+    scroller?.addEventListener('scroll', onScroll, { passive: true });
     return () => {
-      window.removeEventListener('scroll', onScroll);
+      scroller?.removeEventListener('scroll', onScroll);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, []);
+  }, [scrollRef, scrolled]);
 
   // Kept between scroll steps: with a big library, building these took part of every frame.
   const byId = useMemo(() => new Map(items.map((it) => [it.id, it])), [items]);
@@ -330,7 +330,13 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     const css = getComputedStyle(canvas);
     const accent = css.getPropertyValue('--accent').trim() || '#6d5efc';
     const text = css.getPropertyValue('--text-primary').trim() || '#888';
-    const markColor = (mark: string) => css.getPropertyValue(MARK_VAR[mark as ScoreMark]).trim() || accent;
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    const markColor = (mark: string) => {
+      const color = css.getPropertyValue(MARK_VAR[mark as ScoreMark]).trim();
+      // Match System gives both at once, which a canvas can't read.
+      const both = /^light-dark\((.+),(.+)\)$/.exec(color);
+      return (both ? both[dark ? 2 : 1].trim() : color) || accent;
+    };
     const muted = css.getPropertyValue('--text-muted').trim() || '#888';
     const box = (x: number, y: number, w: number, h: number, r: number) => {
       ctx.beginPath();
@@ -368,6 +374,16 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
         }
         ctx.fillStyle = markColor(marks[0]);
         box(t.x - grow, t.y - grow, t.w + 2 * grow, t.h + 2 * grow, 2);
+        // Two things at once (a favorite played recently, say): split corner to corner.
+        const second = coloringMarks(marks)[1];
+        if (second) {
+          ctx.fillStyle = markColor(second);
+          ctx.beginPath();
+          ctx.moveTo(t.x + t.w + grow, t.y - grow);
+          ctx.lineTo(t.x + t.w + grow, t.y + t.h + grow);
+          ctx.lineTo(t.x - grow, t.y + t.h + grow);
+          ctx.fill();
+        }
       } else if (!selected) {
         ctx.globalAlpha = 0.8;
         ctx.fillStyle = '#ece9df';
@@ -387,13 +403,6 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
           requestTilePicture(t.id, w, h, pictureArrived);
         }
       }
-      // Two things at once (a favorite on the shelf, say): the second along the bottom.
-      if (marks.length > 1) {
-        const h = t.h * 0.34;
-        ctx.globalAlpha = markAlpha;
-        ctx.fillStyle = markColor(marks[1]);
-        ctx.fillRect(t.x, t.y + t.h - h, t.w, h);
-      }
     }
     ctx.globalAlpha = 1;
   }, [layout, visible, byId, recentById, selectedCount, showThumbs, pictureTick, themeTick, pictureArrived]);
@@ -403,7 +412,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       <div
         ref={railRef}
         aria-hidden
-        className="pointer-events-none fixed right-2 hidden sm:block"
+        className="pointer-events-none fixed right-[calc(0.5rem+var(--library-scrollbar,0px))] hidden sm:block"
         style={{ top: topInset + 8, bottom: bottomInset + 12, width: 0 }}
       />
     );
@@ -417,7 +426,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   const jumpTo = (railY: number) => {
     const g = geometryRef.current;
     const docY = g.mapTop + railY / g.scale - g.topInset - g.visibleH / 2;
-    window.scrollTo({ top: Math.max(0, docY), behavior: 'auto' });
+    scrollRef.current?.scrollTo({ top: Math.max(0, docY), behavior: 'auto' });
   };
 
   const railYFromEvent = (e: React.PointerEvent) => {
@@ -426,25 +435,9 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     return Math.min(railHeight, Math.max(0, e.clientY - rect.top));
   };
 
-  /** The finger's place on the map during a drag (see dragRef). */
-  const dragRailY = (e: React.PointerEvent) => {
-    const d = dragRef.current!;
-    // The spot on the page the finger touched, by the browser's reckoning of the scroll,
-    // then where the finger is if the page was at each recent scroll position.
-    const pageY = e.clientY + window.scrollY;
-    let best = e.clientY;
-    let bestGap = Math.abs(best - d.fingerY);
-    for (let i = d.scrolls.length - 1; i >= 0; i--) {
-      const y = pageY - d.scrolls[i];
-      const gap = Math.abs(y - d.fingerY);
-      if (gap < bestGap) {
-        best = y;
-        bestGap = gap;
-      }
-    }
-    d.fingerY = best;
-    return Math.min(geometryRef.current.railHeight, Math.max(0, best - d.railTop));
-  };
+  /** The finger's place on the map during a drag. */
+  const dragRailY = (e: React.PointerEvent) =>
+    Math.min(geometryRef.current.railHeight, Math.max(0, e.clientY - dragRef.current!.railTop));
 
   // Scroll and redraw at most once a frame, however often the finger reports in (120 times
   // a second on newer iPads).
@@ -455,11 +448,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     if (d.pendingY === null) return;
     const y = d.pendingY;
     d.pendingY = null;
-    // The page can also move by itself (cards filling in above keep what's on screen in place).
-    if (d.scrolls[d.scrolls.length - 1] !== window.scrollY) d.scrolls.push(window.scrollY);
     jumpTo(y);
-    d.scrolls.push(window.scrollY);
-    if (d.scrolls.length > 12) d.scrolls.shift();
     setPointerY(y);
   };
   const endDrag = (e: React.PointerEvent) => {
@@ -496,7 +485,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   return (
     <div
       ref={railRef}
-      className="library-float pointer-events-none fixed right-2 z-30 hidden sm:block"
+      className="library-float pointer-events-none fixed right-[calc(0.5rem+var(--library-scrollbar,0px))] z-30 hidden sm:block"
       style={{ top: topInset + 8, bottom: bottomInset + 12, width: RAIL_WIDTH }}
     >
     <div
@@ -518,8 +507,6 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
         dragRef.current = {
           pointerId: e.pointerId,
           railTop,
-          fingerY: e.clientY,
-          scrolls: [window.scrollY],
           pendingY: null,
           frame: 0,
         };
@@ -527,7 +514,6 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
         const y = Math.min(railHeight, Math.max(0, e.clientY - railTop));
         setPointerY(y);
         jumpTo(y);
-        dragRef.current.scrolls.push(window.scrollY);
       }}
       onPointerMove={(e) => {
         const d = dragRef.current;

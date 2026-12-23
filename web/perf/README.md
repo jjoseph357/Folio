@@ -41,6 +41,8 @@ Settings are environment variables:
 | `PAUSE` | `800` | with `SEARCH`: milliseconds between the last letter and the tap |
 | `START` | off | only measures starting the app, this many times: first paint, cards and covers seen (in the picture of the library or the live one), and the live library ready |
 | `UNSAVED` | off | starts with no opening pages saved, as after a sync or a restore from backup |
+| `PAGES` | `1` | how many pages every score shows at once; with more than one, the saved pages start afresh, so add `WAIT` |
+| `LANDSCAPE` | off | the iPad on its side (1180 × 820) |
 | `TRACE` | off | `open:2` or `back:2` saves a DevTools trace of opening, or of going back from, score #2 (counting from 0) |
 | `CHROME` | found | the Chrome or Chromium to use |
 | `PORT` | `9381` | the DevTools port for that Chrome |

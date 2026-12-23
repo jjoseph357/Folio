@@ -8,6 +8,8 @@
  */
 
 import type { ScoreRecord } from '../types/score';
+import { whenCalm } from './calm';
+import { libraryScrollTop } from './libraryScroll';
 
 /** One per screen size (an iPad held upright and sideways). Keep in step with index.html. */
 const KEY = 'folio-start:';
@@ -23,7 +25,7 @@ interface StartPicture {
   /** The version of the app that made it: its styles must match. */
   v: string;
   dpr: number;
-  /** The page's width without its scrollbar. */
+  /** The page's width. */
   width: number;
   /** <html>'s theme: data-theme and style. */
   theme: string;
@@ -89,6 +91,10 @@ function coverFor(img: HTMLImageElement): string {
   return small;
 }
 
+/** Canvases (your markings on a cover, the overview) as pictures, made ahead one at a time. */
+const canvasPictures = new Map<HTMLCanvasElement, string>();
+const pictureOf = (canvas: HTMLCanvasElement) => canvas.toDataURL('image/webp', 0.9);
+
 /**
  * The library as a still picture: what is on screen, and nothing that acts. Built in a
  * document of its own, where copied covers aren't loaded, and cards below the screen are
@@ -104,7 +110,7 @@ function stillLibrary(library: HTMLElement): string {
       if (from.width === 0 || !onScreen(from)) return null;
       // Your markings on a cover: a copied canvas is empty, so its picture goes in.
       const img = paper.createElement('img');
-      img.setAttribute('src', from.toDataURL('image/webp', 0.9));
+      img.setAttribute('src', canvasPictures.get(from) ?? pictureOf(from));
       img.className = from.className;
       img.style.cssText = from.style.cssText;
       // Its size on the page: pictures are otherwise held to the width around them.
@@ -181,15 +187,31 @@ function isKept(signature: string): boolean {
   }
 }
 
-/** The library's first screen, and a moment between covers so nothing else waits. */
+/**
+ * Takes the picture a bit at a time while nobody is touching or scrolling: all at once it held
+ * the library up for a moment, in the middle of a swipe that passed the top.
+ */
 export async function saveStartPictureSoon(from: string): Promise<void> {
   const library = document.querySelector('.folio-library[data-start-view]');
-  if (!library || window.scrollY > 2 || isKept(pictureSignature(from))) return;
-  for (const img of [...library.querySelectorAll('img')].filter(onScreen)) {
-    coverFor(img);
+  if (!library || libraryScrollTop() > 2 || isKept(pictureSignature(from))) return;
+  const step = async () => {
     await new Promise((r) => window.setTimeout(r, 30));
+    await whenCalm(600);
+  };
+  try {
+    await whenCalm(600);
+    for (const img of [...library.querySelectorAll('img')].filter(onScreen)) {
+      coverFor(img);
+      await step();
+    }
+    for (const canvas of [...library.querySelectorAll('canvas')].filter((c) => c.width > 0 && onScreen(c))) {
+      canvasPictures.set(canvas, pictureOf(canvas));
+      await step();
+    }
+    if (!document.hidden) saveStartPicture(from);
+  } finally {
+    canvasPictures.clear();
   }
-  if (!document.hidden) saveStartPicture(from);
 }
 
 /**
@@ -202,7 +224,7 @@ export function saveStartPicture(from: string): void {
     const signature = pictureSignature(from);
     if (isKept(signature)) return;
     const library = document.querySelector<HTMLElement>('.folio-library[data-start-view]');
-    if (!library || window.scrollY > 2) return;
+    if (!library || libraryScrollTop() > 2) return;
     if (document.documentElement.classList.contains('folio-reading')) return;
     if (document.getElementById('start-picture') || document.querySelector('dialog[open]')) return;
     // Every cover on screen has to be in it (a cover still being read isn't there yet).

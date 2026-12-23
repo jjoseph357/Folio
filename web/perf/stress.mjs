@@ -228,14 +228,15 @@ async function library(file) {
       // A long, fast scroll to the end and back.
       const scroll = await page.evaluate(async () => {
         window.__long = [];
-        const end = document.documentElement.scrollHeight - innerHeight;
+        const box = document.querySelector('#root .library-scroll');
+        const end = box.scrollHeight - box.clientHeight;
         const frames = [];
         let blank = 0;
         for (const dir of [1, -1]) {
           const steps = 90;
           for (let i = 0; i <= steps; i++) {
             const t = performance.now();
-            window.scrollTo(0, dir === 1 ? (end * i) / steps : end * (1 - i / steps));
+            box.scrollTop = dir === 1 ? (end * i) / steps : end * (1 - i / steps);
             await new Promise((r) => requestAnimationFrame(r));
             frames.push(performance.now() - t);
             const seen = document.elementsFromPoint(innerWidth / 2, innerHeight / 2).find((e) => e.matches?.('article[data-score-id]'));
@@ -259,7 +260,7 @@ async function library(file) {
       console.log(`  open ${show(r.open)}, turns ${r.flips.map(show).join(' | ') || 'none'}, back ${show(back)}`);
       await page.waitForTimeout(1500);
     }
-    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.evaluate(() => document.querySelector('#root .library-scroll').scrollTo(0, 0));
 
     // Preparing the opening pages, then nothing left to do.
     const saved = () =>

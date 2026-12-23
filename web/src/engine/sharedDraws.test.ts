@@ -5,7 +5,7 @@ import type { ScoreRecord } from '../types/score';
 
 interface FakeDraw {
   page: number;
-  pagesOnScreen: number;
+  cssWidth: number;
   priority: number;
   cancelled: boolean;
   finish(): void;
@@ -37,16 +37,16 @@ vi.mock('./pageDrawPool', () => ({
   openInWorkers: async () => 8,
   pageDrawingInWorkers: () => true,
   warmDrawWorkers: () => undefined,
-  drawInWorker: (_doc: string, page: number, size: { pagesOnScreen: number }, priority: number) => {
+  drawInWorker: (_doc: string, page: number, size: { cssWidth: number }, priority: number) => {
     let resolve!: (v: unknown) => void;
     let reject!: (e: Error) => void;
     const promise = new Promise((res, rej) => ((resolve = res), (reject = rej)));
     const draw: FakeDraw = {
       page,
-      pagesOnScreen: size.pagesOnScreen,
+      cssWidth: size.cssWidth,
       priority,
       cancelled: false,
-      finish: () => resolve({ width: 962, height: 1245, aspectRatio: 612 / 792, bitmap: { width: 962, close() {} } }),
+      finish: () => resolve({ width: 788, height: 1020, drawnWidth: 1576, aspectRatio: 612 / 792, bitmap: { width: 788, close() {} } }),
     };
     draws.push(draw);
     return {
@@ -60,6 +60,7 @@ vi.mock('./pageDrawPool', () => ({
   },
 }));
 
+const ROOM = { width: 394, maxHeight: 996 };
 const settle = () => new Promise((r) => setTimeout(r, 20));
 const live = () => draws.filter((d) => !d.cancelled);
 
@@ -82,9 +83,9 @@ describe('pages drawn ahead, then needed on screen', () => {
     const { PdfRenderEngine } = await import('./pdfRenderer');
     const engine = new PdfRenderEngine(null);
     await engine.ensureLoaded(new Uint8Array([1]));
-    for (const p of [3, 4, 5]) engine.renderPage(p, 380, 'prefetch').catch(() => undefined);
+    for (const p of [3, 4, 5]) engine.renderPage(p, ROOM, 'prefetch').catch(() => undefined);
     await settle();
-    const shown = Promise.all([engine.renderPage(3, 380), engine.renderPage(4, 380)]);
+    const shown = Promise.all([engine.renderPage(3, ROOM), engine.renderPage(4, ROOM)]);
     shown.catch(() => undefined);
     await settle();
     // Page 5 isn't needed now; 3 and 4 go on, ahead of everything else, and are drawn once.
@@ -97,10 +98,10 @@ describe('pages drawn ahead, then needed on screen', () => {
     const { PdfRenderEngine } = await import('./pdfRenderer');
     const engine = new PdfRenderEngine(null);
     await engine.ensureLoaded(new Uint8Array([1]));
-    engine.renderPage(4, 380, 'prefetch').catch(() => undefined);
+    engine.renderPage(4, ROOM, 'prefetch').catch(() => undefined);
     await settle();
     engine.cancelBackgroundRenders();
-    const page = engine.renderPage(4, 380);
+    const page = engine.renderPage(4, ROOM);
     page.catch(() => undefined);
     await settle();
     for (const d of live()) d.finish();
@@ -126,9 +127,9 @@ describe('a score opened while its opening pages are being saved', () => {
     // The library closes as the reader opens.
     saver.stop();
     await settle();
-    expect(draws.map((d) => [d.page, d.pagesOnScreen, d.priority, d.cancelled])).toEqual([
-      [1, 2, 0, false],
-      [2, 2, 0, false],
+    expect(draws.map((d) => [d.page, d.cssWidth, d.priority, d.cancelled])).toEqual([
+      [1, 394, 0, false],
+      [2, 394, 0, false],
     ]);
   });
 

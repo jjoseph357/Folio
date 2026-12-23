@@ -20,14 +20,22 @@ import {
   type DrawPriority,
 } from './pageDrawPool';
 import { loadPdfjs } from './pdfjs';
-import { computeClampedPixelSize, readerPixelSize } from './pixelSize';
+import {
+  computeClampedPixelSize,
+  computeFitCssWidth,
+  isSharpFor,
+  readerPicture,
+  type PictureSize,
+} from './pixelSize';
 
-export { computeClampedPixelSize };
+export { computeClampedPixelSize, computeFitCssWidth };
 
 export interface RenderedPage {
   pageNumber: number;
   width: number;
   height: number;
+  /** How wide the page was drawn before it was shrunk to `width` (see readerPicture). */
+  drawnWidth: number;
   aspectRatio: number;
   bitmap: ImageBitmap | HTMLCanvasElement;
 }
@@ -345,38 +353,19 @@ export async function inspectAndThumbnailPdf(
   }
 }
 
-export function computeFitCssWidth(
-  targetCssWidth: number,
-  maxCssHeight: number,
-  aspectRatio = 612 / 792,
-): number {
-  return Math.max(180, Math.min(targetCssWidth, maxCssHeight * Math.max(0.2, aspectRatio)));
+/** The space a page is given: it is drawn as wide as its shape allows inside it. */
+export interface PageRoom {
+  width: number;
+  maxHeight: number;
 }
 
-let readerPagesOnScreen = 1;
-
-/** How many pages the reader shows side by side (ReaderView sets it as it draws). */
-export function setReaderPagesOnScreen(count: number): void {
-  readerPagesOnScreen = Math.max(1, Math.round(count) || 1);
+/** The picture of a reader page on this screen (see readerPicture). */
+export function readerPictureHere(cssWidth: number, aspectRatio: number): PictureSize {
+  return readerPicture(cssWidth, aspectRatio, window.devicePixelRatio || 1);
 }
 
-/**
- * Computes crisp physical pixel dimensions for a reader PDF page without sacrificing speed:
- * - Supersamples 1x desktop monitors to 2x (matching the ink renderer), and never draws
- *   below the screen's own resolution at any zoom
- * - Draws at least 1360px of page width per screen, for fine 0.5pt staff lines and lyrics.
- *   Pages side by side share it by area (4 pages: 680px each), so a screen of 2, 3 or 4
- *   pages is as much drawing as a screen of one and opens as fast
- * - Stays strictly within the 12 MP iOS/iPadOS canvas ceiling
- */
-export function computeReaderPdfPixelSize(
-  cssWidth: number,
-  aspectRatio: number,
-  pagesOnScreen = readerPagesOnScreen,
-): { width: number; height: number } {
-  // Never below the screen's own pixel density (3x phones included), and at least 2x.
-  return readerPixelSize(cssWidth, aspectRatio, window.devicePixelRatio || 1, pagesOnScreen);
-}
+/** How good a picture is, across sizes: its width, unless it was drawn too coarsely for that. */
+const pictureWorth = (p: { width: number; drawnWidth: number }) => Math.min(p.width, p.drawnWidth / 1.6);
 
 /**
  * High-speed, low-battery PDF rasterizer with:
@@ -398,7 +387,8 @@ export class PdfRenderEngine {
   private inFlight = new Map<string, Promise<RenderedPage>>();
   private diskHydrateInFlight = new Map<number, Promise<RenderedPage | null>>();
   private diskCheckedPages = new Set<number>();
-  private diskPersistedWidths = new Map<number, number>();
+  /** How good the saved picture of each page is (see pictureWorth). */
+  private savedWorth = new Map<number, number>();
   private activeRenderTasks = new Map<string, { cancel(): void; setPriority?(p: DrawPriority): void }>();
   private prefetchTaskKeys = new Set<string>();
   private renderWaiters = new Map<string, number>();
@@ -517,16 +507,14 @@ export class PdfRenderEngine {
     return this.pageAspects.get(pageNumber) ?? 612 / 792;
   }
 
-  private desiredPixelWidth(targetCssWidth: number, pageNumber?: number): number {
-    const aspect = pageNumber !== undefined ? this.getCachedAspect(pageNumber) : 612 / 792;
-    return computeReaderPdfPixelSize(targetCssWidth, aspect, this.drawnFor ?? undefined).width;
+  private wantedPicture(pageNumber: number, room: PageRoom): PictureSize {
+    const aspect = this.getCachedAspect(pageNumber);
+    return readerPictureHere(computeFitCssWidth(room.width, room.maxHeight, aspect), aspect);
   }
 
-  /** Pages on screen to size pictures for, when not the open reader's (see prepareOpeningPages). */
-  private drawnFor: number | null = null;
-
-  drawForPagesOnScreen(count: number | null): void {
-    this.drawnFor = count === null ? null : Math.max(1, count);
+  /** Whether this page's picture is as sharp as the screen shows it in this space. */
+  isSharp(page: RenderedPage | null, room: PageRoom): boolean {
+    return !!page && isSharpFor(page, this.wantedPicture(page.pageNumber, room));
   }
 
   /**
@@ -534,10 +522,10 @@ export class PdfRenderEngine {
    * draws under way of the pages it opens on go to the front, and no longer count as
    * drawn ahead, so they aren't cancelled as such.
    */
-  takeOverForReader(shownPages: number[], targetCssWidth: number): void {
+  takeOverForReader(shownPages: number[], room: PageRoom): void {
     this.background = false;
     for (const p of shownPages) {
-      const key = this.cacheKey(p, targetCssWidth);
+      const key = this.cacheKey(p, room);
       this.prefetchTaskKeys.delete(key);
       this.activeRenderTasks.get(key)?.setPriority?.(0);
     }
@@ -547,8 +535,9 @@ export class PdfRenderEngine {
     return typeof ImageBitmap !== 'undefined' && bmp instanceof ImageBitmap && bmp.width === 0;
   }
 
-  getCachedPage(pageNumber: number, targetCssWidth: number): RenderedPage | null {
-    const key = this.cacheKey(pageNumber, targetCssWidth);
+  /** This page's best picture in memory for this space: the one of that size, or the finest. */
+  getCachedPage(pageNumber: number, room: PageRoom): RenderedPage | null {
+    const key = this.cacheKey(pageNumber, room);
     const exact = this.cache.get(key);
     if (exact && !this.isClosedBitmap(exact.rendered.bitmap)) {
       exact.lastUsed = performance.now();
@@ -557,7 +546,7 @@ export class PdfRenderEngine {
     let best: CacheEntry | null = null;
     for (const entry of this.cache.values()) {
       if (entry.pageNumber === pageNumber && !this.isClosedBitmap(entry.rendered.bitmap)) {
-        if (!best || entry.rendered.width > best.rendered.width) {
+        if (!best || pictureWorth(entry.rendered) > pictureWorth(best.rendered)) {
           best = entry;
         }
       }
@@ -576,7 +565,7 @@ export class PdfRenderEngine {
   async hydratePageFromDisk(pageNumber: number): Promise<RenderedPage | null> {
     if (!this.scoreId || this.destroyed) return null;
 
-    const inRam = this.getCachedPage(pageNumber, 600);
+    const inRam = this.getCachedPage(pageNumber, { width: 600, maxHeight: Infinity });
     if (inRam) return inRam;
     // A read still decoding is waited for: the page counts as checked as soon as the
     // record is read, and a caller turned away then would draw the page all over again.
@@ -621,14 +610,14 @@ export class PdfRenderEngine {
           pageNumber,
           width: rec.width,
           height: rec.height,
+          drawnWidth: rec.drawnWidth ?? rec.width,
           aspectRatio: rec.aspectRatio,
           bitmap,
         };
         this.pageAspects.set(pageNumber, rec.aspectRatio);
-        this.diskPersistedWidths.set(pageNumber, rec.width);
+        this.savedWorth.set(pageNumber, pictureWorth(rendered));
 
-        const snappedPx = Math.max(240, Math.min(2600, Math.round(rec.width / 160) * 160));
-        const key = `${pageNumber}@${snappedPx}`;
+        const key = this.pictureKey(rendered);
         this.cache.set(key, {
           key,
           pageNumber,
@@ -705,7 +694,7 @@ export class PdfRenderEngine {
 
   async renderPage(
     pageNumber: number,
-    targetCssWidth: number,
+    room: PageRoom,
     priority: 'urgent' | 'prefetch' = 'urgent',
     signal?: AbortSignal,
   ): Promise<RenderedPage> {
@@ -713,8 +702,7 @@ export class PdfRenderEngine {
       throw new Error('PDF engine destroyed');
     }
 
-    const desiredPx = this.desiredPixelWidth(targetCssWidth, pageNumber);
-    const key = this.cacheKey(pageNumber, targetCssWidth);
+    const key = this.cacheKey(pageNumber, room);
 
     // 1. Exact or adequately sharp RAM cache hit (zero re-render!)
     const exact = this.cache.get(key);
@@ -723,8 +711,8 @@ export class PdfRenderEngine {
       return exact.rendered;
     }
 
-    const bestRam = this.getCachedPage(pageNumber, targetCssWidth);
-    if (bestRam && bestRam.width >= desiredPx * 0.9) {
+    const bestRam = this.getCachedPage(pageNumber, room);
+    if (bestRam && this.isSharp(bestRam, room)) {
       return bestRam;
     }
 
@@ -734,7 +722,7 @@ export class PdfRenderEngine {
       (!this.diskCheckedPages.has(pageNumber) || this.diskHydrateInFlight.has(pageNumber))
     ) {
       const fromDisk = await this.hydratePageFromDisk(pageNumber);
-      if (fromDisk && fromDisk.width >= desiredPx * 0.9) {
+      if (fromDisk && this.isSharp(fromDisk, room)) {
         return fromDisk;
       }
     }
@@ -800,14 +788,14 @@ export class PdfRenderEngine {
         signal?.removeEventListener('abort', onAbort);
         leave();
       }
-      return this.renderPage(pageNumber, targetCssWidth, priority, signal);
+      return this.renderPage(pageNumber, room, priority, signal);
     }
 
     if (priority === 'prefetch') {
       this.prefetchTaskKeys.add(key);
     }
 
-    const promise = this.rasterizePage(pageNumber, targetCssWidth, key);
+    const promise = this.rasterizePage(pageNumber, room, key);
     this.inFlight.set(key, promise);
     if (priority === 'urgent') this.activeMainRenders++;
     try {
@@ -1102,8 +1090,7 @@ export class PdfRenderEngine {
   schedulePrefetch(
     pagesByPriority: number[],
     keepAlive: number[],
-    targetCssWidth: number,
-    maxCssHeight = Number.POSITIVE_INFINITY,
+    room: PageRoom,
     shownCount = 1,
   ): void {
     if (this.destroyed) return;
@@ -1123,14 +1110,8 @@ export class PdfRenderEngine {
       }
     }
 
-    const fitWidthFor = (p: number) =>
-      computeFitCssWidth(targetCssWidth, maxCssHeight, this.getCachedAspect(p));
-
-    const queue = pagesByPriority.filter((p) => {
-      const fw = fitWidthFor(p);
-      const best = this.getCachedPage(p, fw);
-      return !best || best.width < this.desiredPixelWidth(fw) * 0.9;
-    });
+    const wanted = (p: number) => !this.isSharp(this.getCachedPage(p, room), room);
+    const queue = pagesByPriority.filter(wanted);
     if (queue.length === 0) return;
 
     // 1. Immediately hydrate all queued pages that are already in IndexedDB disk cache (~5ms total)
@@ -1159,11 +1140,7 @@ export class PdfRenderEngine {
       }
       if (this.destroyed || gen !== this.prefetchGeneration) return;
 
-      const remaining = queue.filter((p) => {
-        const fw = fitWidthFor(p);
-        const best = this.getCachedPage(p, fw);
-        return !best || best.width < this.desiredPixelWidth(fw) * 0.9;
-      });
+      const remaining = queue.filter(wanted);
 
       // 2. Render the top 4 priority pages (the spread on screen, then next & previous) one
       // at a time, each only once the pages on screen are drawn. PDF.js decodes in one
@@ -1181,7 +1158,7 @@ export class PdfRenderEngine {
         const spare = Math.max(0, maxDrawWorkers() - shown);
         const early = hot.filter((p) => !onScreen.has(p)).slice(0, Math.min(shown, spare));
         const drawing = early.map((p) =>
-          this.renderPage(p, fitWidthFor(p), 'prefetch').catch(() => undefined),
+          this.renderPage(p, room, 'prefetch').catch(() => undefined),
         );
         await this.whenShownPagesDrawn();
         if (this.destroyed || gen !== this.prefetchGeneration) return;
@@ -1189,7 +1166,7 @@ export class PdfRenderEngine {
           ...drawing,
           ...hot
             .filter((p) => !early.includes(p))
-            .map((p) => this.renderPage(p, fitWidthFor(p), 'prefetch').catch(() => undefined)),
+            .map((p) => this.renderPage(p, room, 'prefetch').catch(() => undefined)),
         ]);
       }
       for (let i = this.doc ? 0 : hot.length; i < hot.length; ) {
@@ -1198,7 +1175,7 @@ export class PdfRenderEngine {
         const batch = hot.slice(i, i + this.decoderCount());
         i += batch.length;
         await Promise.all(
-          batch.map((p) => this.renderPage(p, fitWidthFor(p), 'prefetch').catch(() => undefined)),
+          batch.map((p) => this.renderPage(p, room, 'prefetch').catch(() => undefined)),
         );
       }
 
@@ -1214,7 +1191,7 @@ export class PdfRenderEngine {
           }
         });
         if (this.destroyed || gen !== this.prefetchGeneration) return;
-        await this.renderPage(p, fitWidthFor(p), 'prefetch').catch(() => undefined);
+        await this.renderPage(p, room, 'prefetch').catch(() => undefined);
       }
     };
 
@@ -1279,10 +1256,12 @@ export class PdfRenderEngine {
     }
   }
 
-  private cacheKey(pageNumber: number, targetCssWidth: number): string {
-    const desired = this.desiredPixelWidth(targetCssWidth, pageNumber);
-    const pxWidth = Math.max(240, Math.min(3840, Math.round(desired / 160) * 160));
-    return `${pageNumber}@${pxWidth}`;
+  private cacheKey(pageNumber: number, room: PageRoom): string {
+    return this.pictureKey({ pageNumber, ...this.wantedPicture(pageNumber, room) });
+  }
+
+  private pictureKey(p: { pageNumber: number; width: number; drawnWidth: number }): string {
+    return `${p.pageNumber}@${p.width}/${p.drawnWidth}`;
   }
 
   private pruneZoomedCache(): void {
@@ -1332,24 +1311,24 @@ export class PdfRenderEngine {
     if (!scoreId || !pages || this.destroyed) return;
     for (const p of pages) {
       const best = this.bestSavablePage(p);
-      if (!best || (this.diskPersistedWidths.get(p) ?? 0) >= best.width * 0.92) continue;
+      if (!best || (this.savedWorth.get(p) ?? 0) >= pictureWorth(best) * 0.92) continue;
       await this.savePageToDisk(scoreId, best);
       if (this.destroyed || this.landingPages !== pages) return;
     }
-    for (const p of [...this.diskPersistedWidths.keys()]) {
-      if (!pages.includes(p)) this.diskPersistedWidths.delete(p);
+    for (const p of [...this.savedWorth.keys()]) {
+      if (!pages.includes(p)) this.savedWorth.delete(p);
     }
     await keepOnlyCachedPages(scoreId, pages);
   }
 
-  /** This page's widest drawn picture that is a normal page size, not a zoomed one. */
+  /** This page's best drawn picture that is a normal page size, not a zoomed one. */
   private bestSavablePage(pageNumber: number): RenderedPage | null {
     let best: RenderedPage | null = null;
     for (const entry of this.cache.values()) {
       const r = entry.rendered;
       if (r.pageNumber !== pageNumber || this.isClosedBitmap(r.bitmap)) continue;
       if (r.width < 320 || r.width > MAX_SAVED_PAGE_WIDTH) continue;
-      if (!best || r.width > best.width) best = r;
+      if (!best || pictureWorth(r) > pictureWorth(best)) best = r;
     }
     return best;
   }
@@ -1381,13 +1360,14 @@ export class PdfRenderEngine {
   }
 
   private async keepOnDisk(scoreId: string, rendered: RenderedPage, blob: Blob): Promise<void> {
-    this.diskPersistedWidths.set(rendered.pageNumber, rendered.width);
+    this.savedWorth.set(rendered.pageNumber, pictureWorth(rendered));
     await putCachedPageRecord({
       key: `${scoreId}:${rendered.pageNumber}`,
       scoreId,
       pageNumber: rendered.pageNumber,
       width: rendered.width,
       height: rendered.height,
+      drawnWidth: rendered.drawnWidth,
       aspectRatio: rendered.aspectRatio,
       blob,
       updatedAt: Date.now(),
@@ -1547,12 +1527,12 @@ export class PdfRenderEngine {
 
   private async rasterizePage(
     pageNumber: number,
-    targetCssWidth: number,
+    room: PageRoom,
     key: string,
   ): Promise<RenderedPage> {
     if (!this.doc && this.workerPages > 0) {
       try {
-        return await this.rasterizeInWorker(pageNumber, targetCssWidth, key);
+        return await this.rasterizeInWorker(pageNumber, room, key);
       } catch (err) {
         // A worker that could not start: draw here instead from now on.
         if ((err as Error)?.message !== 'Drawing worker unavailable' || this.destroyed || !this.bytes) throw err;
@@ -1562,7 +1542,7 @@ export class PdfRenderEngine {
     if (!this.doc) throw new Error('PDF document not loaded');
     const decoder = await this.takeDecoder();
     try {
-      return await this.rasterizeWith(decoder.doc, pageNumber, targetCssWidth, key);
+      return await this.rasterizeWith(decoder.doc, pageNumber, room, key);
     } finally {
       if (decoder.lane) decoder.lane.busy--;
       else this.mainBusy--;
@@ -1572,7 +1552,7 @@ export class PdfRenderEngine {
 
   private async rasterizeInWorker(
     pageNumber: number,
-    targetCssWidth: number,
+    room: PageRoom,
     key: string,
   ): Promise<RenderedPage> {
     const priority: DrawPriority = this.background ? 2 : this.prefetchTaskKeys.has(key) ? 1 : 0;
@@ -1581,9 +1561,9 @@ export class PdfRenderEngine {
       pageNumber,
       {
         kind: 'reader',
-        cssWidth: targetCssWidth,
+        cssWidth: room.width,
+        maxCssHeight: room.maxHeight,
         dpr: window.devicePixelRatio || 1,
-        pagesOnScreen: this.drawnFor ?? readerPagesOnScreen,
       },
       priority,
     );
@@ -1600,10 +1580,10 @@ export class PdfRenderEngine {
         pageNumber,
         width: picture.width,
         height: picture.height,
+        drawnWidth: picture.drawnWidth,
         aspectRatio: picture.aspectRatio,
         bitmap: picture.bitmap,
       },
-      key,
     );
   }
 
@@ -1646,7 +1626,7 @@ export class PdfRenderEngine {
   private async rasterizeWith(
     doc: PDFDocumentProxy,
     pageNumber: number,
-    targetCssWidth: number,
+    room: PageRoom,
     key: string,
   ): Promise<RenderedPage> {
     const page = await doc.getPage(pageNumber);
@@ -1656,17 +1636,14 @@ export class PdfRenderEngine {
     const aspectRatio = baseVp.width / Math.max(1, baseVp.height);
     this.pageAspects.set(pageNumber, aspectRatio);
 
-    const { width: desiredPx } = computeReaderPdfPixelSize(
-      targetCssWidth,
-      aspectRatio,
-      this.drawnFor ?? undefined,
-    );
-    const scale = desiredPx / Math.max(1, baseVp.width);
-    const vp = page.getViewport({ scale });
+    const wanted = this.wantedPicture(pageNumber, room);
+    const { width, height, drawnWidth } = wanted;
+    const shrink = drawnWidth / width;
+    const vp = page.getViewport({ scale: drawnWidth / Math.max(1, baseVp.width) });
 
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(vp.width));
-    canvas.height = Math.max(1, Math.round(vp.height));
+    let canvas = document.createElement('canvas');
+    canvas.width = width * shrink;
+    canvas.height = height * shrink;
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Canvas 2D context unavailable');
 
@@ -1680,6 +1657,19 @@ export class PdfRenderEngine {
     } finally {
       this.activeRenderTasks.delete(key);
       page.cleanup();
+    }
+
+    if (shrink > 1) {
+      const small = document.createElement('canvas');
+      small.width = width;
+      small.height = height;
+      const smallCtx = small.getContext('2d', { alpha: false });
+      if (!smallCtx) throw new Error('Canvas 2D context unavailable');
+      smallCtx.imageSmoothingQuality = 'high';
+      smallCtx.drawImage(canvas, 0, 0, width, height);
+      canvas.width = 0;
+      canvas.height = 0;
+      canvas = small;
     }
 
     let bitmap: ImageBitmap | HTMLCanvasElement = canvas;
@@ -1696,18 +1686,19 @@ export class PdfRenderEngine {
     return this.keepRendered(
       {
         pageNumber,
-        width: Math.round(vp.width),
-        height: Math.round(vp.height),
+        width,
+        height,
+        drawnWidth,
         aspectRatio,
         bitmap,
       },
-      key,
     );
   }
 
   /** A freshly drawn page into the memory cache (and on to disk and thumbnails). */
-  private keepRendered(rendered: RenderedPage, key: string): RenderedPage {
+  private keepRendered(rendered: RenderedPage): RenderedPage {
     const { pageNumber, bitmap } = rendered;
+    const key = this.pictureKey(rendered);
     if (!this.destroyed) {
       this.cache.set(key, {
         key,

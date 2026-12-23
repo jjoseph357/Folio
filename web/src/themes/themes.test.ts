@@ -5,6 +5,7 @@ import {
   getThemeDefinition,
   getThemeLabel,
   isValidThemeId,
+  markColorOn,
   readableOn,
   THEMES,
   type ThemeId,
@@ -117,6 +118,18 @@ describe('THEMES', () => {
     const four = [p.favorite, p.recent, p.lastOpened, p.accent];
     for (let i = 0; i < 4; i++)
       for (let j = i + 1; j < 4; j++) expect(distance(four[i], four[j]), `${four[i]} ${four[j]}`).toBeGreaterThan(60);
+  });
+
+  it('keeps a picked mark color where it can be seen, and moves it only as far as needed', () => {
+    for (const t of THEMES) {
+      for (const picked of ['#000000', '#ffffff', '#102a80', '#ffff00', '#808080']) {
+        const shown = markColorOn(picked, t);
+        const seen = (c: string) =>
+          Math.min(contrast(c, t.palette.bgSurface), contrast(c, t.palette.bgCanvas)) >= 3;
+        expect(seen(shown), `${picked} on ${t.id}: ${shown}`).toBe(true);
+        if (seen(picked)) expect(shown).toBe(picked);
+      }
+    }
   });
 
   it('puts each theme in the right group, with true black only on true-black themes', () => {

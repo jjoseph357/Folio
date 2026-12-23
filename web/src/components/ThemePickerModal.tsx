@@ -1,7 +1,8 @@
-import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
-import { BatteryCharging, BookOpen, Check, ChevronDown, Clock, Monitor, Moon, Palette, Star, Sun, X } from 'lucide-react';
+import React, { startTransition, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { BatteryCharging, BookOpen, Check, ChevronDown, Clock, Monitor, Moon, Palette, Pipette, Star, Sun, X } from 'lucide-react';
 import { SCENE_CATEGORIES, type SceneCategory, type SceneId } from '../themes/scenicThemes';
-import { THEMES, type ThemeDefinition, type ThemeId } from '../themes/themes';
+import { THEMES, tryMarkColors, type ThemeDefinition, type ThemeId } from '../themes/themes';
+import { MARK_LABEL, MARK_VAR, type ScoreMark } from '../services/scoreMarks';
 import type { AppSettings } from '../types/score';
 
 interface ThemePickerModalProps {
@@ -222,34 +223,44 @@ function Switch({
   icon,
   label,
   note,
+  extra,
 }: {
   checked: boolean;
   onChange: (on: boolean) => void;
   icon?: React.ReactNode;
   label: string;
   note?: string;
+  /** Another control on the same row. */
+  extra?: React.ReactNode;
 }) {
+  const id = useId();
   return (
-    <label className="flex min-h-9 cursor-pointer items-center gap-2.5 py-1 text-xs pointer-coarse:min-h-11">
-      {icon}
-      <span className="min-w-0 flex-1">
-        <span className="font-medium">{label}</span>
-        {note && <span className="block text-[11px] text-[var(--text-muted)]">{note}</span>}
-      </span>
-      <input
-        type="checkbox"
-        role="switch"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        className="peer sr-only"
-      />
-      <span
-        aria-hidden
-        className="flex h-6 w-10 shrink-0 items-center rounded-full bg-[var(--text-muted)] px-0.5 outline-offset-2 peer-checked:justify-end peer-checked:bg-[var(--accent)] peer-focus-visible:outline-2 peer-focus-visible:outline-[var(--accent)]"
-      >
-        <span className="h-5 w-5 rounded-full bg-[var(--bg-surface)]" />
-      </span>
-    </label>
+    <div className="flex min-h-9 items-center gap-2.5 text-xs pointer-coarse:min-h-11">
+      <label htmlFor={id} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 self-stretch py-1">
+        {icon}
+        <span className="min-w-0 flex-1">
+          <span className="font-medium">{label}</span>
+          {note && <span className="block text-[11px] text-[var(--text-muted)]">{note}</span>}
+        </span>
+      </label>
+      {extra}
+      <label className="flex cursor-pointer items-center self-stretch">
+        <input
+          id={id}
+          type="checkbox"
+          role="switch"
+          checked={checked}
+          onChange={(e) => onChange(e.target.checked)}
+          className="peer sr-only"
+        />
+        <span
+          aria-hidden
+          className="flex h-6 w-10 shrink-0 items-center rounded-full bg-[var(--text-muted)] px-0.5 outline-offset-2 peer-checked:justify-end peer-checked:bg-[var(--accent)] peer-focus-visible:outline-2 peer-focus-visible:outline-[var(--accent)]"
+        >
+          <span className="h-5 w-5 rounded-full bg-[var(--bg-surface)]" />
+        </span>
+      </label>
+    </div>
   );
 }
 
@@ -268,11 +279,93 @@ const DOTS = {
   r: markDot('--recent', <Clock className="h-3 w-3" />),
 };
 
-/** What the library marks in color, and the switches for it. */
-function Highlights({ settings, onUpdate }: { settings: AppSettings; onUpdate: (s: AppSettings) => void }) {
-  const set = (change: Partial<AppSettings>) => onUpdate({ ...settings, ...change });
+/** The color of one mark, to pick with the device's own color picker. */
+function MarkColorButton({
+  mark,
+  own,
+  onPick,
+}: {
+  mark: ScoreMark;
+  own: string | undefined;
+  onPick: (mark: ScoreMark, color: string) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (inputRef.current && !own) inputRef.current.value = '#888888';
+  }, [own]);
+  const themeColor = () => {
+    const shown = getComputedStyle(document.documentElement).getPropertyValue(MARK_VAR[mark]).trim();
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    return shown.match(/#[0-9a-f]{6}/gi)?.at(dark ? -1 : 0) ?? '#888888';
+  };
   return (
-    <details className="group rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5">
+    <span className="relative flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium ring-1 ring-[var(--border-subtle)] ring-inset hover:bg-[var(--bg-elevated)] has-focus-visible:outline-2 has-focus-visible:outline-[var(--accent)] pointer-coarse:h-10">
+      <Pipette className="h-3.5 w-3.5" style={{ color: `var(${MARK_VAR[mark]})` }} aria-hidden />
+      <span aria-hidden>Color</span>
+      <input
+        type="color"
+        aria-label={`${MARK_LABEL[mark]} color`}
+        title={`Change the ${MARK_LABEL[mark].toLowerCase()} color`}
+        // Not held to `own`: that is behind while the picker is dragged in.
+        defaultValue={own ?? '#888888'}
+        ref={inputRef}
+        // The picker opens on the color shown now, the theme's or yours.
+        onClick={(e) => {
+          if (!own) e.currentTarget.value = themeColor();
+        }}
+        onChange={(e) => onPick(mark, e.target.value)}
+        className="absolute inset-x-0 -inset-y-0.5 h-[calc(100%+4px)] w-full cursor-pointer opacity-0"
+      />
+    </span>
+  );
+}
+
+/** What the library marks in color, and the switches for it. */
+function Highlights({
+  settings,
+  theme,
+  onUpdate,
+}: {
+  settings: AppSettings;
+  theme: ThemeId;
+  onUpdate: (s: AppSettings) => void;
+}) {
+  const set = (change: Partial<AppSettings>) => onUpdate({ ...settings, ...change });
+  const latest = useRef(settings);
+  latest.current = settings;
+
+  // Dragging in the color picker gives many colors a second. The dots here follow each one; the
+  // library, where a new color is worked out for every card, gets it once the finger rests.
+  const partRef = useRef<HTMLDetailsElement | null>(null);
+  const picking = useRef<{ mark: ScoreMark; color: string; timer: number } | null>(null);
+  const keepPicked = useCallback(() => {
+    const picked = picking.current;
+    if (!picked) return;
+    window.clearTimeout(picked.timer);
+    picking.current = null;
+    onUpdate({ ...latest.current, markColors: { ...latest.current.markColors, [picked.mark]: picked.color } });
+  }, [onUpdate]);
+  const pick = useCallback(
+    (mark: ScoreMark, color: string) => {
+      if (picking.current && picking.current.mark !== mark) keepPicked();
+      window.clearTimeout(picking.current?.timer);
+      picking.current = { mark, color, timer: window.setTimeout(keepPicked, 150) };
+      if (partRef.current) tryMarkColors(partRef.current, theme, { ...latest.current.markColors, [mark]: color });
+    },
+    [keepPicked, theme],
+  );
+  // The whole page has them now.
+  useLayoutEffect(() => {
+    if (partRef.current && !picking.current) tryMarkColors(partRef.current, theme, null);
+  }, [settings.markColors, theme]);
+  // Closed before the finger rested: the last color counts.
+  useEffect(() => () => keepPicked(), [keepPicked]);
+
+  const colorOf = (mark: ScoreMark) => (
+    <MarkColorButton mark={mark} own={settings.markColors[mark]} onPick={pick} />
+  );
+  return (
+    <details ref={partRef} className="group rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5">
       <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2.5 text-xs font-semibold [&::-webkit-details-marker]:hidden">
         <span className="flex -space-x-1">
           {DOTS.l}
@@ -284,27 +377,45 @@ function Highlights({ settings, onUpdate }: { settings: AppSettings; onUpdate: (
       </summary>
       <div className="flex flex-col pb-2.5">
         <p className="pb-1 text-[11px] text-[var(--text-muted)]">
-          Colored borders on scores in your library. Each theme has its own colors for them.
+          Colored borders on scores in your library. Each theme has its own colors for them, or pick
+          yours.
         </p>
         <Switch
           icon={DOTS.l}
           label="Last opened"
+          extra={colorOf('l')}
           checked={settings.markLastOpened}
           onChange={(markLastOpened) => set({ markLastOpened })}
         />
         <Switch
           icon={DOTS.f}
           label="Favorites"
+          extra={colorOf('f')}
           checked={settings.markFavorites}
           onChange={(markFavorites) => set({ markFavorites })}
         />
         <Switch
+          extra={colorOf('r')}
           icon={DOTS.r}
           label="Recently played"
           note={settings.recentLimit > 0 ? `Your last ${settings.recentLimit}, as on the shelf` : 'The shelf is off, so none are marked'}
           checked={settings.markRecent}
           onChange={(markRecent) => set({ markRecent })}
         />
+        {Object.keys(settings.markColors).length > 0 && (
+          <div className="flex items-center gap-2 pt-0.5">
+            <p className="min-w-0 flex-1 text-[11px] text-[var(--text-muted)]">
+              Your colors stay on every theme, a little lighter or darker where they would be hard to see.
+            </p>
+            <button
+              type="button"
+              onClick={() => set({ markColors: {} })}
+              className="min-h-8 shrink-0 rounded-full px-3 text-xs font-semibold ring-1 ring-[var(--border-subtle)] ring-inset hover:bg-[var(--bg-elevated)] pointer-coarse:min-h-11"
+            >
+              Use the theme's colors
+            </button>
+          </div>
+        )}
         <div className="mt-1.5 border-t border-[var(--border-subtle)] pt-1.5">
           <Switch
             label="Show them on the overview too"
@@ -454,7 +565,7 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
         </div>
 
         <div ref={scrollRef} className="flex flex-1 flex-col gap-5 overflow-y-auto p-5">
-          <Highlights settings={settings} onUpdate={onUpdateSettings} />
+          <Highlights settings={settings} theme={activeTheme} onUpdate={onUpdateSettings} />
           {(allShown ? sections : sections.slice(0, 2)).map((section) => (
             // Laid out as it comes near. (The padding keeps the chosen one's ring from being cut off.)
             <section

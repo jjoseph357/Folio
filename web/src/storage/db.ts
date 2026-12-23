@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction } from 'idb';
+import { whenCalm } from '../services/calm';
 import { cleanDetails } from '../services/scoreDetails';
 import {
   clampFlipStep,
@@ -17,6 +18,8 @@ export interface CachedPageRecord {
   pageNumber: number;
   width: number;
   height: number;
+  /** How wide the page was drawn before it was shrunk to `width` (missing: `width`). */
+  drawnWidth?: number;
   aspectRatio: number;
   blob: Blob;
   updatedAt: number;
@@ -279,8 +282,10 @@ function copyLater(ids: Iterable<string>): void {
   if (copying || toCopy.size === 0 || typeof window === 'undefined') return;
   copying = true;
   const next = () => {
-    if (typeof requestIdleCallback === 'function') requestIdleCallback(() => void copySome(), { timeout: 5000 });
-    else window.setTimeout(() => void copySome(), 200);
+    void whenCalm(1000).then(() => {
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(() => void copySome(), { timeout: 5000 });
+      else window.setTimeout(() => void copySome(), 200);
+    });
   };
   const copySome = async () => {
     const some = [...toCopy].slice(0, 6);
@@ -842,6 +847,11 @@ export function loadSettings(): AppSettings {
       markRecent: flag('markRecent'),
       markLastOpened: flag('markLastOpened'),
       markOverview: flag('markOverview'),
+      markColors: Object.fromEntries(
+        Object.entries(parsed.markColors ?? {}).filter(
+          ([mark, color]) => /^[lfr]$/.test(mark) && /^#[0-9a-f]{6}$/i.test(String(color)),
+        ),
+      ),
       hideSyncPaused: flag('hideSyncPaused'),
     };
   } catch {

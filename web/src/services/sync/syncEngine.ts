@@ -122,6 +122,8 @@ export interface SyncOptions {
    * since. If the cloud is still at it, there is nothing to do.
    */
   quickCheckRev?: string;
+  /** Waited for before each score, so a sync doesn't stutter what is being scrolled. */
+  pause?: () => Promise<void>;
 }
 
 const FLUSH_EVERY = 25;
@@ -494,6 +496,7 @@ export async function runSync(
   const queue = [...moves];
   const worker = async () => {
     for (;;) {
+      await opts.pause?.();
       if (opts.signal?.aborted) return;
       const item = queue.shift();
       if (!item) return;

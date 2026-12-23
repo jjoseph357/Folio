@@ -30,9 +30,10 @@ import {
   ensureScoreLoaded,
   getCachedPdfBytes,
   landingPagesFor,
+  pageRoom,
+  readerStage,
   releasePinnedScore,
 } from '../engine/enginePool';
-import { setReaderPagesOnScreen } from '../engine/pdfRenderer';
 import {
   computePrefetchPlan,
   resolveJump,
@@ -459,10 +460,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   }, [score.id]);
 
   // Viewport measurements (initialized from actual window size so Frame 1 has zero double-render)
-  const [stageSize, setStageSize] = useState(() => ({
-    width: Math.max(320, window.innerWidth || 1024),
-    height: Math.max(320, (window.innerHeight || 768) - 52),
-  }));
+  const [stageSize, setStageSize] = useState(readerStage);
 
   useEffect(() => {
     let cancelled = false;
@@ -731,27 +729,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   }, []);
 
   const visibleCount = Math.max(1, spread.slots.length);
-  // Before the pages draw: they size their pictures by how many share the screen.
-  setReaderPagesOnScreen(visibleCount);
   // One PDF.js worker per page on screen, so 2, 3 or 4 pages sharpen as fast as one.
   useLayoutEffect(() => {
     engine.setParallelPages(visibleCount);
   }, [engine, visibleCount]);
   useLayoutEffect(() => () => engine.setParallelPages(1), [engine]);
-  const gapPx = 0;
-  const padX = focusMode ? 8 : visibleCount > 1 ? 16 : 24;
-  const padY = focusMode ? 12 : 132;
-  const availW = Math.max(240, stageSize.width - padX * 2);
-  const availH = Math.max(240, stageSize.height - padY);
-
-  const pageTargetW =
-    safeLayout.orientation === 'horizontal'
-      ? Math.floor((availW - gapPx * (visibleCount - 1)) / visibleCount)
-      : availW;
-  const pageMaxH =
-    safeLayout.orientation === 'vertical'
-      ? Math.floor((availH - gapPx * (visibleCount - 1)) / visibleCount)
-      : availH;
+  const { width: pageTargetW, maxHeight: pageMaxH } = pageRoom(
+    stageSize,
+    visibleCount,
+    safeLayout.orientation,
+    focusMode,
+  );
 
   // Rust-computed priority prefetch plan (35ms debounce: instant for small PDFs, coalesces rapid taps on huge PDFs!)
   useEffect(() => {
@@ -766,8 +754,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       engine.schedulePrefetch(
         plan.pagesByPriority,
         plan.keepAlive,
-        pageTargetW,
-        pageMaxH,
+        { width: pageTargetW, maxHeight: pageMaxH },
         visibleCount,
       );
       // Where the score will open next time: kept on disk so that open is instant.

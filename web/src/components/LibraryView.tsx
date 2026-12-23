@@ -27,6 +27,7 @@ import {
   Minus,
   MoreHorizontal,
   Palette,
+  Pencil,
   Plus,
   Search,
   Share2,
@@ -45,9 +46,10 @@ import type {
   ScoreRecord,
 } from '../types/score';
 import { getThemeLabel, type ThemeId } from '../themes/themes';
-import { lastOpenedScoreId, marksOf, openedMarks, shelfMarks, type ScoreMark } from '../services/scoreMarks';
+import { coloringMarks, lastOpenedScoreId, marksOf, openedMarks, shelfMarks } from '../services/scoreMarks';
 import { SyncPausedDot } from './LibrarySyncCard';
 import { AnnotatedThumbnail } from './AnnotatedThumbnail';
+import { LabelModal, type LibraryLabel } from './LabelModal';
 import { InstallAppBanner } from './InstallAppBanner';
 import { LibraryOverview, type OverviewItem, type OverviewRecent } from './LibraryOverview';
 import { LibraryCoveredContext } from './libraryCover';
@@ -146,6 +148,10 @@ interface LibraryViewProps {
   availableTags: string[];
   onCreatePlaylist: (name: string) => Promise<string>;
   onDeletePlaylist: (id: string) => Promise<void>;
+  /** Returns the playlist's id: another one's when it joined that one. */
+  onRenamePlaylist: (id: string, name: string) => string;
+  /** Without a new name the tag goes. Returns the name it has now. */
+  onRenameTag: (tag: string, name: string | null) => string | null;
   onToggleScoreInPlaylist: (score: ScoreRecord, playlistId: string) => void;
   onOpenImport: () => void;
   onOpenImslp: () => void;
@@ -602,14 +608,16 @@ interface ScoreCardProps {
 const BAR_BUTTON =
   'inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium hover:bg-[var(--bg-elevated)] disabled:opacity-35 pointer-coarse:h-11 pointer-coarse:px-3.5 pointer-coarse:text-sm';
 
-/** A marked card's border: one pixel outside the plain one, so nothing moves. */
-const MARK_BORDER: Record<ScoreMark, string> = {
-  l: 'border-[var(--last-opened)] ring-1 ring-[var(--last-opened)]',
-  f: 'border-[var(--favorite)] ring-1 ring-[var(--favorite)]',
-  r: 'border-[var(--recent)] ring-1 ring-[var(--recent)]',
+/** A button in a playlist's or a tag's chip: a finger can hit it above and below the chip too. */
+const LABEL_BUTTON =
+  'relative inline-flex touch-manipulation items-center justify-center gap-1.5 select-none [-webkit-touch-callout:none] after:absolute after:inset-x-0 after:-inset-y-3';
+
+/** A card's border: the colors of its marks (index.css), or the plain one. */
+const markBorder = (marks: string) => {
+  if (!marks) return 'border-[var(--border-subtle)]';
+  const [first, second] = coloringMarks(marks);
+  return `score-mark score-mark-${first}${second ? ` score-mark-two score-mark-and-${second}` : ''}`;
 };
-const markBorder = (marks: string) =>
-  marks ? MARK_BORDER[marks[0] as ScoreMark] : 'border-[var(--border-subtle)]';
 
 /** Says in words or a shape what the border says in color: last opened, or recently played. */
 function OpenedChip({ marks }: { marks: string }) {
@@ -1038,6 +1046,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   availableTags,
   onCreatePlaylist,
   onDeletePlaylist,
+  onRenamePlaylist,
+  onRenameTag,
   onToggleScoreInPlaylist,
   onOpenImport,
   onOpenImslp,
@@ -1231,14 +1241,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   // results arrive.
   const searching = listQuery.trim() !== '';
   const wasSearchingRef = useRef(searching);
+  const headerRef = useRef<HTMLElement | null>(null);
+  /** The box the library scrolls in, under the header (services/libraryScroll.ts). */
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     const started = searching && !wasSearchingRef.current;
     wasSearchingRef.current = searching;
     // Starting a search from further down the library: back to the top, where the first
     // matches are, just under the header. Not while a score covers the library.
-    if (started && !covered && window.scrollY > 0) window.scrollTo(0, 0);
+    if (started && !covered) scrollRef.current?.scrollTo(0, 0);
   }, [searching, covered]);
-  const headerRef = useRef<HTMLElement | null>(null);
   const stickyBarRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -1261,6 +1273,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       const h = header.offsetHeight;
       setHeaderHeight(h);
       setTopInset(h + (bar?.offsetHeight ?? 0));
+      // The overview map stands beside the scrollbar, where there is one.
+      const scroller = scrollRef.current;
+      if (scroller)
+        rootRef.current?.style.setProperty('--library-scrollbar', `${scroller.offsetWidth - scroller.clientWidth}px`);
     };
     update();
     const ro = new ResizeObserver(update);
@@ -1269,14 +1285,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return () => ro.disconnect();
   }, [scores.length > 0, covered]);
 
-  // The top bars stay put with position: fixed rather than sticky. Safari on iPad works out
-  // whether a sticky bar is on screen from where it would sit unstuck; in a fast swipe far from
-  // the top it can briefly decide the bar is off screen and drop its picture, so the bars blink
-  // out. A fixed bar is always on screen to it. The header is fixed all the time. The Select /
-  // sort bar sits below the recently played shelf, so near the top it stays sticky (scrolling
-  // up to its place and away from it); once its place is a screen and a half above the window it
-  // turns fixed, in the very spot where it was stuck, so the switch doesn't show, and a
-  // placeholder keeps its room in the page.
+  // The arrow keys, Space, Page Up/Down, Home and End scroll the library, as they would a page:
+  // with nothing else focused, the box that scrolls gets them.
+  useEffect(() => {
+    if (covered) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (document.activeElement !== document.body || document.querySelector('dialog[open]')) return;
+      if (/^(Arrow(Up|Down)|Page(Up|Down)|Home|End| )$/.test(e.key)) scrollRef.current?.focus({ preventScroll: true });
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [covered]);
+
+  // The header is outside the box that scrolls, so nothing can take it off the screen. The
+  // Select / sort bar sits below the recently played shelf, so near the top it is sticky
+  // (scrolling up to its place and away from it). But Safari on iPad works out whether a sticky
+  // bar is on screen from where it would sit unstuck, and in a fast swipe far from the top it can
+  // briefly drop its picture. So once its place is a screen and a half above, it turns fixed, in
+  // the very spot where it was stuck: the switch doesn't show, and a placeholder keeps its room.
   useEffect(() => {
     if (covered) return;
     const slot = barSlotRef.current;
@@ -1304,7 +1330,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           place();
         }
       },
-      { rootMargin: '150% 0px 0px 0px' },
+      { root: scrollRef.current, rootMargin: '150% 0px 0px 0px' },
     );
     io.observe(slot);
     const onResize = () => {
@@ -1328,11 +1354,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   useLayoutEffect(() => {
     if (covered) return;
     const root = rootRef.current;
+    const scroller = scrollRef.current;
     const memory = savedLibraryScroll;
     let stop = () => {};
     // Until the page has settled, leaving keeps the spot we were putting back.
     let settling = false;
-    if (root && memory && memory.y > 0) {
+    if (root && scroller && memory && memory.y > 0) {
       settling = true;
       const candidates = memory.anchors.filter((a) => a.id !== lastOpenedFromLibrary);
       if (candidates.length === 0) candidates.push(...memory.anchors);
@@ -1344,7 +1371,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         return null;
       };
       // Where this put the page, to tell its own scrolling from the person's.
-      let placedY = window.scrollY;
+      let placedY = scroller.scrollTop;
       // Line the card up again whenever the page around it settles: cards above it get
       // their real height as they come into view, and the list may be reloaded.
       // When the page last changed around the card, to tell when it has settled.
@@ -1354,18 +1381,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         changedAt = performance.now();
         const anchor = findAnchor();
         if (!anchor) {
-          if (Math.abs(window.scrollY - memory.y) > 1) window.scrollTo(0, memory.y);
+          if (Math.abs(scroller.scrollTop - memory.y) > 1) scroller.scrollTop = memory.y;
         } else {
           const delta = anchor.el.getBoundingClientRect().top - anchor.top;
-          if (Math.abs(delta) > 0.5) window.scrollTo(0, window.scrollY + delta);
+          if (Math.abs(delta) > 0.5) scroller.scrollTop += delta;
         }
-        placedY = window.scrollY;
+        placedY = scroller.scrollTop;
       };
       // A scroll nobody asked for is the browser's own, and it's undone on the next frame.
-      // Safari moves the page by itself as it comes back: it holds the scroll inside the
-      // short page the score left until it learns the library's height, and leaving
-      // fullscreen or the toolbars resizing move it again. Those used to end the restore
-      // and leave the library wherever Safari put it. Only a touch, wheel, click or key
+      // Leaving fullscreen or the toolbars resizing can move it. Those used to end the
+      // restore and leave the library wherever Safari put it. Only a touch, wheel, click or key
       // (below) hands the page back. A scrollbar drag sends none of those, so a page that
       // keeps moving after several corrections is someone scrolling it: let it go.
       let frame = 0;
@@ -1378,7 +1403,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         });
       };
       const onScroll = () => {
-        if (Math.abs(window.scrollY - placedY) <= 2) return;
+        if (Math.abs(scroller.scrollTop - placedY) <= 2) return;
         if (++corrections > 6) stop();
         else applySoon();
       };
@@ -1401,14 +1426,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         else timer = window.setTimeout(check, 500);
       };
       timer = window.setTimeout(check, 3000);
-      window.addEventListener('scroll', onScroll, { passive: true });
+      scroller.addEventListener('scroll', onScroll, { passive: true });
       moves.forEach((t) => window.addEventListener(t, applySoon));
       stop = () => {
         settling = false;
         ro.disconnect();
         window.clearTimeout(timer);
         cancelAnimationFrame(frame);
-        window.removeEventListener('scroll', onScroll);
+        scroller.removeEventListener('scroll', onScroll);
         moves.forEach((t) => window.removeEventListener(t, applySoon));
         events.forEach((t) => window.removeEventListener(t, stop, true));
         restoreScrollRef.current = null;
@@ -1432,7 +1457,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           if (anchors.length >= 24) break;
         }
       }
-      savedLibraryScroll = { y: window.scrollY, anchors };
+      savedLibraryScroll = { y: scroller?.scrollTop ?? 0, anchors };
     };
   }, [covered]);
 
@@ -1514,6 +1539,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   useEffect(() => {
     if (selectedTag && !activeTag) setSelectedTag(null);
   }, [selectedTag, activeTag]);
+
+  const tagLabel = (tag: string): LibraryLabel => ({
+    kind: 'tag',
+    id: tag.toLowerCase(),
+    name: tag,
+    count: allTags.find((t) => t.tag.toLowerCase() === tag.toLowerCase())?.count ?? 0,
+  });
 
   // Searchable text per score, worked out on the first search rather than on every
   // keystroke (and not at all while the library opens).
@@ -1849,10 +1881,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         }
       });
     };
-    window.addEventListener('scroll', onScroll, { passive: true });
+    const scroller = scrollRef.current;
+    scroller?.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('resize', onScroll);
     return () => {
-      window.removeEventListener('scroll', onScroll);
+      scroller?.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', onScroll);
       if (frame) cancelAnimationFrame(frame);
       if (calm) clearTimeout(calm);
@@ -2074,6 +2107,46 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   };
 
+  // The playlist or tag being renamed. Its chip opens it by its pencil, a right-click or a hold.
+  const [editingLabel, setEditingLabel] = useState<LibraryLabel | null>(null);
+  const chipProps = (label: LibraryLabel, choose: () => void) => ({
+    ...longPressProps({
+      onLongPress: () => setEditingLabel(label),
+      onOptions: () => setEditingLabel(label),
+    }),
+    onClick: () => {
+      if (cardLongPressFiredRef.current) cardLongPressFiredRef.current = false;
+      else choose();
+    },
+  });
+  // A chip just chosen grows its pencil: the row moves along if that is past the edge.
+  const chosen = useRef({ collection, activeTag });
+  useEffect(() => {
+    const was = chosen.current;
+    chosen.current = { collection, activeTag };
+    if (was.collection === collection && was.activeTag === activeTag) return;
+    for (const chip of rootRef.current?.querySelectorAll('[data-chosen-label]') ?? []) {
+      chip.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [collection, activeTag]);
+  const renameLabel = (label: LibraryLabel, name: string) => {
+    if (label.kind === 'playlist') {
+      const id = onRenamePlaylist(label.id, name);
+      if (collection === label.id) setCollection(id);
+    } else {
+      const tag = onRenameTag(label.name, name);
+      if (activeTag?.toLowerCase() === label.name.toLowerCase()) setSelectedTag(tag);
+    }
+  };
+  const deleteLabel = (label: LibraryLabel) => {
+    if (label.kind === 'playlist') {
+      if (collection === label.id) setCollection('all');
+      void onDeletePlaylist(label.id);
+    } else {
+      onRenameTag(label.name, null);
+    }
+  };
+
   const handleAddPlaylist = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = newPlaylistName.trim();
@@ -2195,20 +2268,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       // Set from the first frame: the cards' guessed height has to be right before
       // anything measures them, or the spot we come back to lands short.
       style={savedCardHeight ? ({ '--score-card-h': savedCardHeight } as React.CSSProperties) : undefined}
-      className="folio-library relative flex min-h-full flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+      className="folio-library relative flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
     >
       {/* The drawing of a scenic theme (themes/themeScene.ts); not there with the others. */}
       <div aria-hidden className="folio-scene" />
 
       {/* Compact single-row header */}
-      <header ref={headerRef} inert={covered} className="safe-pt fixed inset-x-0 top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+      <header ref={headerRef} inert={covered} className="safe-pt relative z-30 shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
         <div className="relative flex h-15 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
-        <div className="flex shrink-0 items-center gap-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm">
-            <FileMusic className="h-4 w-4" />
-          </div>
+        {/* The header doesn't scroll, so tapping the iPad's status bar no longer goes to the top. */}
+        <button
+          type="button"
+          onClick={() => scrollRef.current?.scrollTo(0, 0)}
+          aria-label="Folio: back to the top"
+          title="Back to the top"
+          className="flex min-h-11 min-w-8 shrink-0 touch-manipulation items-center gap-2"
+        >
+          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm">
+            <FileMusic className="h-4 w-4" aria-hidden />
+          </span>
           <span className="hidden text-base font-semibold tracking-tight sm:inline">Folio</span>
-        </div>
+        </button>
 
         <div className="flex flex-1 justify-end sm:hidden">
           <button
@@ -2379,11 +2459,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
         </div>
       </header>
-      {/* The header's room in the page (it is fixed, above): the same safe area, row and border. */}
-      <div aria-hidden className="safe-pt shrink-0 border-b border-transparent">
-        <div className="h-15" />
-      </div>
-
       {/* Non-blocking status toast */}
       {toastMessage && !selectMode && (
         <div role="status" className="library-float fixed right-4 bottom-20 z-50 rounded-full bg-[var(--bg-surface)] px-4 py-2 text-xs font-semibold shadow-xl ring-1 ring-[var(--accent)]/40">
@@ -2391,8 +2466,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
       )}
 
+      {/* Everything under the header scrolls in here, not the page (services/libraryScroll.ts).
+          It can take the focus, so the arrow keys, Space and Page Down scroll it. */}
+      <div
+        ref={scrollRef}
+        tabIndex={-1}
+        className="library-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain outline-none [scrollbar-gutter:stable]"
+      >
       <main
-        className={`mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 pb-24 sm:px-6 ${
+        className={`mx-auto flex min-h-full w-full max-w-7xl flex-col gap-6 px-4 py-6 pb-24 sm:px-6 ${
           railRoom ? 'sm:pr-[72px]' : ''
         }`}
       >
@@ -2527,10 +2609,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     marginLeft: 0,
                     marginRight: 0,
                   }
-                : { top: headerHeight }
+                : { top: 0 }
             }
           >
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]">
+            {/* As tall as the bar, so a finger has all of it to hit a chip (LABEL_BUTTON). */}
+            <div className="-my-2 flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-2 [scrollbar-width:none]">
               <button
                 type="button"
                 onClick={() => setCollection('all')}
@@ -2559,9 +2642,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {playlists.map((pl) => {
                 const active = collection === pl.id;
                 const count = scores.filter((s) => s.playlistIds.includes(pl.id)).length;
+                const label: LibraryLabel = { kind: 'playlist', id: pl.id, name: pl.name, count };
                 return (
                   <span
                     key={pl.id}
+                    data-chosen-label={active || undefined}
                     className={`inline-flex shrink-0 items-center rounded-full text-xs font-semibold transition-colors ${
                       active
                         ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
@@ -2570,24 +2655,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   >
                     <button
                       type="button"
-                      onClick={() => setCollection(pl.id)}
-                      className="inline-flex items-center gap-1.5 py-1.5 pr-1.5 pl-3"
+                      {...chipProps(label, () => setCollection(pl.id))}
+                      aria-pressed={active}
+                      title={`Show ${pl.name}. Hold or right-click to rename it.`}
+                      className={`${LABEL_BUTTON} py-1.5 pl-3 ${active ? 'pr-1' : 'pr-3'}`}
                     >
                       <ListMusic className="h-3 w-3" />
                       {pl.name} ({count})
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (collection === pl.id) setCollection('all');
-                        onDeletePlaylist(pl.id);
-                      }}
-                      title={`Delete playlist ${pl.name}`}
-                      aria-label={`Delete playlist ${pl.name}`}
-                      className="mr-1.5 rounded-full p-0.5 opacity-60 hover:opacity-100"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
+                    {active && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingLabel(label)}
+                        title="Rename or delete this playlist"
+                        aria-label={`Rename or delete the playlist ${pl.name}`}
+                        className={`${LABEL_BUTTON} self-stretch pr-3 pl-1.5 pointer-coarse:min-w-11`}
+                      >
+                        <Pencil className="h-3 w-3" aria-hidden />
+                      </button>
+                    )}
                   </span>
                 );
               })}
@@ -2711,19 +2797,30 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <div
               role="group"
               aria-label="Filter by tag"
-              className="library-part on-scene -mt-4 flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin]"
+              className="library-part on-scene -mt-4 flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin] pointer-coarse:-mt-6 pointer-coarse:-mb-2 pointer-coarse:py-2"
             >
               <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden />
               {activeTag && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedTag(null)}
-                  title="Show all tags again"
-                  aria-pressed
-                  className="inline-flex max-w-48 shrink-0 items-center gap-1 rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-fg)]"
-                >
-                  <span className="truncate">{activeTag}</span> <X className="h-3 w-3 shrink-0" />
-                </button>
+                <span data-chosen-label className="inline-flex shrink-0 items-center rounded-full bg-[var(--accent)] text-[11px] font-semibold text-[var(--accent-fg)]">
+                  <button
+                    type="button"
+                    {...chipProps(tagLabel(activeTag), () => setSelectedTag(null))}
+                    title="Show all tags again"
+                    aria-pressed
+                    className={`${LABEL_BUTTON} max-w-48 py-0.5 pr-1 pl-2.5`}
+                  >
+                    <span className="truncate">{activeTag}</span> <X className="h-3 w-3 shrink-0" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingLabel(tagLabel(activeTag))}
+                    title="Rename or delete this tag"
+                    aria-label={`Rename or delete the tag ${activeTag}`}
+                    className={`${LABEL_BUTTON} self-stretch pr-2.5 pl-1 pointer-coarse:min-w-11`}
+                  >
+                    <Pencil className="h-3 w-3" aria-hidden />
+                  </button>
+                </span>
               )}
               {allTags
                 .filter((t) => t.tag !== activeTag)
@@ -2731,9 +2828,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <button
                     key={tag}
                     type="button"
-                    onClick={() => setSelectedTag(tag)}
-                    title={`Show the ${count} ${count === 1 ? 'score' : 'scores'} tagged ${tag}`}
-                    className="inline-flex max-w-48 shrink-0 items-center gap-1 rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]"
+                    {...chipProps(tagLabel(tag), () => setSelectedTag(tag))}
+                    title={`Show the ${count} ${count === 1 ? 'score' : 'scores'} tagged ${tag}. Hold or right-click to rename it.`}
+                    className="relative inline-flex max-w-48 shrink-0 touch-manipulation items-center gap-1 rounded-full select-none after:absolute after:inset-x-0 after:-inset-y-3 bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]"
                   >
                     <span className="truncate">{tag}</span>
                     <span className="tabular-nums opacity-60">{count}</span>
@@ -2835,6 +2932,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </a>
         </footer>
       </main>
+      </div>
 
       {filtered.length > 0 && (
         <LibraryOverview
@@ -2843,6 +2941,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           items={overviewItems}
           recents={overviewRecents}
           recentsRef={recentRowRef}
+          scrollRef={scrollRef}
           gridRef={gridRef}
           topInset={topInset}
           bottomInset={selectMode ? selBarH + 24 : 0}
@@ -3173,6 +3272,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
         )}
       </dialog>
+
+      <LabelModal
+        label={editingLabel}
+        all={
+          editingLabel?.kind === 'playlist'
+            ? playlists
+            : availableTags.map((tag) => ({ id: tag.toLowerCase(), name: tag }))
+        }
+        onRename={renameLabel}
+        onDelete={deleteLabel}
+        onClose={() => setEditingLabel(null)}
+      />
 
       {/* Drag & drop overlay */}
       {dragging && (

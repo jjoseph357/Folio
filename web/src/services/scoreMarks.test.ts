@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lastOpenedScoreId, marksOf, openedMarks } from './scoreMarks';
+import { coloringMarks, lastOpenedScoreId, marksOf, openedMarks } from './scoreMarks';
 
 const score = (id: string, addedAt: number, lastOpenedAt: number) => ({ id, addedAt, lastOpenedAt });
 
@@ -24,6 +24,10 @@ describe('marks', () => {
     expect(marksOf(opened.get('b'), false)).toBe('r');
     expect(marksOf(opened.get('c'), true)).toBe('f');
     expect(marksOf(opened.get('c'), false)).toBe('');
+  });
+
+  it('colors a score with one or two of them, and never the last opened with recent', () => {
+    expect(['', 'f', 'r', 'fr', 'l', 'lr', 'lf', 'lfr'].map(coloringMarks)).toEqual(['', 'f', 'r', 'fr', 'l', 'l', 'lf', 'lf']);
   });
 
   it('still marks the last opened with the shelf off', () => {

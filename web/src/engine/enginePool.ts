@@ -1,7 +1,8 @@
 import { getScorePdf, savedPageKeys } from '../storage/db';
+import { whenCalm } from '../services/calm';
 import { clampFlipStep, type LayoutConfig, type ScoreRecord } from '../types/score';
 import { stepForward, visibleSpread } from '../wasm/engine';
-import { computeFitCssWidth, PdfRenderEngine } from './pdfRenderer';
+import { PdfRenderEngine, type PageRoom } from './pdfRenderer';
 
 interface PoolEntry {
   scoreId: string;
@@ -69,10 +70,7 @@ function getOrCreateEntry(scoreId: string): PoolEntry {
  */
 export function acquireScoreEngine(scoreId: string): PdfRenderEngine {
   pinnedScoreId = scoreId;
-  const { engine } = getOrCreateEntry(scoreId);
-  // From here on the reader says how many pages share the screen.
-  engine.drawForPagesOnScreen(null);
-  return engine;
+  return getOrCreateEntry(scoreId).engine;
 }
 
 export function releasePinnedScore(scoreId: string): void {
@@ -123,26 +121,46 @@ export async function ensureScoreLoaded(scoreId: string): Promise<{
   return { engine: entry.engine, pdfBytes: bytes };
 }
 
+let stage: { width: number; height: number; screen: string } | null = null;
+
+/** The room the reader has for pages on this screen, before it is there to be measured. */
+export function readerStage(): { width: number; height: number } {
+  const screen = `${window.innerWidth}x${window.innerHeight}`;
+  if (stage?.screen !== screen) {
+    // The status bar of an installed iPad app ("24px", or "calc(24px + 26px)").
+    const top =
+      typeof getComputedStyle === 'function'
+        ? getComputedStyle(document.documentElement).getPropertyValue('--safe-top')
+        : '';
+    const safeTop = (top.match(/[\d.]+(?=px)/g) ?? []).reduce((sum, px) => sum + Number(px), 0);
+    stage = {
+      screen,
+      width: Math.max(320, window.innerWidth || 1024),
+      height: Math.max(320, Math.floor((window.innerHeight || 768) - 52 - safeTop)),
+    };
+  }
+  return stage;
+}
+
 /**
- * Estimates the exact page fitted CSS width for the current viewport so pre-warmed
- * pages hit the exact same cache key when ReaderView opens.
+ * The space each page gets on the reader's stage. The reader lays its pages out by this, and
+ * pages drawn before it opens are drawn by it, so they are the right size to the pixel.
  */
-function estimateStageFitWidth(score: ScoreRecord, visibleCount: number): number {
-  const vw = Math.max(320, window.innerWidth || 1024);
-  const vh = Math.max(320, (window.innerHeight || 768) - 52);
-  const availW = Math.max(240, vw - 48);
-  const availH = Math.max(240, vh - 132);
-  const gapPx = 14;
-  const count = Math.max(1, visibleCount);
-  const targetW =
-    score.layout.orientation === 'horizontal'
-      ? Math.floor((availW - gapPx * (count - 1)) / count)
-      : availW;
-  const maxH =
-    score.layout.orientation === 'vertical'
-      ? Math.floor((availH - gapPx * (count - 1)) / count)
-      : availH;
-  return computeFitCssWidth(targetW, maxH, 612 / 792);
+export function pageRoom(
+  stageSize: { width: number; height: number },
+  pagesOnScreen: number,
+  orientation: LayoutConfig['orientation'],
+  fullScreen: boolean,
+): PageRoom {
+  const count = Math.max(1, pagesOnScreen);
+  const padX = fullScreen ? 8 : count > 1 ? 16 : 24;
+  const padY = fullScreen ? 12 : 132;
+  const width = Math.max(240, stageSize.width - padX * 2);
+  const height = Math.max(240, stageSize.height - padY);
+  return {
+    width: orientation === 'horizontal' ? Math.floor(width / count) : width,
+    maxHeight: orientation === 'vertical' ? Math.floor(height / count) : height,
+  };
 }
 
 /**
@@ -169,10 +187,8 @@ export function warmScore(score: ScoreRecord, renderIfUncached = true): void {
   };
   const spread = visibleSpread(score.pageCount, safeLayout, score.lastCursor);
   const landingPages = [...new Set(spread.slots.map((s) => s.pageNumber))];
-  const fitW = estimateStageFitWidth(score, landingPages.length);
+  const room = pageRoom(readerStage(), landingPages.length, score.layout.orientation, false);
 
-  // At the size the reader will ask for: it isn't open yet to say how many pages it shows.
-  if (pinnedScoreId !== score.id) entry.engine.drawForPagesOnScreen(spread.slots.length);
   // Read by as many drawing workers as pages will be on screen, so they draw side by side.
   entry.engine.setParallelPages(landingPages.length);
   // Step 1: Instant disk-cache hydration (~3-8ms, zero PDF.js parsing needed)
@@ -184,7 +200,7 @@ export function warmScore(score: ScoreRecord, renderIfUncached = true): void {
     ensureScoreLoaded(score.id)
       .then(({ engine }) =>
         Promise.all(
-          landingPages.map((p) => engine.renderPage(p, fitW).catch(() => undefined)),
+          landingPages.map((p) => engine.renderPage(p, room).catch(() => undefined)),
         ),
       )
       .catch(() => undefined);
@@ -292,6 +308,8 @@ export function prepareOpeningPages(
         const goOn = () => !stopped && !job.dropped && !job.handedOver;
         try {
           await idlePause(near().has(score.id));
+          // Reading a big PDF and drawing it takes from the device what a smooth swipe needs.
+          await whenCalm();
           if (!goOn() || document.hidden) continue;
           const bytes = await getScorePdf(score.id).catch(() => null);
           if (!bytes || !goOn() || pool.has(score.id)) continue;
@@ -300,9 +318,8 @@ export function prepareOpeningPages(
             flipStep: clampFlipStep(score.layout.pagesPerView, score.layout.flipStep),
           };
           const shown = visibleSpread(score.pageCount, safeLayout, score.lastCursor).slots.map((s) => s.pageNumber);
-          const fitW = estimateStageFitWidth(score, new Set(shown).size);
+          const room = pageRoom(readerStage(), new Set(shown).size, score.layout.orientation, false);
           const engine = new PdfRenderEngine(score.id);
-          engine.drawForPagesOnScreen(shown.length);
           // Waits behind every page the reader wants, in the shared drawing workers.
           engine.background = true;
           job.engine = engine;
@@ -312,7 +329,7 @@ export function prepareOpeningPages(
             bytes,
             handOver: () => {
               job.handedOver = true;
-              engine.takeOverForReader(shown, fitW);
+              engine.takeOverForReader(shown, room);
             },
           };
           await engine.ensureLoaded(bytes);
@@ -323,10 +340,13 @@ export function prepareOpeningPages(
           await Promise.all(
             Array.from({ length: Math.min(SAVE_PAGES_AT_ONCE, left.length) }, async () => {
               for (let p = left.shift(); p !== undefined && goOn(); p = left.shift()) {
-                await engine.renderPage(p, fitW, 'prefetch');
+                await whenCalm();
+                if (!goOn()) return;
+                await engine.renderPage(p, room, 'prefetch');
               }
             }),
           );
+          await whenCalm();
           if (goOn()) await engine.saveLandingPages();
         } catch {
           // Left for the reader to draw when the score is opened, or for later

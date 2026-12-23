@@ -3,7 +3,7 @@ import type { ScoreRecord } from '../types/score';
 /**
  * What a score's card and its tile on the overview are marked with. Letters, the most telling
  * first, so a card's marks are one plain string: 'l' the last opened score, 'f' a favorite,
- * 'r' one of those on the Recently Played shelf. The first one gives the border its color.
+ * 'r' one of those on the Recently Played shelf. Up to two of them color it (coloringMarks).
  */
 export type ScoreMark = 'l' | 'f' | 'r';
 
@@ -19,6 +19,14 @@ export const MARK_VAR: Record<ScoreMark, string> = {
   f: '--favorite',
   r: '--recent',
 };
+
+/**
+ * The one or two marks that color a score, split corner to corner when there are two. The last
+ * opened is always recent as well, so that says nothing more.
+ */
+export function coloringMarks(marks: string): string {
+  return (marks[0] === 'l' ? marks.replace('r', '') : marks).slice(0, 2);
+}
 
 /** The score opened last on any of your devices. Importing one sets the date too, but isn't it. */
 export function lastOpenedScoreId(

@@ -27,23 +27,56 @@ export function computeClampedPixelSize(
   return { width, height };
 }
 
+/** Below this width, a page is drawn twice as large and halved: see readerPicture. */
+const FINE_BELOW_PX = 1100;
+
+export interface PictureSize {
+  /** The finished picture, in the screen's own pixels. */
+  width: number;
+  height: number;
+  /** How wide the page is drawn before it is shrunk to `width` (1 or 2 times it). */
+  drawnWidth: number;
+  /** The page's size on the screen: exactly the picture's pixels. */
+  cssWidth: number;
+  cssHeight: number;
+}
+
 /**
- * Reader page size for a screen of `devicePixelRatio` showing `pagesOnScreen` pages:
- * - Supersamples 1x desktop monitors to 2x (matching the ink renderer), and never draws
- *   below the screen's own resolution at any zoom
- * - Draws at least 1360px of page width per screen, for fine 0.5pt staff lines and lyrics.
- *   Pages side by side share it by area (4 pages: 680px each), so a screen of 2, 3 or 4
- *   pages is as much drawing as a screen of one and opens as fast
- * - Stays strictly within the 12 MP iOS/iPadOS canvas ceiling
+ * The picture of a reader page `cssWidth` wide on a screen of `devicePixelRatio`:
+ * - Exactly as many pixels as the page takes on the screen, so nothing resizes it on its way
+ *   there. (1x desktop screens get 2 for 1, matching the ink.) A picture of any other size is
+ *   resized by the browser in a hurry, which leaves slurs jagged and staff lines uneven.
+ * - A small page (two or more side by side on an iPad) is drawn at twice that size and halved:
+ *   every pixel is then the average of four, and thin curves come out smooth.
+ * - Stays within the 12 MP an iPad canvas can hold.
  */
-export function readerPixelSize(
-  cssWidth: number,
-  aspectRatio: number,
-  devicePixelRatio: number,
-  pagesOnScreen: number,
-): { width: number; height: number } {
-  const effectiveDpr = Math.max(devicePixelRatio || 1, 2);
-  const floorPx = 1360 / Math.sqrt(Math.max(1, pagesOnScreen));
-  const targetCss = Math.max(cssWidth, floorPx / effectiveDpr);
-  return computeClampedPixelSize(targetCss, aspectRatio, effectiveDpr, 3800, 12_000_000);
+export function readerPicture(cssWidth: number, aspectRatio: number, devicePixelRatio: number): PictureSize {
+  const dpr = devicePixelRatio > 1 ? devicePixelRatio : 2;
+  let { width, height } = computeClampedPixelSize(cssWidth, aspectRatio, dpr);
+  let cssHeight = cssWidth / Math.max(0.2, aspectRatio);
+  if (Math.abs(width - cssWidth * dpr) < 1) {
+    // Whole CSS pixels where the screen has a whole number of its own in each, so a page
+    // centered on the screen starts on a pixel too.
+    const step = Number.isInteger(dpr) ? dpr : 1;
+    width = Math.round((cssWidth * dpr) / step) * step;
+    height = Math.max(step, Math.round((cssHeight * dpr) / step) * step);
+    cssWidth = width / dpr;
+    cssHeight = height / dpr;
+  }
+  const fine = devicePixelRatio > 1 && width < FINE_BELOW_PX && width * height * 4 <= 12_000_000;
+  return { width, height, drawnWidth: fine ? width * 2 : width, cssWidth, cssHeight };
+}
+
+/** Whether a picture there already is does for one of this size (or it is drawn again). */
+export function isSharpFor(have: { width: number; drawnWidth: number }, want: PictureSize): boolean {
+  return have.width >= want.width * 0.97 && have.drawnWidth >= want.drawnWidth * 0.8;
+}
+
+/** The width a page fits in a space, by its shape. */
+export function computeFitCssWidth(
+  targetCssWidth: number,
+  maxCssHeight: number,
+  aspectRatio = 612 / 792,
+): number {
+  return Math.max(180, Math.min(targetCssWidth, maxCssHeight * Math.max(0.2, aspectRatio)));
 }

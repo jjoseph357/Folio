@@ -12,6 +12,7 @@ export interface DrawnPicture {
   bitmap: ImageBitmap;
   width: number;
   height: number;
+  drawnWidth: number;
   aspectRatio: number;
 }
 
@@ -292,7 +293,8 @@ export function drawInWorker(doc: string, page: number, size: DrawSize, priority
       message: () => ({ msg: { t: 'draw', req, doc, page, size }, transfer: [] }),
       settle: (msg) => {
         if (msg.t === 'drawn') {
-          resolve({ bitmap: msg.bitmap, width: msg.width, height: msg.height, aspectRatio: msg.aspectRatio });
+          const { bitmap, width, height, drawnWidth, aspectRatio } = msg;
+          resolve({ bitmap, width, height, drawnWidth, aspectRatio });
         } else if (msg.t === 'failed') {
           reject(msg.cancelled ? cancelError() : new Error(msg.message));
         }

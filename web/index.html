@@ -68,8 +68,7 @@
           var el = document.createElement('div');
           el.id = 'start-picture';
           el.setAttribute('aria-hidden', 'true');
-          // As wide as the library was beside its scrollbar; the transform makes the bars fixed
-          // to the window keep to that width too.
+          // As wide as the library was; the transform keeps what is fixed to the window in it.
           el.style.cssText = 'position:fixed;top:0;bottom:0;left:0;overflow:hidden;z-index:60;touch-action:none;transform:translateZ(0);background:var(--bg-canvas);width:' + p.width + 'px';
           el.innerHTML = p.html;
           // A tap before the app is ready isn't lost: the score opens as soon as it can.

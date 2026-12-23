@@ -16,13 +16,16 @@ A frame is 16.7 ms on a 60 Hz screen and 8.3 ms on the iPad's 120 Hz screen. "Lo
 | Open any score once the library has been prepared (about 2 minutes for 100 scores, once), however heavy | its saved first pages | ≤ 100 ms | – / 37–68 ms (was 34–139) |
 | Open a score never opened, whose card was on screen for a minute | its saved first pages | ≤ 100 ms | 25–74 ms / 100–170 ms (was 26–1,799 ms / 111–841 ms) |
 | Open a score found by search, nothing saved yet, tapped as soon as the last letter is typed | its first pages | ≤ 100 ms | sharp in 5–10 ms, once 286 ms (was 5–816 ms) / usually 53–146 ms, twice 0.6–1.1 s |
-| Back to the library | the library, next frame | no long task | 7–10 ms / 35–51 ms |
+| Open a score with two pages side by side | both pages | ≤ 100 ms | 25–29 ms / 110–129 ms |
+| Scroll a library that has just arrived | every frame | no frame over 50 ms | – / worst frame 22–31 ms (was 188) |
+| Drag in the color picker of a highlight | the dots in the window, next frame; the library once the finger rests | no long task | – / 4 ms a frame, worst 25 (was about 100 a frame) |
+| Back to the library | the library, next frame | no long task | 8–16 ms / 41–80 ms |
 | First turn after opening a heavy score | the new page | ≤ 100 ms | 3–263 ms (still being improved) |
 | Typing in search, filters, sort | results, next frame | ≤ 50 ms | 100 scores: 5–35 ms; 1,500: 8–31 ms / 33–128 ms |
 | Opening a menu, window or panel | the window, next frame | ≤ 50 ms | Themes, the largest: 40 ms / 270–290 ms |
 | Anything that takes longer (an import, a first sharp draw of a score never opened, a sync) | feedback within 100 ms: the item, a placeholder or progress | progress shown if over 1 s | |
 
-When numbers are noisy, measure at least twice. When a measure gets worse, find out why before going on.
+When numbers are noisy, measure at least twice. If the runs still disagree, take turns between the old and the new build in one session: a difference between two separate runs is often just the computer being busier. When a measure gets worse, find out why before going on.
 
 ## 2. How Folio stays fast: rules to keep
 
@@ -58,9 +61,13 @@ These are the reasons for the numbers above. Don't undo one without measuring th
 - The library stays mounted under the reader. What it holds is hidden with `content-visibility: hidden` (`html.folio-reading .library-part` in `index.css`), so going back doesn't rebuild it or lose its scroll position. Its header and sort bar are never inside anything hidden that way (see "The bars at the top on iPad"). Refreshing the library after going back waits for idle time (`requestIdleCallback`).
 - Saving the reading position and presence is debounced off the page-turn path, and flushed when the reader closes.
 
-**The bars at the top on iPad.** Two bugs came back once because these rules weren't written down. Both follow from how WebKit works, and `web/e2e/reader.spec.ts` checks them ("the bars at the top, on iPad").
-- iPadOS colors the status bar strip from the topmost fixed bar at the screen's top edge, and only until the first touch or scroll. If that element later leaves the page, the strip turns into a blur of what scrolls under it. So `.ios-top-band` in `index.html` stays above everything, never leaves the page, and nothing gets a higher z-index at the top edge.
-- A fixed bar keeps a layer of its own only while it is tied to the screen. An ancestor with a transform, a filter, containment or `content-visibility: hidden`, even for a moment, ties it to that ancestor, and the bar can scroll away or blink out in a fast swipe. Never put the library's header or its sort bar inside one.
+**The bars at the top on iPad.** A blur of the scores under the status bar, and a header that vanished in a fast swipe, came back twice while the page itself scrolled under fixed bars: patching the bars doesn't hold. Now nothing can get behind them. `web/e2e/reader.spec.ts` checks it ("the bars at the top, on iPad").
+- **The page never scrolls.** The library scrolls in a box of its own (`.library-scroll`, `services/libraryScroll.ts`), which starts below the header. The header is an ordinary part of the page above that box, not `fixed` or `sticky` over what scrolls. Use `libraryScroller()`, never `window.scrollY` or `window.scrollTo`.
+- iPadOS colors the status bar strip from the topmost fixed bar at the screen's top edge. So `.ios-top-band` in `index.html` stays above everything, never leaves the page, and nothing gets a higher z-index at the top edge.
+- The Select / sort bar starts below the Recently Played shelf, so it does live in the box that scrolls. It is sticky near the top and turns fixed further down, because Safari can drop a sticky bar's picture in a fast swipe. Never put it inside anything with a transform, a filter, containment or `content-visibility: hidden`, even for a moment.
+- Tapping the status bar scrolls only the page itself, so it no longer goes to the top of the library. The Folio logo in the header does.
+
+**Nothing in the background while someone scrolls.** Safari has no `requestIdleCallback`, and its timers fire in the middle of a swipe. Saving the picture of the library, preparing pages, starting a sync and tidying the saved pages all wait for `whenCalm()` (`services/calm.ts`): no finger down and nothing scrolling. Use it for any new background work.
 
 **React.**
 - Gestures (pan, pinch, live ink) change the DOM directly within a `requestAnimationFrame` and don't re-render React while the gesture runs.
@@ -87,7 +94,10 @@ A device that stays cool and lasts through a concert matters as much as speed.
 Folio is used on a music stand, at arm's length, often in poor light, by someone whose hands are busy.
 
 **Sharp, never blurry.**
-- Every canvas is sized in device pixels: CSS size × `devicePixelRatio`, rounded, and drawn at that size (`engine/pixelSize.ts`). Never let CSS scale a bitmap up. Desktop screens at 1× are drawn at 2×, and staff lines get at least 1360 px of page width per screen.
+- Every canvas has exactly the pixels it covers on the screen (`readerPicture` in `engine/pixelSize.ts`). Never let CSS scale a bitmap, up **or down**: a browser shrinks a picture in a hurry, which leaves ties and slurs jagged and staff lines uneven. (Desktop screens at 1× are the one exception: they get 2 for 1.)
+- Pages under 1,100 px wide, such as two side by side on an iPad, are drawn twice as large and halved in the drawing worker with high-quality smoothing. Thin curves come out smooth that way.
+- Nothing may take a pixel from a page's box: a line between pages is laid over them, never a border.
+- The size drawn ahead must be the size shown, to the pixel, or every page is drawn twice: both come from `pageRoom` in `engine/enginePool.ts`.
 - Keep within the 12-megapixel canvas limit on iPad (`computeClampedPixelSize`). Above that, Safari shows a blank canvas.
 - After zooming in, draw the page again at the new size. A zoomed old bitmap may show only while the new one draws.
 - Icons are vectors (lucide-react or SVG), never bitmaps. Text is real text, never part of an image.
@@ -102,9 +112,10 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 - The keyboard on iPad never covers the field being typed in, or its results. Toolbars stay clear of the iPad's safe areas (`env(safe-area-inset-*)`).
 
 **Marked scores.** The score opened last, favorites and recently played scores have a colored border in the library and a colored tile on the overview (`services/scoreMarks.ts`).
-- Every theme has its own three colors, at least 3:1 against its cards and clearly apart from each other (`themes/themes.test.ts` checks it). The border never says it alone: there is a "Last opened" label, a star or a clock too.
+- Every theme has its own three colors, taken from its own accent and picture, at least 3:1 against its cards and clearly apart from each other (`themes/themes.test.ts` checks it). They stay quiet: a 1 px line, with a soft edge for last opened and favorites only. The music on the cover comes first. The border never says it alone: there is a "Last opened" label, a star or a clock too.
 - A mark must tell people something new. On the Recently Played shelf only favorites are marked: its heading already says the rest.
-- Each mark can be switched off in the Themes window.
+- A score with two marks is split corner to corner, in the library and on the overview. (Last opened is always recent too, so that pair counts as last opened.)
+- Each mark can be switched off in the Themes window, or given a color of one's own. A color too faint for the theme is made lighter or darker until it has 3:1 (`markColorOn` in `themes/themes.ts`).
 
 **Themes with a picture** (`themes/scenes.ts`, `themes/scenicThemes.ts`).
 - A picture must look like the real thing at a glance. If it can't (a violin, a grand piano), leave the theme out.
@@ -169,5 +180,6 @@ Fix these when you are working nearby.
 - The benchmark's slow CPU setting slows the page's main thread, not the drawing workers, so it flatters scores that still have to be drawn.
 - The very first start, and the first after an update or on a new screen size, has no picture of the library yet. After a restart of the browser, reading the app's files from disk comes on top.
 - The first open of a visit pays one-time costs of about 150–250 ms: the reader's code running for the first time, and the GPU setting up its first page drawing. The benchmark reports it on its own line.
+- At 4× slower CPU, opening two pages side by side takes 110–129 ms, a little over the limit. It took 108–114 ms before the pages were drawn finer, which is within the spread between runs.
 - At 4× slower CPU, going back to the library has one main-thread task of about 80 ms, about 20 ms at full speed. It was there before the saving order changed.
 - Apple Pencil, Safari and the feel on a real iPad can't be tested automatically. Check them by hand.

@@ -1,3 +1,4 @@
+import type { MarkColors } from '../types/score';
 import { SCENIC_THEMES, type SceneCategory, type SceneId } from './scenicThemes';
 
 export type ThemeId =
@@ -61,9 +62,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#62646c',
       accent: '#c26d06',
       accentFg: '#ffffff',
-      favorite: '#8f0441',
-      recent: '#0f8b91',
-      lastOpened: '#383da2',
+      favorite: '#ab4d4a',
+      recent: '#8d804a',
+      lastOpened: '#496a01',
     },
   },
   {
@@ -80,9 +81,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#64748b',
       accent: '#2563eb',
       accentFg: '#ffffff',
-      favorite: '#90790c',
-      recent: '#00566e',
-      lastOpened: '#90101a',
+      favorite: '#955293',
+      recent: '#298dac',
+      lastOpened: '#4063ad',
     },
   },
   {
@@ -99,9 +100,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#735c46',
       accent: '#a44a1c',
       accentFg: '#ffffff',
-      favorite: '#8c0452',
-      recent: '#0a87aa',
-      lastOpened: '#383da2',
+      favorite: '#a77600',
+      recent: '#9e656f',
+      lastOpened: '#832e09',
     },
   },
   {
@@ -118,9 +119,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#536e5f',
       accent: '#1b7352',
       accentFg: '#ffffff',
-      favorite: '#90790c',
-      recent: '#ad51a7',
-      lastOpened: '#791f75',
+      favorite: '#806e1c',
+      recent: '#388589',
+      lastOpened: '#175137',
     },
   },
   {
@@ -137,9 +138,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#5b6c82',
       accent: '#2b6cb0',
       accentFg: '#ffffff',
-      favorite: '#aa6a0c',
-      recent: '#385802',
-      lastOpened: '#791f75',
+      favorite: '#8e549b',
+      recent: '#458c9d',
+      lastOpened: '#144c8f',
     },
   },
   {
@@ -156,9 +157,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#785866',
       accent: '#a82858',
       accentFg: '#ffffff',
-      favorite: '#a26f05',
-      recent: '#0a87aa',
-      lastOpened: '#383da2',
+      favorite: '#a04828',
+      recent: '#b1667e',
+      lastOpened: '#824081',
     },
   },
 
@@ -178,9 +179,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#8e93a0',
       accent: '#eab308',
       accentFg: '#09090b',
-      favorite: '#fa618e',
-      recent: '#18edf6',
-      lastOpened: '#8394fe',
+      favorite: '#e08859',
+      recent: '#9f8237',
+      lastOpened: '#aac060',
     },
   },
   {
@@ -198,9 +199,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#94a3b8',
       accent: '#38bdf8',
       accentFg: '#082f49',
-      favorite: '#f2cf3b',
-      recent: '#7db138',
-      lastOpened: '#ff958e',
+      favorite: '#2eb189',
+      recent: '#3c90b8',
+      lastOpened: '#8fa5fa',
     },
   },
   {
@@ -218,9 +219,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#88a89a',
       accent: '#34d399',
       accentFg: '#06281e',
-      favorite: '#db8908',
-      recent: '#ae84f2',
-      lastOpened: '#c3cefe',
+      favorite: '#8bb057',
+      recent: '#3d997b',
+      lastOpened: '#08c2ca',
     },
   },
   {
@@ -238,9 +239,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#a88587',
       accent: '#ef4444',
       accentFg: '#ffffff',
-      favorite: '#fec941',
-      recent: '#ae84f2',
-      lastOpened: '#18edf6',
+      favorite: '#e1994f',
+      recent: '#bb6d68',
+      lastOpened: '#e788b3',
     },
   },
 
@@ -260,9 +261,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#9498a3',
       accent: '#f59e0b',
       accentFg: '#111214',
-      favorite: '#f462a4',
-      recent: '#00f2d5',
-      lastOpened: '#42a3fd',
+      favorite: '#ef8c78',
+      recent: '#b58545',
+      lastOpened: '#c2b851',
     },
   },
   {
@@ -280,9 +281,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#94a3b8',
       accent: '#38bdf8',
       accentFg: '#082f49',
-      favorite: '#f2cf3b',
-      recent: '#7db138',
-      lastOpened: '#ff958e',
+      favorite: '#bba3fb',
+      recent: '#469ac2',
+      lastOpened: '#2acdc9',
     },
   },
   {
@@ -300,9 +301,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#b09a89',
       accent: '#e38144',
       accentFg: '#180f0a',
-      favorite: '#f2cf3b',
-      recent: '#0fd4bb',
-      lastOpened: '#ae84f2',
+      favorite: '#f99299',
+      recent: '#b47547',
+      lastOpened: '#d5af4c',
     },
   },
   {
@@ -320,9 +321,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#88a89a',
       accent: '#34d399',
       accentFg: '#06281e',
-      favorite: '#db8908',
-      recent: '#ae84f2',
-      lastOpened: '#c3cefe',
+      favorite: '#94ba60',
+      recent: '#47a383',
+      lastOpened: '#26ccd3',
     },
   },
   {
@@ -340,9 +341,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#a497ba',
       accent: '#a78bfa',
       accentFg: '#140c24',
-      favorite: '#f2cf3b',
-      recent: '#0fd4bb',
-      lastOpened: '#ed7940',
+      favorite: '#f591b1',
+      recent: '#9386b8',
+      lastOpened: '#75adf8',
     },
   },
   ...SCENIC_THEMES,
@@ -351,7 +352,7 @@ export const THEMES: ThemeDefinition[] = [
 const THEME_MAP = new Map<string, ThemeDefinition>(THEMES.map((t) => [t.id, t]));
 
 /** Each palette colour's name in the styles. */
-const CSS_VARS: Record<keyof ThemePalette, string> = {
+const CSS_VARS: Record<Exclude<keyof ThemePalette, 'favorite' | 'recent' | 'lastOpened'>, string> = {
   bgCanvas: '--bg-canvas',
   bgSurface: '--bg-surface',
   bgElevated: '--bg-elevated',
@@ -360,19 +361,49 @@ const CSS_VARS: Record<keyof ThemePalette, string> = {
   textMuted: '--text-muted',
   accent: '--accent',
   accentFg: '--accent-fg',
-  favorite: '--favorite',
-  recent: '--recent',
-  lastOpened: '--last-opened',
 };
-const MARK_FG = ['--favorite-fg', '--recent-fg', '--last-opened-fg'] as const;
+const MARK_KEY = { f: 'favorite', r: 'recent', l: 'lastOpened' } as const;
+const MARKS = [
+  ['f', '--favorite'],
+  ['r', '--recent'],
+  ['l', '--last-opened'],
+] as const;
+
+const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+
+/** WCAG relative luminance. */
+function luminance(hex: string): number {
+  const [r, g, b] = channels(hex).map((v) => {
+    const c = v / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
 
 /** Black or white, whichever reads better on a colour (always at least 4.5:1). */
 export function readableOn(hex: string): '#ffffff' | '#000000' {
-  const [r, g, b] = [1, 3, 5].map((i) => {
-    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#000000' : '#ffffff';
+  return luminance(hex) > 0.179 ? '#000000' : '#ffffff';
+}
+
+/**
+ * A mark's colour that someone picked, on this theme: as it is where it can be seen (3:1), or
+ * just enough lighter (dark themes) or darker (light ones) that it can.
+ */
+export function markColorOn(hex: string, { palette, group }: ThemeDefinition): string {
+  const behind = [palette.bgSurface, palette.bgCanvas].map(luminance);
+  const visible = (c: string) =>
+    behind.every((b) => {
+      const l = luminance(c);
+      return (Math.max(l, b) + 0.05) / (Math.min(l, b) + 0.05) >= 3;
+    });
+  const to = group === 'dark' ? 255 : 0;
+  let color = hex.toLowerCase();
+  for (let mix = 0.05; !visible(color) && mix <= 1; mix += 0.05) {
+    color = `#${channels(hex)
+      .map((v) => Math.round(v + (to - v) * mix).toString(16).padStart(2, '0'))
+      .join('')}`;
+  }
+  return color;
 }
 
 export function isValidThemeId(value: string | null): value is ThemeId {
@@ -388,14 +419,49 @@ export function getThemeLabel(id: ThemeId): string {
   return THEME_MAP.get(id)?.name ?? 'Stage OLED';
 }
 
-export function applyThemeToDocument(themeId: ThemeId): void {
+/** The marks' colours: the theme's (index.css has Match System's), or your own. */
+function applyMarkColors(
+  def: ThemeDefinition | null,
+  own: MarkColors,
+  { style }: HTMLElement = document.documentElement,
+): void {
+  const themes = { light: getThemeDefinition('light')!, dark: getThemeDefinition('dark')! };
+  for (const [mark, name] of MARKS) {
+    const picked = own[mark];
+    if (def) {
+      const color = picked ? markColorOn(picked, def) : def.palette[MARK_KEY[mark]];
+      style.setProperty(name, color);
+      style.setProperty(`${name}-fg`, readableOn(color));
+    } else if (picked) {
+      const light = markColorOn(picked, themes.light);
+      const dark = markColorOn(picked, themes.dark);
+      style.setProperty(name, `light-dark(${light}, ${dark})`);
+      style.setProperty(`${name}-fg`, `light-dark(${readableOn(light)}, ${readableOn(dark)})`);
+    } else {
+      style.removeProperty(name);
+      style.removeProperty(`${name}-fg`);
+    }
+  }
+}
+
+/** Shows these colors for the marks in one part of the page only; without any, takes them away. */
+export function tryMarkColors(part: HTMLElement, themeId: ThemeId, own: MarkColors | null): void {
+  if (own) return applyMarkColors(getThemeDefinition(themeId), own, part);
+  for (const [, name] of MARKS) {
+    part.style.removeProperty(name);
+    part.style.removeProperty(`${name}-fg`);
+  }
+}
+
+export function applyThemeToDocument(themeId: ThemeId, markColors: MarkColors = {}): void {
   const root = document.documentElement;
   const def = getThemeDefinition(themeId);
+  applyMarkColors(def, markColors);
 
   if (!def) {
     root.removeAttribute('data-theme');
     root.style.colorScheme = 'light dark';
-    for (const v of [...Object.values(CSS_VARS), ...MARK_FG]) root.style.removeProperty(v);
+    for (const v of Object.values(CSS_VARS)) root.style.removeProperty(v);
     updateThemeColorMeta(
       window.matchMedia?.('(prefers-color-scheme: dark)').matches ? '#000000' : '#f6f5f0',
     );
@@ -405,12 +471,9 @@ export function applyThemeToDocument(themeId: ThemeId): void {
   root.setAttribute('data-theme', def.id);
   root.style.colorScheme = def.group;
   const { palette } = def;
-  for (const key of Object.keys(CSS_VARS) as (keyof ThemePalette)[]) {
+  for (const key of Object.keys(CSS_VARS) as (keyof typeof CSS_VARS)[]) {
     root.style.setProperty(CSS_VARS[key], palette[key]);
   }
-  [palette.favorite, palette.recent, palette.lastOpened].forEach((c, i) =>
-    root.style.setProperty(MARK_FG[i], readableOn(c)),
-  );
   updateThemeColorMeta(def.palette.bgCanvas);
 }
 

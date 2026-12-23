@@ -5,13 +5,14 @@
  * frame, a tap or a page turn, and several workers draw pages side by side at once.
  * The finished picture goes back as an ImageBitmap, handed over without a copy.
  */
-import { readerPixelSize } from './pixelSize';
+import { computeFitCssWidth, readerPicture } from './pixelSize';
 
 type PdfjsModule = typeof import('pdfjs-dist');
 type PdfDoc = Awaited<ReturnType<PdfjsModule['getDocument']>['promise']>;
 
 export type DrawSize =
-  | { kind: 'reader'; cssWidth: number; dpr: number; pagesOnScreen: number }
+  /** As wide as fits `cssWidth` × `maxCssHeight`: the page's shape is only known here. */
+  | { kind: 'reader'; cssWidth: number; maxCssHeight: number; dpr: number }
   | { kind: 'exact'; pxWidth: number };
 
 export type ToDrawWorker =
@@ -33,6 +34,8 @@ export type FromDrawWorker =
       bitmap: ImageBitmap;
       width: number;
       height: number;
+      /** How wide it was drawn before it was shrunk (see readerPicture). */
+      drawnWidth: number;
       aspectRatio: number;
     }
   | { t: 'encoded'; req: number; blob: Blob | null }
@@ -139,17 +142,29 @@ async function draw(req: number, docId: string, pageNumber: number, size: DrawSi
     if (cancelled.has(req)) throw cancelError();
     const base = page.getViewport({ scale: 1 });
     const aspectRatio = base.width / Math.max(1, base.height);
-    const pxWidth =
-      size.kind === 'exact'
-        ? // A very long page narrower, so its picture stays one an iPad can hold.
-          Math.min(size.pxWidth, Math.floor(Math.sqrt(12_000_000 * aspectRatio)))
-        : readerPixelSize(size.cssWidth, aspectRatio, size.dpr, size.pagesOnScreen).width;
-    const vp = page.getViewport({ scale: pxWidth / Math.max(1, base.width) });
-    const canvas = new OffscreenCanvas(Math.max(1, Math.round(vp.width)), Math.max(1, Math.round(vp.height)));
+    let drawnWidth: number;
+    let shrink = 1;
+    let height: number;
+    if (size.kind === 'exact') {
+      // A very long page narrower, so its picture stays one an iPad can hold.
+      drawnWidth = Math.min(size.pxWidth, Math.floor(Math.sqrt(12_000_000 * aspectRatio)));
+      height = Math.max(1, Math.round(drawnWidth / aspectRatio));
+    } else {
+      const fit = computeFitCssWidth(size.cssWidth, size.maxCssHeight, aspectRatio);
+      const picture = readerPicture(fit, aspectRatio, size.dpr);
+      drawnWidth = picture.drawnWidth;
+      shrink = picture.drawnWidth / picture.width;
+      height = picture.height;
+    }
+    const vp = page.getViewport({ scale: drawnWidth / Math.max(1, base.width) });
+    const width = Math.max(1, Math.round(drawnWidth / shrink));
+    const canvas = new OffscreenCanvas(width * shrink, height * shrink);
     // Drawn on the graphics chip, like a page canvas: scans are shrunk there, and the
     // finished picture stays there, ready for the screen with no copy.
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Canvas 2D context unavailable');
+    // For scans, which PDF.js shrinks on to the page.
+    ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     const task = page.render({
@@ -163,9 +178,19 @@ async function draw(req: number, docId: string, pageNumber: number, size: DrawSi
     } finally {
       running.delete(req);
     }
-    const bitmap = canvas.transferToImageBitmap();
+    let done = canvas;
+    if (shrink > 1) {
+      done = new OffscreenCanvas(width, height);
+      const small = done.getContext('2d', { alpha: false });
+      if (!small) throw new Error('Canvas 2D context unavailable');
+      small.imageSmoothingQuality = 'high';
+      small.drawImage(canvas, 0, 0, width, height);
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    const bitmap = done.transferToImageBitmap();
     post(
-      { t: 'drawn', req, bitmap, width: bitmap.width, height: bitmap.height, aspectRatio },
+      { t: 'drawn', req, bitmap, width, height, drawnWidth, aspectRatio },
       [bitmap],
     );
   } finally {

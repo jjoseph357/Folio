@@ -21,10 +21,11 @@ import {
   saveSettings,
   updateScoreMeta,
 } from './storage/db';
-import { getUserTagLibrary, rememberUserTags } from './storage/tagLibrary';
+import { getUserTagLibrary, rememberUserTags, removeSavedTag } from './storage/tagLibrary';
 import { ensureFolioEngine } from './wasm/engine';
 import { imagesToPdf } from './services/imagePdf';
 import { importProblem } from './services/importProblem';
+import { libraryScroller } from './services/libraryScroll';
 import {
   describeLibraryImport,
   hasLibraryBackupMagic,
@@ -313,7 +314,9 @@ export const App: React.FC = () => {
 
   // Before the first paint: the start screen is in your colours too.
   useLayoutEffect(() => {
-    applyThemeToDocument(theme);
+    applyThemeToDocument(theme, settings.markColors);
+  }, [theme, settings.markColors]);
+  useLayoutEffect(() => {
     applySceneToDocument(theme);
     try {
       localStorage.setItem('folio-theme', theme);
@@ -590,14 +593,15 @@ export const App: React.FC = () => {
     const library = document.querySelector('.folio-library');
     const cardsChanged = library ? new MutationObserver(lookSoon) : null;
     if (library) cardsChanged?.observe(library, { childList: true, subtree: true });
-    window.addEventListener('scroll', lookSoon, { passive: true });
+    const scroller = libraryScroller();
+    scroller?.addEventListener('scroll', lookSoon, { passive: true });
     document.addEventListener('input', onTyping);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.clearTimeout(startTimer);
       if (lookTimer !== null) window.clearTimeout(lookTimer);
       cardsChanged?.disconnect();
-      window.removeEventListener('scroll', lookSoon);
+      scroller?.removeEventListener('scroll', lookSoon);
       document.removeEventListener('input', onTyping);
       document.removeEventListener('visibilitychange', onVisible);
       saver?.stop();
@@ -1062,10 +1066,74 @@ export const App: React.FC = () => {
 
   const handleDeletePlaylist = useCallback(
     async (id: string) => {
+      setPlaylists((prev) => prev.filter((p) => p.id !== id));
       await deletePlaylist(id);
       await refreshLibrary();
     },
     [refreshLibrary],
+  );
+
+  /** Changes several scores at once: they show changed together, then each is saved. */
+  const updateScores = useCallback((change: (score: ScoreRecord) => ScoreRecord) => {
+    const changed = new Map<string, ScoreRecord>();
+    for (const s of scoresRef.current) {
+      const next = change(s);
+      if (next !== s) changed.set(s.id, next);
+    }
+    if (changed.size > 0) setScores((prev) => prev.map((s) => changed.get(s.id) ?? s));
+    return Promise.all([...changed.values()].map((s) => updateScoreMeta(s).catch(() => undefined)));
+  }, []);
+
+  /** Renames a playlist. With the name of another one, its scores join that one. Returns the id. */
+  const handleRenamePlaylist = useCallback(
+    (id: string, name: string): string => {
+      const list = playlistsRef.current;
+      const playlist = list.find((p) => p.id === id);
+      if (!playlist) return id;
+      const other = list.find((p) => p.id !== id && p.name.trim().toLowerCase() === name.toLowerCase());
+      if (!other) {
+        const renamed = { ...playlist, name };
+        setPlaylists(list.map((p) => (p.id === id ? renamed : p)));
+        void savePlaylist(renamed);
+        showToast(`Renamed to “${name}”`);
+        return id;
+      }
+      void updateScores((s) =>
+        s.playlistIds.includes(id)
+          ? { ...s, playlistIds: [...new Set(s.playlistIds.map((p) => (p === id ? other.id : p)))] }
+          : s,
+      ).then(() => handleDeletePlaylist(id));
+      setPlaylists(list.filter((p) => p.id !== id));
+      showToast(`“${playlist.name}” is part of “${other.name}” now`);
+      return other.id;
+    },
+    [handleDeletePlaylist, showToast, updateScores],
+  );
+
+  /** Renames a tag on every score, or takes it off them all (no new name). Returns its spelling. */
+  const handleRenameTag = useCallback(
+    (tag: string, newName: string | null): string | null => {
+      const from = tag.trim().toLowerCase();
+      const to = newName?.toLowerCase();
+      // Joining another tag, it takes the spelling that one has.
+      const name = (to !== from && availableTags.find((t) => t.toLowerCase() === to)) || newName;
+      void updateScores((s) => {
+        const keys = s.tags.map((t) => t.trim().toLowerCase());
+        if (!keys.includes(from)) return s;
+        const tags = s.tags.flatMap((t, i) => {
+          if (keys[i] !== from) return [t];
+          // Once: not again where the score has the other tag too.
+          return name && keys.indexOf(from) === i && (to === from || !keys.includes(to!)) ? [name] : [];
+        });
+        return { ...s, tags };
+      });
+      removeSavedTag(tag);
+      if (name) rememberUserTags([name]);
+      bumpTags();
+      showToast(name ? `Renamed to “${name}”` : `Deleted the tag “${tag}”`);
+      return name;
+    },
+    [availableTags, bumpTags, showToast, updateScores],
   );
 
   const handleToggleScoreInPlaylist = useCallback(
@@ -1440,37 +1508,30 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // The page under an open score holds still: its scroll is the library's spot.
   const covering = imslpPreview !== null || (activeScoreId !== null && scores.some((s) => s.id === activeScoreId));
-  // The page itself sits at the top while a score is open, and goes back to the library's
-  // spot before the library is drawn again. Left scrolled down to the library's spot, iPad
-  // Safari could show the score shifted up by that much (the pen toolbar at the top of the
-  // screen, the score's top out of reach), above all with the keyboard still up from a
-  // search: a tap on a result doesn't put it away. LibraryView has saved its spot by now
-  // (its layout effect's cleanup runs before this one).
+  // The page itself never scrolls (services/libraryScroll.ts), but Safari on iPad may still push
+  // it up for the keyboard: a score opened from a search with the keyboard still up was shown
+  // shifted, its top out of reach. So the field is let go, and the page put back at the top.
   useLayoutEffect(() => {
     if (!covering) return;
     const root = document.documentElement;
-    const libraryY = window.scrollY;
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && focused !== document.body) focused.blur();
     root.classList.add('folio-reading');
-    if (libraryY !== 0) window.scrollTo(0, 0);
-    // Safari may still move the page by itself (the keyboard going away): put it back,
-    // unless someone is typing in the reader, where it is bringing the field into view.
+    // Put back unless someone is typing in the reader, where it is bringing the field into view.
     const keepTop = () => {
       if (window.scrollY === 0) return;
       const el = document.activeElement;
       if (el instanceof HTMLElement && (el.isContentEditable || el.matches('input, textarea, select'))) return;
       window.scrollTo(0, 0);
     };
+    keepTop();
     window.addEventListener('scroll', keepTop, { passive: true });
     window.visualViewport?.addEventListener('resize', keepTop);
     return () => {
       window.removeEventListener('scroll', keepTop);
       window.visualViewport?.removeEventListener('resize', keepTop);
       root.classList.remove('folio-reading');
-      if (libraryY !== 0) window.scrollTo(0, libraryY);
     };
   }, [covering]);
 
@@ -1594,6 +1655,8 @@ export const App: React.FC = () => {
           availableTags={availableTags}
           onCreatePlaylist={handleCreatePlaylist}
           onDeletePlaylist={handleDeletePlaylist}
+          onRenamePlaylist={handleRenamePlaylist}
+          onRenameTag={handleRenameTag}
           onToggleScoreInPlaylist={handleToggleScoreInPlaylist}
           onOpenImport={() => setImportOpen(true)}
           onOpenImslp={() => setImslpOpen(true)}

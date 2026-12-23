@@ -17,12 +17,12 @@
   --accent-dark: #f59e0b;
   --accent-fg-light: #ffffff;
   --accent-fg-dark: #111214;
-  --favorite-light: #8f0441;
-  --favorite-dark: #fa618e;
-  --recent-light: #0f8b91;
-  --recent-dark: #18edf6;
-  --last-opened-light: #383da2;
-  --last-opened-dark: #8394fe;
+  --favorite-light: #ab4d4a;
+  --favorite-dark: #ef8c78;
+  --recent-light: #8d804a;
+  --recent-dark: #b58545;
+  --last-opened-light: #496a01;
+  --last-opened-dark: #c2b851;
 
   --bg-canvas: var(--bg-canvas-light);
   --bg-surface: var(--bg-surface-light);
@@ -113,6 +113,19 @@ body,
   overscroll-behavior: none;
 }
 
+/* The page itself never scrolls: the library does, in a box under its header
+   (services/libraryScroll.ts), and so does everything else that is longer than the screen. */
+html,
+body {
+  overflow: hidden;
+}
+.library-scroll {
+  background-color: var(--bg-canvas);
+}
+html[data-scene] .library-scroll {
+  background-color: transparent;
+}
+
 /* Native <dialog> best practices */
 dialog.folio-dialog {
   margin: auto;
@@ -180,6 +193,40 @@ dialog.folio-dialog::backdrop {
   display: block;
 }
 
+/* A marked card (services/scoreMarks.ts): a thin line in the theme's own color, with a soft edge
+   for the last opened score and favorites. Two things at once share the frame, split corner to
+   corner. Nothing here moves the card: the wider frame takes its extra pixel from the gap. */
+.score-mark {
+  border-color: var(--mark);
+}
+.score-mark-l {
+  --mark: var(--last-opened);
+}
+.score-mark-f {
+  --mark: var(--favorite);
+}
+.score-mark-r {
+  --mark: var(--recent);
+}
+.score-mark-l,
+.score-mark-f {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mark) 24%, transparent);
+}
+.score-mark-two {
+  margin: -1px;
+  border-width: 2px;
+  border-color: transparent;
+  background:
+    linear-gradient(var(--bg-surface), var(--bg-surface)) padding-box,
+    linear-gradient(to bottom right, var(--mark) 50%, var(--mark-two) 50%) border-box;
+}
+.score-mark-and-f {
+  --mark-two: var(--favorite);
+}
+.score-mark-and-r {
+  --mark-two: var(--recent);
+}
+
 /* Battery-friendly offscreen skipping for library score cards */
 .score-card {
   content-visibility: auto;
@@ -229,7 +276,7 @@ html[data-scene] .folio-library {
 }
 html[data-scene] .folio-scene {
   display: block;
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: -1;
   background-position: center bottom;
@@ -248,20 +295,11 @@ html[data-scene] .library-bar {
   border-radius: 1rem;
 }
 
-/* A score open over the library (App): the page keeps the library's scroll but doesn't move.
-   The gutter stays, so the library behind keeps its width and needn't be laid out again. */
-html.folio-reading {
-  overflow: hidden;
-  scrollbar-gutter: stable;
-}
-
-/* Under it the library isn't drawn or worked on at all, but the browser keeps all it had
+/* Under an open score (App) the library isn't drawn or worked on at all, but the browser keeps all it had
    worked out, and each part of the library keeps its last height (so the page keeps its
-   scroll): going back only draws it again.
-   Its two bars stay as they are, behind the score, and are never inside something hidden this
-   way. That would tie them to the library instead of the screen for as long as a score is
-   open, and Safari on iPad then drops their own layer: back in the library they could scroll
-   away with the page or blink out in a fast swipe. (Named by class: with :not() the browser
+   scroll): going back only draws it again. Its two bars stay as they are, behind the score.
+   The sort bar may be pinned to the screen, and inside something hidden this way it would be
+   tied to that instead: Safari on iPad then drops its own layer. (Named by class: with :not() the browser
    works out every card's style again on each way in and out.) */
 .library-part {
   contain-intrinsic-height: auto 100px;
@@ -278,10 +316,9 @@ html.folio-reading .library-float {
   }
 }
 
-/* On iPad and iPhone the two bars always have a layer of their own, also in the moments Safari
-   works out again whether a fixed bar needs one. */
+/* On iPad and iPhone the sort bar always has a layer of its own, also in the moments Safari
+   works out again whether it needs one. */
 @supports (-webkit-touch-callout: none) {
-  .folio-library > header,
   .library-bar {
     will-change: transform;
   }
