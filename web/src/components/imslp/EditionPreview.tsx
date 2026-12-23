@@ -148,8 +148,8 @@ export const EditionPreview: React.FC<EditionPreviewProps> = ({
       </div>
 
       {/* Details & actions */}
-      <div className="flex max-h-[46%] w-full shrink-0 flex-col gap-3 overflow-y-auto border-t border-[var(--border-subtle)] p-5 pb-1 mb-4 md:max-h-none md:w-[340px] md:border-t-0 md:border-l">
-        <div className="flex items-start justify-between gap-2">
+      <div className="mb-4 flex max-h-[46%] w-full shrink-0 flex-col border-t border-[var(--border-subtle)] md:max-h-none md:w-[340px] md:border-t-0 md:border-l">
+        <div className="flex shrink-0 items-center justify-between gap-2 py-2 pr-2 pl-5">
           <div className="min-w-0">
             <h3 className="text-sm leading-snug font-semibold">{editionTitle(f)}</h3>
             <p className="truncate text-xs text-[var(--text-muted)]">{workTitle}</p>
@@ -158,74 +158,76 @@ export const EditionPreview: React.FC<EditionPreviewProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close preview"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)] pointer-coarse:h-11 pointer-coarse:w-11"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-          <span className="inline-flex items-center gap-1 font-semibold">
-            <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
-            {f.downloads.toLocaleString()} downloads
-          </span>
-          {f.rating !== null && f.ratingCount > 0 ? (
-            <span className="inline-flex items-center gap-1">
-              <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
-              {f.rating.toFixed(1)}
-              <span className="text-[var(--text-muted)]">({f.ratingCount})</span>
+        <div className="folio-window-body flex flex-1 flex-col gap-3 px-5 pt-1 pb-1">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+            <span className="inline-flex items-center gap-1 font-semibold">
+              <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
+              {f.downloads.toLocaleString()} downloads
             </span>
-          ) : (
-            <span className="text-[var(--text-muted)]">Unrated</span>
-          )}
-        </div>
+            {f.rating !== null && f.ratingCount > 0 ? (
+              <span className="inline-flex items-center gap-1">
+                <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+                {f.rating.toFixed(1)}
+                <span className="text-[var(--text-muted)]">({f.ratingCount})</span>
+              </span>
+            ) : (
+              <span className="text-[var(--text-muted)]">Unrated</span>
+            )}
+          </div>
 
-        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
-          {details
-            .filter(([, v]) => v)
-            .map(([k, v]) => (
-              <React.Fragment key={k}>
-                <dt className="text-[var(--text-muted)]">{k}</dt>
-                <dd className="min-w-0 break-words">{v}</dd>
-              </React.Fragment>
-            ))}
-        </dl>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
+            {details
+              .filter(([, v]) => v)
+              .map(([k, v]) => (
+                <React.Fragment key={k}>
+                  <dt className="text-[var(--text-muted)]">{k}</dt>
+                  <dd className="min-w-0 break-words">{v}</dd>
+                </React.Fragment>
+              ))}
+          </dl>
 
-        <div className="mt-auto flex flex-col gap-2 pt-2">
-          <a
-            href={f.directUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-2.5 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-            Open full score on IMSLP
-          </a>
-          {f.thumbUrl && (
+          <div className="mt-auto flex flex-col gap-2 pt-2">
+            <a
+              href={f.directUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-2.5 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              Open full score on IMSLP
+            </a>
+            {f.thumbUrl && (
+              <button
+                type="button"
+                onClick={onPlay}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-2.5 text-xs font-semibold hover:opacity-85"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Play in Folio
+              </button>
+            )}
             <button
               type="button"
-              onClick={onPlay}
+              onClick={onImport}
               className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-2.5 text-xs font-semibold hover:opacity-85"
             >
-              <Play className="h-3.5 w-3.5 fill-current" />
-              Play in Folio
+              <Upload className="h-3.5 w-3.5" />
+              Import downloaded PDF
             </button>
-          )}
-          <button
-            type="button"
-            onClick={onImport}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-2.5 text-xs font-semibold hover:opacity-85"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            Import downloaded PDF
-          </button>
-          <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-            <span className="font-semibold">Play in Folio</span> opens the pages IMSLP shows
-            publicly (page 1 and any sample page). For every page, open the full score on
-            IMSLP (it asks for a one-time human check), save the PDF, then choose{' '}
-            <span className="font-semibold">Import downloaded PDF</span> or drop it here — you
-            can play all of it in Folio before it's added to your library.
-          </p>
+            <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+              <span className="font-semibold">Play in Folio</span> opens the pages IMSLP shows
+              publicly (page 1 and any sample page). For every page, open the full score on
+              IMSLP (it asks for a one-time human check), save the PDF, then choose{' '}
+              <span className="font-semibold">Import downloaded PDF</span> or drop it here — you
+              can play all of it in Folio before it's added to your library.
+            </p>
+          </div>
         </div>
       </div>
     </div>

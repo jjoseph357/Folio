@@ -3,8 +3,10 @@ import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import './index.css';
 import { startAppUpdates } from './services/appUpdate';
+import { startWindowFit } from './services/windowFit';
 
 startAppUpdates();
+startWindowFit();
 
 // Progressive enhancement fallbacks per Modern Web Guidance
 if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {

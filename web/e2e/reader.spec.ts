@@ -1199,7 +1199,9 @@ test.describe('the overview beside the library', () => {
       expect(b.right).toBeLessThanOrEqual(390);
       expect(b.width).toBeGreaterThan(88);
     }
-    expect(new Set(boxes.map((b) => Math.round(b.top))).size).toBe(6);
+    // offsetTop: a card the mouse rests on is lifted a little, which is not a row of its own.
+    const tops = await shelf.evaluateAll((els) => els.map((el) => (el as HTMLElement).offsetTop));
+    expect(new Set(tops).size).toBe(6);
     expect(await page.locator('.library-scroll').evaluate((el) => el.scrollWidth)).toBeLessThanOrEqual(390);
   });
 

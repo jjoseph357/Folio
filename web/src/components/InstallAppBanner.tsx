@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { PlusSquare, Share, Smartphone, X } from 'lucide-react';
+import { WindowHeader } from './WindowHeader';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -171,21 +172,13 @@ export const InstallAppBanner: React.FC = () => {
         onClose={() => setIosGuideOpen(false)}
         className="folio-dialog !max-w-[min(92vw,390px)]"
       >
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-4">
-          <h2 id="install-guide-title" className="text-sm font-semibold">
-            Add Folio to Home Screen
-          </h2>
-          <button
-            type="button"
-            onClick={() => setIosGuideOpen(false)}
-            aria-label="Close"
-            className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+        <WindowHeader
+          id="install-guide-title"
+          title="Add Folio to Home Screen"
+          onClose={() => setIosGuideOpen(false)}
+        />
 
-        <div className="flex flex-col gap-3 p-5 text-xs">
+        <div className="folio-window-body flex flex-col gap-3 p-5 text-xs">
           {platform.isIos ? (
             <>
               <div className="flex items-start gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">

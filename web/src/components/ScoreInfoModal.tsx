@@ -107,61 +107,6 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
     }
   }, [open, score]);
 
-  // When an on-screen keyboard takes the bottom of the screen, keep the whole window,
-  // Save included, inside the part still visible. Listens only while open.
-  const formRef = useRef<HTMLFormElement | null>(null);
-  const bodyRef = useRef<HTMLDivElement | null>(null);
-  const showing = open && !!score;
-  useEffect(() => {
-    const vv = window.visualViewport;
-    const dialog = dialogRef.current;
-    if (!showing || !vv || !dialog) return;
-    let frame = 0;
-    let lastHeight = vv.height;
-    let pinned = false;
-    const unpin = () => {
-      dialog.style.marginTop = '';
-      dialog.style.marginBottom = '';
-      if (formRef.current) formRef.current.style.maxHeight = '';
-      pinned = false;
-    };
-    const fit = () => {
-      frame = 0;
-      const covered = vv.scale < 1.05 && window.innerHeight - vv.height > 80;
-      if (!covered) {
-        if (pinned) unpin();
-        lastHeight = vv.height;
-        return;
-      }
-      dialog.style.marginTop = `${Math.round(vv.offsetTop) + 8}px`;
-      dialog.style.marginBottom = 'auto';
-      if (formRef.current) {
-        formRef.current.style.maxHeight = `${Math.max(160, Math.round(vv.height) - 16)}px`;
-      }
-      pinned = true;
-      if (vv.height !== lastHeight) {
-        lastHeight = vv.height;
-        // The field being typed in stays in view in the shorter window
-        const focused = document.activeElement;
-        if (focused instanceof HTMLElement && bodyRef.current?.contains(focused)) {
-          focused.scrollIntoView({ block: 'nearest' });
-        }
-      }
-    };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(fit);
-    };
-    vv.addEventListener('resize', schedule);
-    vv.addEventListener('scroll', schedule);
-    fit();
-    return () => {
-      vv.removeEventListener('resize', schedule);
-      vv.removeEventListener('scroll', schedule);
-      if (frame) cancelAnimationFrame(frame);
-      unpin();
-    };
-  }, [showing]);
-
   const addTag = (raw: string) => {
     const clean = raw.trim();
     if (!clean) return;
@@ -257,13 +202,12 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
     >
       {score && (
         <form
-          ref={formRef}
           onSubmit={handleSubmit}
-          className="flex max-h-[88vh] min-h-0 flex-col"
+          className="flex min-h-0 flex-col"
         >
           {/* Save sits up here, always in view: an on-screen keyboard covers the bottom */}
           <div className="flex shrink-0 flex-col border-b border-[var(--border-subtle)]">
-            <div className="flex items-center gap-1.5 py-3 pr-3 pl-6">
+            <div className="flex items-center gap-1.5 py-2 pr-2 pl-5 sm:pr-3 sm:pl-6">
               <h1 id="score-info-title" className="min-w-0 flex-1 truncate text-base font-semibold">
                 Score Details & Tags
               </h1>
@@ -273,7 +217,7 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
                 title={favorite ? 'Remove from Favorites' : 'Add to Favorites'}
                 aria-label={favorite ? 'Remove from Favorites' : 'Add to Favorites'}
                 aria-pressed={favorite}
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors pointer-coarse:h-11 pointer-coarse:w-11 ${
                   favorite
                     ? 'bg-amber-500/15 text-amber-500'
                     : 'text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]'
@@ -285,13 +229,13 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
                 type="submit"
                 className="shrink-0 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold whitespace-nowrap text-[var(--accent-fg)] hover:opacity-90"
               >
-                {confirmClose && dirty ? 'Save' : 'Save Details'}
+                Save{!(confirmClose && dirty) && <span className="hidden sm:inline"> Details</span>}
               </button>
               <button
                 type="button"
                 onClick={requestClose}
                 aria-label="Close"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)] pointer-coarse:h-11 pointer-coarse:w-11"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -327,7 +271,6 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
           </div>
 
           <div
-            ref={bodyRef}
             className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-6 pt-4 pb-6"
           >
 

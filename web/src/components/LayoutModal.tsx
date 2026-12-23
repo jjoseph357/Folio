@@ -10,6 +10,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import { WindowHeader } from './WindowHeader';
 import type { PdfRenderEngine } from '../engine/pdfRenderer';
 import {
   clampFlipStep,
@@ -338,374 +339,368 @@ export const LayoutModal: React.FC<LayoutModalProps> = ({
     >
       {/* Guard inner DOM on `open` so closing the modal mounts ZERO nodes during normal reading/flipping! */}
       {open && (
-        <div className="flex max-h-[88vh] flex-col gap-5 overflow-y-auto p-6">
-          <div className="flex items-center justify-between">
-            <h1 id="layout-dialog-title" className="text-base font-semibold">
-              Page Layout &amp; Visual Flip Timeline
-            </h1>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+        <div className="flex min-h-0 flex-col">
+          <WindowHeader
+            id="layout-dialog-title"
+            title="Page Layout & Visual Flip Timeline"
+            onClose={onClose}
+          />
 
-          {/* Spread Controls Row */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div className="flex flex-col gap-2">
-              <span className="text-xs font-medium text-[var(--text-muted)]">
-                Pages on Screen
-              </span>
-              <div className="grid grid-cols-4 gap-1.5">
-                {[1, 2, 3, 4].map((n) => (
+          <div className="folio-window-body flex flex-col gap-5 px-5 pt-4 pb-5 sm:px-6 sm:pb-6">
+            {/* Spread Controls Row */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="flex flex-col gap-2">
+                <span className="text-xs font-medium text-[var(--text-muted)]">
+                  Pages on Screen
+                </span>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {[1, 2, 3, 4].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setPagesPerView(n)}
+                      className={`rounded-xl py-2 text-sm font-semibold transition-colors ${
+                        layout.pagesPerView === n
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                          : 'bg-[var(--bg-elevated)] hover:opacity-85'
+                      }`}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <span className="text-xs font-medium text-[var(--text-muted)]">
+                  Flip Per Click (max {layout.pagesPerView})
+                </span>
+                <div className="flex gap-1.5">
+                  {allowedFlipSteps.map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setFlipStep(n)}
+                      className={`flex-1 rounded-xl py-2 text-sm font-semibold transition-colors ${
+                        layout.flipStep === n
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                          : 'bg-[var(--bg-elevated)] hover:opacity-85'
+                      }`}
+                    >
+                      +{n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <span className="text-xs font-medium text-[var(--text-muted)]">
+                  Spread Orientation
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
                   <button
-                    key={n}
                     type="button"
-                    onClick={() => setPagesPerView(n)}
-                    className={`rounded-xl py-2 text-sm font-semibold transition-colors ${
-                      layout.pagesPerView === n
+                    onClick={() => setOrientation('horizontal')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-colors ${
+                      layout.orientation === 'horizontal'
                         ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                         : 'bg-[var(--bg-elevated)] hover:opacity-85'
                     }`}
                   >
-                    {n}
+                    <Columns2 className="h-3.5 w-3.5" />
+                    Side
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOrientation('vertical')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-colors ${
+                      layout.orientation === 'vertical'
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'bg-[var(--bg-elevated)] hover:opacity-85'
+                    }`}
+                  >
+                    <Rows2 className="h-3.5 w-3.5" />
+                    Stack
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Half-page turns: the screen first shows the top of the next page over the
+                bottom of this one, so the end of a page and the start of the next are both
+                in view while you play across the turn. */}
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                <span className="text-xs font-medium text-[var(--text-muted)]">Turn By</span>
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  {layout.pagesPerView === 1
+                    ? halfPage
+                      ? 'Each turn shows the next page’s top half first, then the whole page'
+                      : 'Each turn shows the whole next page'
+                    : 'Half-page turns work with 1 page on screen'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 sm:max-w-sm">
+                {([false, true] as const).map((on) => (
+                  <button
+                    key={String(on)}
+                    type="button"
+                    aria-pressed={halfPage === on}
+                    disabled={layout.pagesPerView !== 1 && on}
+                    onClick={() => onHalfPageChange(on)}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-colors disabled:opacity-40 ${
+                      halfPage === on && (layout.pagesPerView === 1 || !on)
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'bg-[var(--bg-elevated)] hover:opacity-85'
+                    }`}
+                  >
+                    {on ? <Rows2 className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
+                    {on ? 'Half Page' : 'Whole Page'}
                   </button>
                 ))}
               </div>
             </div>
 
+            {/* Virtualized Visual Performance Timeline */}
+            <div className="flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs font-semibold">
+                    Performance Flip Timeline
+                  </span>
+                  <span className="ml-2 text-xs text-[var(--text-muted)]">
+                    {activeLength} pages · drag, reorder, or duplicate repeats
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {activeLength > 24 && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const n = parseInt(jumpStepDraft, 10);
+                        if (!Number.isNaN(n) && timelineScrollRef.current) {
+                          const clampedIdx = Math.max(0, Math.min(activeLength - 1, n - 1));
+                          const left = Math.max(
+                            0,
+                            clampedIdx * TIMELINE_STRIDE - timelineViewportW / 2 + TIMELINE_CARD_W / 2,
+                          );
+                          timelineScrollRef.current.scrollTo({ left, behavior: 'smooth' });
+                          setTimelineScrollLeft(left);
+                        }
+                        setJumpStepDraft('');
+                      }}
+                      className="flex items-center gap-1"
+                    >
+                      <input
+                        type="number"
+                        min={1}
+                        max={activeLength}
+                        value={jumpStepDraft}
+                        onChange={(e) => setJumpStepDraft(e.target.value)}
+                        placeholder="Scroll to #…"
+                        className="w-24 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] outline-none focus:border-[var(--accent)]"
+                      />
+                    </form>
+                  )}
+                  {hasCustomOrder && (
+                    <button
+                      type="button"
+                      onClick={resetOrder}
+                      className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--accent)] hover:bg-[var(--bg-elevated)]"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Reset 1–{totalPages}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div
+                ref={timelineScrollRef}
+                onScroll={(e) => setTimelineScrollLeft(e.currentTarget.scrollLeft)}
+                onWheel={(e) => {
+                  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                    e.currentTarget.scrollLeft += e.deltaY;
+                  }
+                }}
+                className="overflow-x-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3"
+              >
+                <div
+                  className="relative"
+                  style={{ width: `${timelineTotalW}px`, height: '190px' }}
+                >
+                  {visibleTimelineItems.map(({ idx, pageNum }) => {
+                    const thumb = thumbs[pageNum];
+                    const isDragging = dragIdx === idx;
+                    return (
+                      <div
+                        key={`${idx}-${pageNum}`}
+                        draggable
+                        onDragStart={() => setDragIdx(idx)}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={() => {
+                          if (dragIdx !== null) reorderDrop(dragIdx, idx);
+                          setDragIdx(null);
+                        }}
+                        onDragEnd={() => setDragIdx(null)}
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          left: `${idx * TIMELINE_STRIDE}px`,
+                          width: `${TIMELINE_CARD_W}px`,
+                        }}
+                        className={`group flex cursor-grab flex-col overflow-hidden rounded-xl border bg-[var(--bg-surface)] shadow-xs transition-colors active:cursor-grabbing ${
+                          isDragging
+                            ? 'scale-95 border-[var(--accent)] opacity-60'
+                            : 'border-[var(--border-subtle)] hover:border-[var(--accent)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between bg-[var(--bg-elevated)]/70 px-2 py-1 text-[10px] font-semibold">
+                          <span className="text-[var(--text-muted)]">#{idx + 1}</span>
+                          <span className="rounded bg-[var(--accent)]/15 px-1.5 text-[var(--accent)]">
+                            p.{pageNum}
+                          </span>
+                        </div>
+
+                        <div className="relative aspect-[3/4] w-full bg-[#fbfaf6]">
+                          <AnnotatedThumbnail
+                            src={thumb}
+                            alt={`Page ${pageNum}`}
+                            annotations={annotations}
+                            annotationsVisible={annotationsVisible}
+                            pageNumber={pageNum}
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveAt(idx, -1)}
+                            title="Move earlier"
+                            aria-label="Move earlier"
+                            className="rounded p-1 hover:bg-[var(--bg-elevated)] disabled:opacity-25"
+                          >
+                            <ChevronLeft className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => duplicateAt(idx)}
+                            title="Duplicate page (for repeats)"
+                            aria-label={`Duplicate page ${pageNum}`}
+                            className="rounded p-1 text-[var(--accent)] hover:bg-[var(--bg-elevated)]"
+                          >
+                            <CopyPlus className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === activeLength - 1}
+                            onClick={() => moveAt(idx, 1)}
+                            title="Move later"
+                            aria-label="Move later"
+                            className="rounded p-1 hover:bg-[var(--bg-elevated)] disabled:opacity-25"
+                          >
+                            <ChevronRight className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={activeLength <= 1}
+                            onClick={() => removeAt(idx)}
+                            title="Remove from timeline"
+                            aria-label="Remove from timeline"
+                            className="rounded p-1 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-red-500 disabled:opacity-25"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Virtualized Source Page Palette to Append Repeats */}
             <div className="flex flex-col gap-2">
-              <span className="text-xs font-medium text-[var(--text-muted)]">
-                Flip Per Click (max {layout.pagesPerView})
-              </span>
-              <div className="flex gap-1.5">
-                {allowedFlipSteps.map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    onClick={() => setFlipStep(n)}
-                    className={`flex-1 rounded-xl py-2 text-sm font-semibold transition-colors ${
-                      layout.flipStep === n
-                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                        : 'bg-[var(--bg-elevated)] hover:opacity-85'
-                    }`}
-                  >
-                    +{n}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <span className="text-xs font-medium text-[var(--text-muted)]">
-                Spread Orientation
-              </span>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setOrientation('horizontal')}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-colors ${
-                    layout.orientation === 'horizontal'
-                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                      : 'bg-[var(--bg-elevated)] hover:opacity-85'
-                  }`}
-                >
-                  <Columns2 className="h-3.5 w-3.5" />
-                  Side
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOrientation('vertical')}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-colors ${
-                    layout.orientation === 'vertical'
-                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                      : 'bg-[var(--bg-elevated)] hover:opacity-85'
-                  }`}
-                >
-                  <Rows2 className="h-3.5 w-3.5" />
-                  Stack
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Half-page turns: the screen first shows the top of the next page over the
-              bottom of this one, so the end of a page and the start of the next are both
-              in view while you play across the turn. */}
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-              <span className="text-xs font-medium text-[var(--text-muted)]">Turn By</span>
-              <span className="text-[11px] text-[var(--text-muted)]">
-                {layout.pagesPerView === 1
-                  ? halfPage
-                    ? 'Each turn shows the next page’s top half first, then the whole page'
-                    : 'Each turn shows the whole next page'
-                  : 'Half-page turns work with 1 page on screen'}
-              </span>
-            </div>
-            <div className="grid grid-cols-2 gap-1.5 sm:max-w-sm">
-              {([false, true] as const).map((on) => (
-                <button
-                  key={String(on)}
-                  type="button"
-                  aria-pressed={halfPage === on}
-                  disabled={layout.pagesPerView !== 1 && on}
-                  onClick={() => onHalfPageChange(on)}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-colors disabled:opacity-40 ${
-                    halfPage === on && (layout.pagesPerView === 1 || !on)
-                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                      : 'bg-[var(--bg-elevated)] hover:opacity-85'
-                  }`}
-                >
-                  {on ? <Rows2 className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
-                  {on ? 'Half Page' : 'Whole Page'}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Virtualized Visual Performance Timeline */}
-          <div className="flex flex-col gap-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <span className="text-xs font-semibold">
-                  Performance Flip Timeline
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-muted)]">
+                  <Plus className="h-3.5 w-3.5" /> Tap any original page to append to timeline
                 </span>
-                <span className="ml-2 text-xs text-[var(--text-muted)]">
-                  {activeLength} pages · drag, reorder, or duplicate repeats
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                {activeLength > 24 && (
+                {totalPages > 24 && (
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      const n = parseInt(jumpStepDraft, 10);
-                      if (!Number.isNaN(n) && timelineScrollRef.current) {
-                        const clampedIdx = Math.max(0, Math.min(activeLength - 1, n - 1));
-                        const left = Math.max(
-                          0,
-                          clampedIdx * TIMELINE_STRIDE - timelineViewportW / 2 + TIMELINE_CARD_W / 2,
-                        );
-                        timelineScrollRef.current.scrollTo({ left, behavior: 'smooth' });
-                        setTimelineScrollLeft(left);
+                      const n = parseInt(appendPageDraft, 10);
+                      if (!Number.isNaN(n) && n >= 1 && n <= totalPages) {
+                        appendPage(n);
                       }
-                      setJumpStepDraft('');
+                      setAppendPageDraft('');
                     }}
                     className="flex items-center gap-1"
                   >
                     <input
                       type="number"
                       min={1}
-                      max={activeLength}
-                      value={jumpStepDraft}
-                      onChange={(e) => setJumpStepDraft(e.target.value)}
-                      placeholder="Scroll to #…"
-                      className="w-24 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] outline-none focus:border-[var(--accent)]"
+                      max={totalPages}
+                      value={appendPageDraft}
+                      onChange={(e) => setAppendPageDraft(e.target.value)}
+                      placeholder={`+ Append p.1-${totalPages}`}
+                      className="w-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] outline-none focus:border-[var(--accent)]"
                     />
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-semibold hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                    >
+                      Add
+                    </button>
                   </form>
                 )}
-                {hasCustomOrder && (
-                  <button
-                    type="button"
-                    onClick={resetOrder}
-                    className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--accent)] hover:bg-[var(--bg-elevated)]"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    Reset 1–{totalPages}
-                  </button>
-                )}
               </div>
-            </div>
-
-            <div
-              ref={timelineScrollRef}
-              onScroll={(e) => setTimelineScrollLeft(e.currentTarget.scrollLeft)}
-              onWheel={(e) => {
-                if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                  e.currentTarget.scrollLeft += e.deltaY;
-                }
-              }}
-              className="overflow-x-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3"
-            >
               <div
-                className="relative"
-                style={{ width: `${timelineTotalW}px`, height: '190px' }}
+                ref={paletteScrollRef}
+                onScroll={(e) => setPaletteScrollLeft(e.currentTarget.scrollLeft)}
+                onWheel={(e) => {
+                  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                    e.currentTarget.scrollLeft += e.deltaY;
+                  }
+                }}
+                className="overflow-x-auto pb-1"
               >
-                {visibleTimelineItems.map(({ idx, pageNum }) => {
-                  const thumb = thumbs[pageNum];
-                  const isDragging = dragIdx === idx;
-                  return (
-                    <div
-                      key={`${idx}-${pageNum}`}
-                      draggable
-                      onDragStart={() => setDragIdx(idx)}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={() => {
-                        if (dragIdx !== null) reorderDrop(dragIdx, idx);
-                        setDragIdx(null);
-                      }}
-                      onDragEnd={() => setDragIdx(null)}
-                      style={{
-                        position: 'absolute',
-                        top: 0,
-                        left: `${idx * TIMELINE_STRIDE}px`,
-                        width: `${TIMELINE_CARD_W}px`,
-                      }}
-                      className={`group flex cursor-grab flex-col overflow-hidden rounded-xl border bg-[var(--bg-surface)] shadow-xs transition-colors active:cursor-grabbing ${
-                        isDragging
-                          ? 'scale-95 border-[var(--accent)] opacity-60'
-                          : 'border-[var(--border-subtle)] hover:border-[var(--accent)]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between bg-[var(--bg-elevated)]/70 px-2 py-1 text-[10px] font-semibold">
-                        <span className="text-[var(--text-muted)]">#{idx + 1}</span>
-                        <span className="rounded bg-[var(--accent)]/15 px-1.5 text-[var(--accent)]">
-                          p.{pageNum}
-                        </span>
-                      </div>
-
-                      <div className="relative aspect-[3/4] w-full bg-[#fbfaf6]">
-                        <AnnotatedThumbnail
-                          src={thumb}
-                          alt={`Page ${pageNum}`}
-                          annotations={annotations}
-                          annotationsVisible={annotationsVisible}
-                          pageNumber={pageNum}
-                        />
-                      </div>
-
-                      <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => moveAt(idx, -1)}
-                          title="Move earlier"
-                          aria-label="Move earlier"
-                          className="rounded p-1 hover:bg-[var(--bg-elevated)] disabled:opacity-25"
-                        >
-                          <ChevronLeft className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => duplicateAt(idx)}
-                          title="Duplicate page (for repeats)"
-                          aria-label={`Duplicate page ${pageNum}`}
-                          className="rounded p-1 text-[var(--accent)] hover:bg-[var(--bg-elevated)]"
-                        >
-                          <CopyPlus className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === activeLength - 1}
-                          onClick={() => moveAt(idx, 1)}
-                          title="Move later"
-                          aria-label="Move later"
-                          className="rounded p-1 hover:bg-[var(--bg-elevated)] disabled:opacity-25"
-                        >
-                          <ChevronRight className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={activeLength <= 1}
-                          onClick={() => removeAt(idx)}
-                          title="Remove from timeline"
-                          aria-label="Remove from timeline"
-                          className="rounded p-1 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-red-500 disabled:opacity-25"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* Virtualized Source Page Palette to Append Repeats */}
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-muted)]">
-                <Plus className="h-3.5 w-3.5" /> Tap any original page to append to timeline
-              </span>
-              {totalPages > 24 && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const n = parseInt(appendPageDraft, 10);
-                    if (!Number.isNaN(n) && n >= 1 && n <= totalPages) {
-                      appendPage(n);
-                    }
-                    setAppendPageDraft('');
-                  }}
-                  className="flex items-center gap-1"
+                <div
+                  className="relative"
+                  style={{ width: `${paletteTotalW}px`, height: '108px' }}
                 >
-                  <input
-                    type="number"
-                    min={1}
-                    max={totalPages}
-                    value={appendPageDraft}
-                    onChange={(e) => setAppendPageDraft(e.target.value)}
-                    placeholder={`+ Append p.1-${totalPages}`}
-                    className="w-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] outline-none focus:border-[var(--accent)]"
-                  />
-                  <button
-                    type="submit"
-                    className="rounded-lg bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-semibold hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
-                  >
-                    Add
-                  </button>
-                </form>
-              )}
-            </div>
-            <div
-              ref={paletteScrollRef}
-              onScroll={(e) => setPaletteScrollLeft(e.currentTarget.scrollLeft)}
-              onWheel={(e) => {
-                if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                  e.currentTarget.scrollLeft += e.deltaY;
-                }
-              }}
-              className="overflow-x-auto pb-1"
-            >
-              <div
-                className="relative"
-                style={{ width: `${paletteTotalW}px`, height: '108px' }}
-              >
-                {visiblePalettePages.map((pageNum) => {
-                  const thumb = thumbs[pageNum];
-                  return (
-                    <button
-                      key={pageNum}
-                      type="button"
-                      onClick={() => appendPage(pageNum)}
-                      style={{
-                        position: 'absolute',
-                        top: 0,
-                        left: `${(pageNum - 1) * PALETTE_STRIDE}px`,
-                        width: `${PALETTE_CARD_W}px`,
-                      }}
-                      className="flex flex-col overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] transition-colors hover:border-[var(--accent)]"
-                    >
-                      <div className="aspect-[3/4] w-full bg-[#fbfaf6]">
-                        <AnnotatedThumbnail
-                          src={thumb}
-                          alt={`Original page ${pageNum}`}
-                          annotations={annotations}
-                          annotationsVisible={annotationsVisible}
-                          pageNumber={pageNum}
-                        />
-                      </div>
-                      <span className="py-0.5 text-center text-[10px] font-semibold">
-                        + p.{pageNum}
-                      </span>
-                    </button>
-                  );
-                })}
+                  {visiblePalettePages.map((pageNum) => {
+                    const thumb = thumbs[pageNum];
+                    return (
+                      <button
+                        key={pageNum}
+                        type="button"
+                        onClick={() => appendPage(pageNum)}
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          left: `${(pageNum - 1) * PALETTE_STRIDE}px`,
+                          width: `${PALETTE_CARD_W}px`,
+                        }}
+                        className="flex flex-col overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] transition-colors hover:border-[var(--accent)]"
+                      >
+                        <div className="aspect-[3/4] w-full bg-[#fbfaf6]">
+                          <AnnotatedThumbnail
+                            src={thumb}
+                            alt={`Original page ${pageNum}`}
+                            annotations={annotations}
+                            annotationsVisible={annotationsVisible}
+                            pageNumber={pageNum}
+                          />
+                        </div>
+                        <span className="py-0.5 text-center text-[10px] font-semibold">
+                          + p.{pageNum}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </div>

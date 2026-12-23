@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Download, Loader2, Send, Share2, Users, X } from 'lucide-react';
+import { Check, Download, Loader2, Send, Share2, Users } from 'lucide-react';
+import { WindowHeader } from './WindowHeader';
 import type { ScoreRecord } from '../types/score';
 import {
   exportScoresPackage,
@@ -267,24 +268,14 @@ export const BulkShareDialog: React.FC<BulkShareDialogProps> = ({
       onClose={onClose}
       className="folio-dialog !max-w-[min(94vw,480px)]"
     >
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-4">
-        <div className="flex items-center gap-2">
-          <Share2 className="h-4 w-4 text-[var(--accent)]" />
-          <h2 id="bulk-share-title" className="text-sm font-semibold">
-            {heading}
-          </h2>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close"
-          className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
-        >
-          <X className="h-4 w-4" />
-        </button>
-      </div>
+      <WindowHeader
+        id="bulk-share-title"
+        title={heading}
+        icon={<Share2 className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden />}
+        onClose={onClose}
+      />
 
-      <div className="flex max-h-[76vh] flex-col gap-4 overflow-y-auto p-5">
+      <div className="folio-window-body flex flex-col gap-4 p-5">
         <p className="text-xs leading-relaxed text-[var(--text-muted)]">
           {wholeLibrary ? `All ${count} scores, with` : 'Includes'} your markings, jump buttons,
           page layout, tags and details. Your favourites, playlists and practice history stay
@@ -317,7 +308,7 @@ export const BulkShareDialog: React.FC<BulkShareDialogProps> = ({
             <>
             <FriendSearchBox list={list} />
             <ul
-              className={`flex flex-col gap-1.5 ${list.searchable ? 'max-h-[min(40vh,320px)] overflow-y-auto overscroll-contain' : ''}`}
+              className={`flex flex-col gap-1.5 ${list.searchable ? 'max-h-[min(40dvh,320px)] overflow-y-auto overscroll-contain' : ''}`}
               aria-label="Friends"
             >
               {list.shown.map((f) => {

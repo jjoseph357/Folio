@@ -1,5 +1,6 @@
 import React, { startTransition, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { BatteryCharging, BookOpen, Check, ChevronDown, Clock, Monitor, Moon, Palette, Pipette, Star, Sun, X } from 'lucide-react';
+import { BatteryCharging, BookOpen, Check, ChevronDown, Clock, Monitor, Moon, Palette, Pipette, Star, Sun } from 'lucide-react';
+import { WindowHeader } from './WindowHeader';
 import { SCENE_CATEGORIES, type SceneCategory, type SceneId } from '../themes/scenicThemes';
 import { THEMES, tryMarkColors, type ThemeDefinition, type ThemeId } from '../themes/themes';
 import { MARK_LABEL, MARK_VAR, type ScoreMark } from '../services/scoreMarks';
@@ -486,33 +487,19 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
       {...({ closedby: 'any' } as Record<string, string>)}
       aria-labelledby="theme-picker-title"
       onClose={onClose}
-      className="folio-dialog !max-h-[90vh] !max-w-[min(94vw,760px)]"
+      className="folio-dialog !max-w-[min(94vw,760px)]"
     >
-      <div className="flex max-h-[90vh] flex-col">
-        <div className="flex items-center justify-between gap-3 px-5 pt-3.5 pb-2">
-          <div className="flex items-center gap-2">
-            <Palette className="h-4 w-4 text-[var(--accent)]" aria-hidden />
-            <div>
-              <h1 id="theme-picker-title" className="text-sm font-semibold">
-                Themes
-              </h1>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                {activeName} is on. Pick another to try it.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Themes"
-            title="Close"
-            className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)] pointer-coarse:h-11 pointer-coarse:w-11"
-          >
-            <X className="h-4 w-4" aria-hidden />
-          </button>
-        </div>
+      <div className="flex min-h-0 flex-col">
+        <WindowHeader
+          id="theme-picker-title"
+          title="Themes"
+          icon={<Palette className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden />}
+          note={`${activeName} is on. Pick another to try it.`}
+          closeLabel="Close Themes"
+          onClose={onClose}
+        />
 
-        <div className="flex flex-col gap-2 border-b border-[var(--border-subtle)] pb-3">
+        <div className="flex shrink-0 flex-col gap-2 border-b border-[var(--border-subtle)] py-3">
           <div className="flex flex-wrap items-center gap-1.5 px-5">
             {(
               [
@@ -593,7 +580,7 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
           ))}
         </div>
 
-        <div className="flex items-center justify-end border-t border-[var(--border-subtle)] px-5 py-3">
+        <div className="flex shrink-0 items-center justify-end border-t border-[var(--border-subtle)] px-5 py-3 [@media(max-height:480px)]:hidden">
           <button
             type="button"
             onClick={onClose}

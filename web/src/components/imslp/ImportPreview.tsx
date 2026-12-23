@@ -84,7 +84,7 @@ export const ImportPreview: React.FC<ImportPreviewProps> = ({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] px-5 pb-3.5">
+      <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] px-5 pt-3 pb-3.5">
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
@@ -324,7 +324,7 @@ const PageZoom: React.FC<{
           type="button"
           onClick={onClose}
           aria-label="Close page"
-          className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-surface)]"
+          className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-surface)] pointer-coarse:h-11 pointer-coarse:w-11"
         >
           <X className="h-4 w-4" />
         </button>

@@ -105,7 +105,7 @@ export const PreviewBar: React.FC<PreviewBarProps> = ({
               type="button"
               onClick={() => setOpen(false)}
               aria-label="Close"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+              className="-mt-1 -mr-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)] pointer-coarse:h-11 pointer-coarse:w-11"
             >
               <X className="h-4 w-4" />
             </button>

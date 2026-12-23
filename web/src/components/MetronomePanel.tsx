@@ -470,7 +470,7 @@ export const MetronomePanel: React.FC<MetronomePanelProps> = ({
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       aria-label="Metronome and Practice Progress"
-      className="fixed top-15 right-3 z-40 flex max-h-[calc(100vh-5rem)] w-[min(94vw,430px)] flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[0_24px_60px_rgba(0,0,0,0.42)]"
+      className="fixed top-[calc(var(--safe-top)+3.75rem)] right-3 z-40 flex max-h-[calc(100dvh-var(--safe-top)-4.5rem)] w-[min(94vw,430px)] flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[0_24px_60px_rgba(0,0,0,0.42)]"
     >
       {/* Confetti overlay canvas */}
       <canvas
@@ -523,7 +523,7 @@ export const MetronomePanel: React.FC<MetronomePanelProps> = ({
           type="button"
           onClick={onClose}
           aria-label="Close Metronome"
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)] pointer-coarse:h-11 pointer-coarse:w-11"
         >
           <X className="h-4 w-4" />
         </button>

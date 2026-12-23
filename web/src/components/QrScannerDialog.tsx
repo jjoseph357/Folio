@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, Loader2, X } from 'lucide-react';
+import { Camera, Loader2 } from 'lucide-react';
+import { WindowHeader } from './WindowHeader';
 
 type Detect = (video: HTMLVideoElement) => Promise<string | null>;
 
@@ -186,72 +187,67 @@ const QrScannerDialog: React.FC<{
       onClose={onClose}
       className="folio-dialog !max-w-[min(94vw,420px)]"
     >
-      <div className="flex flex-col gap-3 p-5">
-        <div className="flex items-center justify-between">
-          <h2 id="qr-scan-title" className="flex items-center gap-2 text-sm font-semibold">
-            <Camera className="h-4 w-4 text-[var(--accent)]" /> Scan a friend&rsquo;s code
-          </h2>
-          <button
-            type="button"
-            onClick={close}
-            aria-label="Close"
-            className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+      <div className="flex min-h-0 flex-col">
+        <WindowHeader
+          id="qr-scan-title"
+          title="Scan a Friend’s Code"
+          icon={<Camera className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden />}
+          onClose={close}
+        />
 
-        <div className="relative aspect-square w-full overflow-hidden rounded-2xl bg-black">
-          <video
-            ref={videoRef}
-            playsInline
-            muted
-            autoPlay
-            aria-hidden
-            className={`h-full w-full object-cover ${phase.kind === 'scanning' ? '' : 'opacity-0'}`}
-          />
-          {phase.kind === 'scanning' && (
-            <div
+        <div className="folio-window-body flex flex-col gap-3 px-5 pt-4 pb-5 sm:px-6 sm:pb-6">
+          <div className="relative aspect-square w-full overflow-hidden rounded-2xl bg-black">
+            <video
+              ref={videoRef}
+              playsInline
+              muted
+              autoPlay
               aria-hidden
-              className="pointer-events-none absolute inset-[18%] rounded-2xl border-2 border-white/85 shadow-[0_0_0_999px_rgba(0,0,0,0.35)]"
+              className={`h-full w-full object-cover ${phase.kind === 'scanning' ? '' : 'opacity-0'}`}
             />
-          )}
-          {phase.kind !== 'scanning' && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-xs text-white/85">
-              {phase.kind === 'starting' && (
-                <>
-                  <Loader2 className="h-6 w-6 animate-spin" />
-                  <span>Starting the camera…</span>
-                </>
-              )}
-              {phase.kind === 'paused' && (
-                <>
-                  <span>The camera turned off to save battery.</span>
-                  <button
-                    type="button"
-                    onClick={() => setRun((n) => n + 1)}
-                    className="rounded-xl bg-white px-4 py-2 text-xs font-semibold text-black"
-                  >
-                    Scan again
-                  </button>
-                </>
-              )}
-              {phase.kind === 'error' && <span className="leading-relaxed">{phase.message}</span>}
-            </div>
-          )}
-          {hint && (
-            <p
-              role="status"
-              className="absolute inset-x-3 bottom-3 rounded-lg bg-black/70 px-3 py-1.5 text-center text-[11px] text-white"
-            >
-              {hint}
-            </p>
-          )}
-        </div>
+            {phase.kind === 'scanning' && (
+              <div
+                aria-hidden
+                className="pointer-events-none absolute inset-[18%] rounded-2xl border-2 border-white/85 shadow-[0_0_0_999px_rgba(0,0,0,0.35)]"
+              />
+            )}
+            {phase.kind !== 'scanning' && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-xs text-white/85">
+                {phase.kind === 'starting' && (
+                  <>
+                    <Loader2 className="h-6 w-6 animate-spin" />
+                    <span>Starting the camera…</span>
+                  </>
+                )}
+                {phase.kind === 'paused' && (
+                  <>
+                    <span>The camera turned off to save battery.</span>
+                    <button
+                      type="button"
+                      onClick={() => setRun((n) => n + 1)}
+                      className="rounded-xl bg-white px-4 py-2 text-xs font-semibold text-black"
+                    >
+                      Scan again
+                    </button>
+                  </>
+                )}
+                {phase.kind === 'error' && <span className="leading-relaxed">{phase.message}</span>}
+              </div>
+            )}
+            {hint && (
+              <p
+                role="status"
+                className="absolute inset-x-3 bottom-3 rounded-lg bg-black/70 px-3 py-1.5 text-center text-[11px] text-white"
+              >
+                {hint}
+              </p>
+            )}
+          </div>
 
-        <p className="text-center text-[11px] leading-relaxed text-[var(--text-muted)]">
-          On your friend&rsquo;s device: Folio › Friends › <strong>My QR code</strong>.
-        </p>
+          <p className="text-center text-[11px] leading-relaxed text-[var(--text-muted)]">
+            On your friend&rsquo;s device: Folio › Friends › <strong>My QR code</strong>.
+          </p>
+        </div>
       </div>
     </dialog>
   );

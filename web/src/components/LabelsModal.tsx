@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ListMusic, Pencil, Plus, Tag, Trash2, X } from 'lucide-react';
+import { ListMusic, Pencil, Plus, Tag, Trash2 } from 'lucide-react';
+import { WindowHeader } from './WindowHeader';
 import type { LibraryLabel } from './LabelModal';
 
 type LabelKind = LibraryLabel['kind'];
@@ -117,21 +118,10 @@ export const LabelsModal: React.FC<LabelsModalProps> = ({
     >
       {open && (
         // One height for both lists and any search: nothing moves under a finger.
-        <div className="flex h-[min(85dvh,600px)] flex-col gap-3 p-5 pb-3">
-          <div className="flex items-center gap-2">
-            <h1 id="labels-modal-title" className="min-w-0 flex-1 text-base font-semibold">
-              Tags & Playlists
-            </h1>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-              title="Close"
-              className="-my-2 -mr-2 flex h-9 w-9 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)] pointer-coarse:h-11 pointer-coarse:w-11"
-            >
-              <X className="h-4 w-4" aria-hidden />
-            </button>
-          </div>
+        <div className="flex h-[min(var(--window-height),600px)] min-h-0 flex-col">
+          <WindowHeader id="labels-modal-title" title="Tags & Playlists" onClose={onClose} />
+
+          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-5 pt-4 pb-3 sm:px-6">
 
           <div role="group" aria-label="What to edit" className="grid grid-cols-2 gap-2">
             {tab('tag', 'Tags', tags.length)}
@@ -210,6 +200,7 @@ export const LabelsModal: React.FC<LabelsModalProps> = ({
               </li>
             )}
           </ul>
+          </div>
         </div>
       )}
     </dialog>

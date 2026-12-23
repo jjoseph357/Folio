@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bold, Italic, Trash2, Type, X } from 'lucide-react';
+import { Bold, Italic, Trash2, Type } from 'lucide-react';
+import { WindowHeader } from './WindowHeader';
 import { safeUuid } from '../utils/uuid';
 import {
   getTextLabelFontCss,
@@ -260,296 +261,352 @@ export const TextLabelModal: React.FC<TextLabelModalProps> = ({
       {...({ closedby: 'any' } as Record<string, string>)}
       aria-labelledby="text-label-dialog-title"
       onClose={onClose}
-      className="folio-dialog !max-h-[92vh] !max-w-[min(94vw,540px)]"
+      className="folio-dialog !max-w-[min(94vw,540px)]"
     >
       <form
         onSubmit={handleSubmit}
-        className="flex max-h-[92vh] flex-col gap-4 overflow-y-auto p-5 sm:p-6"
+        className="flex min-h-0 flex-col"
       >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Type className="h-4 w-4 text-[var(--accent)]" />
-            <h1 id="text-label-dialog-title" className="text-base font-semibold">
-              {initial ? 'Edit Text Label' : 'Add Text Label'}
-            </h1>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+        <WindowHeader
+          id="text-label-dialog-title"
+          title={initial ? 'Edit Text Label' : 'Add Text Label'}
+          icon={<Type className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden />}
+          onClose={onClose}
+        />
 
-        {/* Live WYSIWYG Preview on faint sheet-paper staff background */}
-        <div
-          className="relative flex min-h-[84px] items-center justify-center overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[#fcfbf7] p-4"
-          style={{
-            backgroundImage:
-              'repeating-linear-gradient(to bottom, transparent 0, transparent 9px, rgba(0,0,0,0.08) 9px, rgba(0,0,0,0.08) 10px)',
-          }}
-        >
-          <span
+        <div className="folio-window-body flex flex-col gap-4 px-5 pt-4 pb-5 sm:px-6 sm:pb-6">
+          {/* Live WYSIWYG Preview on faint sheet-paper staff background */}
+          <div
+            className="relative flex min-h-[84px] items-center justify-center overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[#fcfbf7] p-4"
             style={{
-              fontFamily: getTextLabelFontCss(fontFamily),
-              fontSize: `${fontSize}px`,
-              fontWeight,
-              fontStyle,
-              color: textColor,
-              textShadow: buildTextOutlineShadow(textOutlineColor),
-              backgroundColor:
-                bgShape !== 'none' && bgColor ? hexToRgba(bgColor, bgOpacity) : 'transparent',
-              borderRadius: previewRadius,
-              border:
-                bgShape !== 'none' && borderColor && borderWidth > 0
-                  ? `${borderWidth}px solid ${borderColor}`
-                  : 'none',
-              padding: bgShape === 'none' ? '2px 4px' : bgShape === 'pill' ? '4px 14px' : '4px 10px',
-              whiteSpace: 'pre-wrap',
-              lineHeight: 1.2,
-              textAlign: 'center',
+              backgroundImage:
+                'repeating-linear-gradient(to bottom, transparent 0, transparent 9px, rgba(0,0,0,0.08) 9px, rgba(0,0,0,0.08) 10px)',
             }}
           >
-            {text.trim() || 'Sample Note'}
-          </span>
-        </div>
-
-        {/* Quick presets */}
-        <div className="flex flex-wrap gap-1.5">
-          {TEXT_PRESETS.map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => setText(p)}
-              className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+            <span
+              style={{
+                fontFamily: getTextLabelFontCss(fontFamily),
+                fontSize: `${fontSize}px`,
+                fontWeight,
+                fontStyle,
+                color: textColor,
+                textShadow: buildTextOutlineShadow(textOutlineColor),
+                backgroundColor:
+                  bgShape !== 'none' && bgColor ? hexToRgba(bgColor, bgOpacity) : 'transparent',
+                borderRadius: previewRadius,
+                border:
+                  bgShape !== 'none' && borderColor && borderWidth > 0
+                    ? `${borderWidth}px solid ${borderColor}`
+                    : 'none',
+                padding: bgShape === 'none' ? '2px 4px' : bgShape === 'pill' ? '4px 14px' : '4px 10px',
+                whiteSpace: 'pre-wrap',
+                lineHeight: 1.2,
+                textAlign: 'center',
+              }}
             >
-              {p}
-            </button>
-          ))}
-        </div>
+              {text.trim() || 'Sample Note'}
+            </span>
+          </div>
 
-        {/* Text Input */}
-        <label className="flex flex-col gap-1 text-xs font-medium text-[var(--text-muted)]">
-          Label Text
-          <textarea
-            rows={2}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="e.g. Watch conductor, softer here, 3-2-1 fingering…"
-            autoFocus
-            maxLength={140}
-            className="resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-          />
-        </label>
-
-        {/* Font Picker */}
-        <div className="flex flex-col gap-1.5">
-          <span className="text-xs font-medium text-[var(--text-muted)]">Font</span>
-          <div className="grid grid-cols-3 gap-1.5">
-            {TEXT_FONT_OPTIONS.map((opt) => (
+          {/* Quick presets */}
+          <div className="flex flex-wrap gap-1.5">
+            {TEXT_PRESETS.map((p) => (
               <button
-                key={opt.id}
+                key={p}
                 type="button"
-                onClick={() => setFontFamily(opt.id)}
-                style={{ fontFamily: opt.css }}
-                aria-pressed={fontFamily === opt.id}
-                className={`truncate rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                  fontFamily === opt.id
-                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-85'
-                }`}
+                onClick={() => setText(p)}
+                className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
               >
-                {opt.label}
+                {p}
               </button>
             ))}
           </div>
-        </div>
 
-        {/* Size + Bold/Italic */}
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="flex flex-1 items-center gap-2 text-xs font-medium text-[var(--text-muted)]">
-            <span>Size</span>
-            <input
-              type="range"
-              min={10}
-              max={48}
-              step={1}
-              value={fontSize}
-              onChange={(e) => setFontSize(Number(e.target.value))}
-              className="flex-1 accent-[var(--accent)]"
+          {/* Text Input */}
+          <label className="flex flex-col gap-1 text-xs font-medium text-[var(--text-muted)]">
+            Label Text
+            <textarea
+              rows={2}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="e.g. Watch conductor, softer here, 3-2-1 fingering…"
+              autoFocus
+              maxLength={140}
+              className="resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             />
-            <span className="w-8 text-right font-semibold tabular-nums text-[var(--text-primary)]">
-              {fontSize}
-            </span>
           </label>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setFontWeight((w) => (w === 'bold' ? 'normal' : 'bold'))}
-              aria-pressed={fontWeight === 'bold'}
-              title="Bold"
-              className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
-                fontWeight === 'bold'
-                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                  : 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-              }`}
-            >
-              <Bold className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setFontStyle((s) => (s === 'italic' ? 'normal' : 'italic'))}
-              aria-pressed={fontStyle === 'italic'}
-              title="Italic"
-              className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
-                fontStyle === 'italic'
-                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                  : 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-              }`}
-            >
-              <Italic className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
 
-        {/* Font Color & Text Outline */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {/* Font Picker */}
           <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-[var(--text-muted)]">Font Color</span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {FONT_COLORS.map((c) => (
+            <span className="text-xs font-medium text-[var(--text-muted)]">Font</span>
+            <div className="grid grid-cols-3 gap-1.5">
+              {TEXT_FONT_OPTIONS.map((opt) => (
                 <button
-                  key={c}
+                  key={opt.id}
                   type="button"
-                  onClick={() => setTextColor(c)}
-                  aria-label={`Font color ${c}`}
-                  style={{ backgroundColor: c }}
-                  className={`h-6 w-6 rounded-full border border-black/15 transition-transform ${
-                    textColor.toLowerCase() === c.toLowerCase()
-                      ? 'scale-115 ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)]'
-                      : 'hover:scale-110'
-                  }`}
-                />
-              ))}
-              <label
-                title="Custom font color"
-                className="relative h-6 w-6 cursor-pointer overflow-hidden rounded-full border border-black/15"
-                style={{
-                  background:
-                    'conic-gradient(#ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
-                }}
-              >
-                <input
-                  type="color"
-                  value={textColor}
-                  onChange={(e) => setTextColor(e.target.value)}
-                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                />
-              </label>
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-[var(--text-muted)]">Text Outline</span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setTextOutlineColor(null)}
-                className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                  textOutlineColor === null
-                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                    : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
-                }`}
-              >
-                Off
-              </button>
-              {OUTLINE_COLORS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setTextOutlineColor(c)}
-                  aria-label={`Text outline ${c}`}
-                  style={{ backgroundColor: c }}
-                  className={`h-6 w-6 rounded-full border border-black/15 transition-transform ${
-                    textOutlineColor?.toLowerCase() === c.toLowerCase()
-                      ? 'scale-115 ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)]'
-                      : 'hover:scale-110'
-                  }`}
-                />
-              ))}
-              <label
-                title="Custom text outline color"
-                className="relative h-6 w-6 cursor-pointer overflow-hidden rounded-full border border-black/15"
-                style={{
-                  background:
-                    'conic-gradient(#ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
-                }}
-              >
-                <input
-                  type="color"
-                  value={textOutlineColor ?? '#ffffff'}
-                  onChange={(e) => setTextOutlineColor(e.target.value)}
-                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                />
-              </label>
-            </div>
-          </div>
-        </div>
-
-        {/* Background Shape, Fill Color, Opacity, and Shape Outline */}
-        <div className="flex flex-col gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[var(--text-muted)]">
-              Background Shape
-            </span>
-            <div className="flex gap-1">
-              {SHAPES.map((sh) => (
-                <button
-                  key={sh.id}
-                  type="button"
-                  onClick={() => {
-                    setBgShape(sh.id);
-                    if (sh.id !== 'none' && !bgColor) setBgColor('#fef08a');
-                  }}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                    bgShape === sh.id
-                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                      : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-85'
+                  onClick={() => setFontFamily(opt.id)}
+                  style={{ fontFamily: opt.css }}
+                  aria-pressed={fontFamily === opt.id}
+                  className={`truncate rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                    fontFamily === opt.id
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-85'
                   }`}
                 >
-                  {sh.label}
+                  {opt.label}
                 </button>
               ))}
             </div>
           </div>
 
-          {bgShape !== 'none' && (
-            <>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-xs font-medium text-[var(--text-muted)]">
-                    Background Color
-                  </span>
+          {/* Size + Bold/Italic */}
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex flex-1 items-center gap-2 text-xs font-medium text-[var(--text-muted)]">
+              <span>Size</span>
+              <input
+                type="range"
+                min={10}
+                max={48}
+                step={1}
+                value={fontSize}
+                onChange={(e) => setFontSize(Number(e.target.value))}
+                className="flex-1 accent-[var(--accent)]"
+              />
+              <span className="w-8 text-right font-semibold tabular-nums text-[var(--text-primary)]">
+                {fontSize}
+              </span>
+            </label>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setFontWeight((w) => (w === 'bold' ? 'normal' : 'bold'))}
+                aria-pressed={fontWeight === 'bold'}
+                title="Bold"
+                className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                  fontWeight === 'bold'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                }`}
+              >
+                <Bold className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setFontStyle((s) => (s === 'italic' ? 'normal' : 'italic'))}
+                aria-pressed={fontStyle === 'italic'}
+                title="Italic"
+                className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                  fontStyle === 'italic'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                }`}
+              >
+                <Italic className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Font Color & Text Outline */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-[var(--text-muted)]">Font Color</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {FONT_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setTextColor(c)}
+                    aria-label={`Font color ${c}`}
+                    style={{ backgroundColor: c }}
+                    className={`h-6 w-6 rounded-full border border-black/15 transition-transform ${
+                      textColor.toLowerCase() === c.toLowerCase()
+                        ? 'scale-115 ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)]'
+                        : 'hover:scale-110'
+                    }`}
+                  />
+                ))}
+                <label
+                  title="Custom font color"
+                  className="relative h-6 w-6 cursor-pointer overflow-hidden rounded-full border border-black/15"
+                  style={{
+                    background:
+                      'conic-gradient(#ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
+                  }}
+                >
+                  <input
+                    type="color"
+                    value={textColor}
+                    onChange={(e) => setTextColor(e.target.value)}
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-[var(--text-muted)]">Text Outline</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setTextOutlineColor(null)}
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                    textOutlineColor === null
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  Off
+                </button>
+                {OUTLINE_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setTextOutlineColor(c)}
+                    aria-label={`Text outline ${c}`}
+                    style={{ backgroundColor: c }}
+                    className={`h-6 w-6 rounded-full border border-black/15 transition-transform ${
+                      textOutlineColor?.toLowerCase() === c.toLowerCase()
+                        ? 'scale-115 ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)]'
+                        : 'hover:scale-110'
+                    }`}
+                  />
+                ))}
+                <label
+                  title="Custom text outline color"
+                  className="relative h-6 w-6 cursor-pointer overflow-hidden rounded-full border border-black/15"
+                  style={{
+                    background:
+                      'conic-gradient(#ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
+                  }}
+                >
+                  <input
+                    type="color"
+                    value={textOutlineColor ?? '#ffffff'}
+                    onChange={(e) => setTextOutlineColor(e.target.value)}
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          {/* Background Shape, Fill Color, Opacity, and Shape Outline */}
+          <div className="flex flex-col gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[var(--text-muted)]">
+                Background Shape
+              </span>
+              <div className="flex gap-1">
+                {SHAPES.map((sh) => (
+                  <button
+                    key={sh.id}
+                    type="button"
+                    onClick={() => {
+                      setBgShape(sh.id);
+                      if (sh.id !== 'none' && !bgColor) setBgColor('#fef08a');
+                    }}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      bgShape === sh.id
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-85'
+                    }`}
+                  >
+                    {sh.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {bgShape !== 'none' && (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-xs font-medium text-[var(--text-muted)]">
+                      Background Color
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {BG_COLORS.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => setBgColor(c)}
+                          aria-label={`Background color ${c}`}
+                          style={{ backgroundColor: c }}
+                          className={`h-6 w-6 rounded-full border border-black/15 transition-transform ${
+                            bgColor?.toLowerCase() === c.toLowerCase()
+                              ? 'scale-115 ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-canvas)]'
+                              : 'hover:scale-110'
+                          }`}
+                        />
+                      ))}
+                      <label
+                        title="Custom background color"
+                        className="relative h-6 w-6 cursor-pointer overflow-hidden rounded-full border border-black/15"
+                        style={{
+                          background:
+                            'conic-gradient(#ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
+                        }}
+                      >
+                        <input
+                          type="color"
+                          value={bgColor ?? '#fef08a'}
+                          onChange={(e) => setBgColor(e.target.value)}
+                          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <label className="flex flex-col justify-center gap-1 text-xs font-medium text-[var(--text-muted)]">
+                    <span>Fill Opacity ({Math.round(bgOpacity * 100)}%)</span>
+                    <input
+                      type="range"
+                      min={0.15}
+                      max={1}
+                      step={0.05}
+                      value={bgOpacity}
+                      onChange={(e) => setBgOpacity(Number(e.target.value))}
+                      className="accent-[var(--accent)]"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {BG_COLORS.map((c) => (
+                    <span className="text-xs font-medium text-[var(--text-muted)]">
+                      Shape Outline
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setBorderColor(null)}
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                        borderColor === null
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                          : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      None
+                    </button>
+                    {OUTLINE_COLORS.map((c) => (
                       <button
                         key={c}
                         type="button"
-                        onClick={() => setBgColor(c)}
-                        aria-label={`Background color ${c}`}
+                        onClick={() => {
+                          setBorderColor(c);
+                          if (borderWidth === 0) setBorderWidth(1.5);
+                        }}
+                        aria-label={`Shape outline ${c}`}
                         style={{ backgroundColor: c }}
-                        className={`h-6 w-6 rounded-full border border-black/15 transition-transform ${
-                          bgColor?.toLowerCase() === c.toLowerCase()
-                            ? 'scale-115 ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-canvas)]'
+                        className={`h-5 w-5 rounded-full border border-black/15 transition-transform ${
+                          borderColor?.toLowerCase() === c.toLowerCase()
+                            ? 'scale-115 ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--bg-canvas)]'
                             : 'hover:scale-110'
                         }`}
                       />
                     ))}
                     <label
-                      title="Custom background color"
-                      className="relative h-6 w-6 cursor-pointer overflow-hidden rounded-full border border-black/15"
+                      title="Custom shape outline color"
+                      className="relative h-5 w-5 cursor-pointer overflow-hidden rounded-full border border-black/15"
                       style={{
                         background:
                           'conic-gradient(#ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
@@ -557,136 +614,72 @@ export const TextLabelModal: React.FC<TextLabelModalProps> = ({
                     >
                       <input
                         type="color"
-                        value={bgColor ?? '#fef08a'}
-                        onChange={(e) => setBgColor(e.target.value)}
+                        value={borderColor ?? '#1e293b'}
+                        onChange={(e) => {
+                          setBorderColor(e.target.value);
+                          if (borderWidth === 0) setBorderWidth(1.5);
+                        }}
                         className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                       />
                     </label>
                   </div>
+
+                  {borderColor && (
+                    <label className="flex items-center gap-2 text-xs font-medium text-[var(--text-muted)]">
+                      <span>Thickness</span>
+                      <input
+                        type="range"
+                        aria-label="Shape outline thickness"
+                        min={0.5}
+                        max={6}
+                        step={0.5}
+                        value={borderWidth}
+                        onChange={(e) => setBorderWidth(Number(e.target.value))}
+                        className="w-24 accent-[var(--accent)]"
+                      />
+                      <span className="w-10 text-right font-semibold tabular-nums text-[var(--text-primary)]">
+                        {borderWidth.toFixed(1).replace(/\.0$/, '')}px
+                      </span>
+                    </label>
+                  )}
                 </div>
+              </>
+            )}
+          </div>
 
-                <label className="flex flex-col justify-center gap-1 text-xs font-medium text-[var(--text-muted)]">
-                  <span>Fill Opacity ({Math.round(bgOpacity * 100)}%)</span>
-                  <input
-                    type="range"
-                    min={0.15}
-                    max={1}
-                    step={0.05}
-                    value={bgOpacity}
-                    onChange={(e) => setBgOpacity(Number(e.target.value))}
-                    className="accent-[var(--accent)]"
-                  />
-                </label>
-              </div>
+          <div className="flex items-center justify-between pt-1">
+            {initial ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onDelete(initial.id);
+                  onClose();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-red-500 hover:bg-red-500/10"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete
+              </button>
+            ) : (
+              <span />
+            )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs font-medium text-[var(--text-muted)]">
-                    Shape Outline
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setBorderColor(null)}
-                    className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                      borderColor === null
-                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                        : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
-                    }`}
-                  >
-                    None
-                  </button>
-                  {OUTLINE_COLORS.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => {
-                        setBorderColor(c);
-                        if (borderWidth === 0) setBorderWidth(1.5);
-                      }}
-                      aria-label={`Shape outline ${c}`}
-                      style={{ backgroundColor: c }}
-                      className={`h-5 w-5 rounded-full border border-black/15 transition-transform ${
-                        borderColor?.toLowerCase() === c.toLowerCase()
-                          ? 'scale-115 ring-2 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--bg-canvas)]'
-                          : 'hover:scale-110'
-                      }`}
-                    />
-                  ))}
-                  <label
-                    title="Custom shape outline color"
-                    className="relative h-5 w-5 cursor-pointer overflow-hidden rounded-full border border-black/15"
-                    style={{
-                      background:
-                        'conic-gradient(#ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
-                    }}
-                  >
-                    <input
-                      type="color"
-                      value={borderColor ?? '#1e293b'}
-                      onChange={(e) => {
-                        setBorderColor(e.target.value);
-                        if (borderWidth === 0) setBorderWidth(1.5);
-                      }}
-                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                    />
-                  </label>
-                </div>
-
-                {borderColor && (
-                  <label className="flex items-center gap-2 text-xs font-medium text-[var(--text-muted)]">
-                    <span>Thickness</span>
-                    <input
-                      type="range"
-                      aria-label="Shape outline thickness"
-                      min={0.5}
-                      max={6}
-                      step={0.5}
-                      value={borderWidth}
-                      onChange={(e) => setBorderWidth(Number(e.target.value))}
-                      className="w-24 accent-[var(--accent)]"
-                    />
-                    <span className="w-10 text-right font-semibold tabular-nums text-[var(--text-primary)]">
-                      {borderWidth.toFixed(1).replace(/\.0$/, '')}px
-                    </span>
-                  </label>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-
-        <div className="flex items-center justify-between pt-1">
-          {initial ? (
-            <button
-              type="button"
-              onClick={() => {
-                onDelete(initial.id);
-                onClose();
-              }}
-              className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-red-500 hover:bg-red-500/10"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Delete
-            </button>
-          ) : (
-            <span />
-          )}
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-xl px-4 py-2 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={!text.trim()}
-              className="rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40"
-            >
-              {initial ? 'Save Label' : 'Place Label'}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-xl px-4 py-2 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!text.trim()}
+                className="rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40"
+              >
+                {initial ? 'Save Label' : 'Place Label'}
+              </button>
+            </div>
           </div>
         </div>
       </form>

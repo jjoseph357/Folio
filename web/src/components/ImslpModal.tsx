@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { ImportStatus } from '../services/duplicates';
-import { FileUp, Library, Loader2, X } from 'lucide-react';
+import { FileUp, Library, Loader2 } from 'lucide-react';
+import { WindowHeader } from './WindowHeader';
 import {
   fetchImslpWork,
   type ImslpFileItem,
@@ -191,33 +192,23 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
         if (visibleRef.current) onClose();
       }}
       {...dropProps}
-      className="folio-dialog folio-dialog-unclipped !h-[min(92vh,940px)] !max-w-[min(96vw,1180px)]"
+      className="folio-dialog folio-dialog-unclipped !h-[min(var(--window-height),940px)] !max-w-[min(96vw,1180px)]"
     >
       <div className="relative flex min-h-0 flex-1 flex-col">
-        <div className="flex items-center justify-between px-5 pt-4 pb-3">
-          <div className="flex items-center gap-2">
-            <Library className="h-4 w-4 text-[var(--accent)]" />
-            <h1 id="imslp-dialog-title" className="text-base font-semibold">
-              IMSLP Public Domain Library
-            </h1>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+        <WindowHeader
+          id="imslp-dialog-title"
+          title="IMSLP Public Domain Library"
+          icon={<Library className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden />}
+          onClose={onClose}
+        />
 
         {fileError && (
-          <div className="mx-5 mb-2 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+          <div className="mx-5 mt-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
             {fileError}
           </div>
         )}
 
-        <div className={view === 'search' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+        <div className={view === 'search' ? 'flex min-h-0 flex-1 flex-col pt-3' : 'hidden'}>
           <SearchView
             onOpenWork={(w) => {
               setPickedEdition(null);

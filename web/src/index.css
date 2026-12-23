@@ -127,8 +127,15 @@ html[data-scene] .library-scroll {
 }
 
 /* Native <dialog> best practices */
+/* --window-height is the most a window may take: the part of the screen that can be seen (dvh,
+   never vh, which on a phone counts the space behind the browser's own bars), less a gap at
+   both ends that also clears the status bar. services/windowFit.ts lowers it for a keyboard. */
+:root {
+  --window-height: calc(100dvh - 2 * max(0.75rem, var(--safe-top) + 0.5rem));
+}
 dialog.folio-dialog {
   margin: auto;
+  max-height: var(--window-height);
   padding: 0;
   border: 1px solid var(--border-subtle);
   border-radius: 18px;
@@ -142,6 +149,17 @@ dialog.folio-dialog {
 dialog.folio-dialog[open] {
   display: flex;
   flex-direction: column;
+}
+
+/* What scrolls in a window, under its header (components/WindowHeader.tsx). Its parts keep
+   their height, however short the screen. */
+.folio-window-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.folio-window-body > * {
+  flex-shrink: 0;
 }
 
 dialog.folio-dialog:modal {

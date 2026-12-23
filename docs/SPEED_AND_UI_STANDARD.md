@@ -155,6 +155,7 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 - Nothing can be done only by holding or right-clicking: those are shortcuts to something with a visible button. Tags and playlists have **Edit** beside their rows (`LabelsModal.tsx`): one for each row, never another inside a chosen chip.
 - Tags wrap into rows, from A to Z. With many, the most used ones show first, and Show All shows the rest and is remembered.
 - Setting something up for a whole score takes one start, not steps for every page. Folio learns page turns while the piece is played (`LearnTurnsBar.tsx`).
+- **A window's X is always in view.** Every window starts with `WindowHeader.tsx`, and only the part under it scrolls (`.folio-window-body`). A window is never taller than `--window-height`, the part of the screen that can be seen: use that or `dvh`, never `vh`, which on a phone counts the space behind the browser's own bars. When the on-screen keyboard comes up, `services/windowFit.ts` keeps the window above it. `e2e/windows.spec.ts` checks every window on a phone, upright and on its side.
 - A window with several lists or a search keeps one height, so its buttons don't move under a finger.
 - Touch targets are at least 44 × 44 pt, with space between neighbours. Page-turn zones split the screen half and half.
 - Every icon-only button has an `aria-label` and a tooltip (`title`) that says what it does.

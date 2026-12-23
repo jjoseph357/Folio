@@ -7,8 +7,8 @@ import {
   Send,
   Share2,
   Upload,
-  X,
 } from 'lucide-react';
+import { WindowHeader } from './WindowHeader';
 import { canShareFileType, shareLabel } from '../utils/shareSupport';
 import {
   exportFullLibrary,
@@ -147,25 +147,15 @@ export const LibraryBackupModal: React.FC<LibraryBackupModalProps> = ({
       onClose={onClose}
       className="folio-dialog !max-w-[min(94vw,480px)]"
     >
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-4">
-        <div className="flex items-center gap-2">
-          <ArrowLeftRight className="h-4 w-4 text-[var(--accent)]" />
-          <h2 id="backup-title" className="text-sm font-semibold">
-            Transfer &amp; Backup Library
-          </h2>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          disabled={busyMode !== null}
-          aria-label="Close"
-          className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)] disabled:opacity-40"
-        >
-          <X className="h-4 w-4" />
-        </button>
-      </div>
+      <WindowHeader
+        id="backup-title"
+        title="Transfer & Backup Library"
+        icon={<ArrowLeftRight className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden />}
+        closeDisabled={busyMode !== null}
+        onClose={onClose}
+      />
 
-      <div className="flex flex-col gap-4 p-5">
+      <div className="folio-window-body flex flex-col gap-4 p-5">
         <p className="text-xs leading-relaxed text-[var(--text-muted)]">
           Move your entire library between URLs or devices in one file—includes all PDFs,
           imported images, annotations, jump buttons, flip timelines, playlists, tags, and

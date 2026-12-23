@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Grid2x2, X } from 'lucide-react';
+import { Grid2x2 } from 'lucide-react';
+import { WindowHeader } from './WindowHeader';
 import type { PdfRenderEngine } from '../engine/pdfRenderer';
 import type { PageAnnotations } from '../types/score';
 import { AnnotatedThumbnail } from './AnnotatedThumbnail';
@@ -293,53 +294,43 @@ export const PageOverviewModal: React.FC<PageOverviewModalProps> = ({
       aria-labelledby="page-overview-title"
       tabIndex={-1}
       onClose={onClose}
-      className="folio-dialog !max-h-[94vh] !max-w-[min(96vw,1240px)] outline-none"
+      className="folio-dialog !max-w-[min(96vw,1240px)] outline-none"
     >
       {open && (
         <div
-          className={`flex max-h-[92vh] flex-col ${
-            sequence.length > 18 ? 'h-[min(92vh,880px)]' : ''
+          className={`flex min-h-0 flex-col ${
+            sequence.length > 18 ? 'h-[min(var(--window-height),880px)]' : ''
           }`}
         >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-5 py-3">
-          <div className="flex min-w-0 items-center gap-2">
-            <Grid2x2 className="h-4 w-4 shrink-0 text-[var(--accent)]" />
-            <h1 id="page-overview-title" className="truncate text-sm font-semibold">
-              {scoreTitle} · All {sequence.length} Pages
-            </h1>
-          </div>
-
-          <div className="flex items-center gap-2">
+        <WindowHeader
+          id="page-overview-title"
+          title={`${scoreTitle} · All ${sequence.length} Pages`}
+          icon={<Grid2x2 className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden />}
+          closeLabel="Close Page Overview"
+          onClose={onClose}
+        >
             {sequence.length > 24 && (
-              <form onSubmit={handleQuickJump} className="flex items-center gap-1.5">
+              <form onSubmit={handleQuickJump} className="flex shrink-0 items-center gap-1.5">
                 <input
                   type="number"
                   min={1}
                   max={sequence.length}
                   value={jumpDraft}
                   onChange={(e) => setJumpDraft(e.target.value)}
-                  placeholder="Scroll to page…"
+                  placeholder="Page…"
+                  title="Scroll to page"
                   aria-label="Scroll overview to page number"
-                  className="w-32 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1 text-xs outline-none focus:border-[var(--accent)]"
+                  className="w-18 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1 text-xs outline-none focus:border-[var(--accent)] pointer-coarse:min-h-11 sm:w-24"
                 />
                 <button
                   type="submit"
-                  className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-semibold hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+                  className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-semibold hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 >
                   Go
                 </button>
               </form>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close Page Overview"
-              className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
+        </WindowHeader>
 
         <div
           ref={scrollRef}

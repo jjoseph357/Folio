@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ListMusic, Tag, X } from 'lucide-react';
+import { ListMusic, Tag } from 'lucide-react';
+import { WindowHeader } from './WindowHeader';
 
 /** A playlist or a tag, to rename or delete. A tag has no id but its own name. */
 export interface LibraryLabel {
@@ -67,23 +68,16 @@ export const LabelModal: React.FC<LabelModalProps> = ({ label, toDelete = false,
             if (typed !== label.name) onRename(label, typed);
             onClose();
           }}
-          className="flex flex-col gap-3 p-5"
+          className="flex min-h-0 flex-col"
         >
-          <div className="flex items-center gap-2">
-            <Icon className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden />
-            <h1 id="label-modal-title" className="min-w-0 flex-1 text-sm font-semibold">
-              {deleting ? 'Delete' : 'Rename or Delete'} {kind === 'tag' ? 'Tag' : 'Playlist'}
-            </h1>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-              title="Close"
-              className="-my-2 -mr-2 flex h-9 w-9 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)] pointer-coarse:h-11 pointer-coarse:w-11"
-            >
-              <X className="h-4 w-4" aria-hidden />
-            </button>
-          </div>
+          <WindowHeader
+            id="label-modal-title"
+            title={`${deleting ? 'Delete' : 'Rename or Delete'} ${kind === 'tag' ? 'Tag' : 'Playlist'}`}
+            icon={<Icon className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden />}
+            onClose={onClose}
+          />
+
+          <div className="folio-window-body flex flex-col gap-3 px-5 pt-4 pb-5 sm:px-6">
 
           {!deleting && (
             <>
@@ -156,6 +150,7 @@ export const LabelModal: React.FC<LabelModalProps> = ({ label, toDelete = false,
               </button>
             </div>
           )}
+          </div>
         </form>
       )}
     </dialog>

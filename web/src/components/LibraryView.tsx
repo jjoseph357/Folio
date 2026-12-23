@@ -52,6 +52,7 @@ import { AnnotatedThumbnail } from './AnnotatedThumbnail';
 import { LabelModal, type LibraryLabel } from './LabelModal';
 import { LabelsModal } from './LabelsModal';
 import { InstallAppBanner } from './InstallAppBanner';
+import { WindowHeader } from './WindowHeader';
 import { LibraryOverview, type OverviewItem, type OverviewRecent } from './LibraryOverview';
 import { LibraryCoveredContext } from './libraryCover';
 import { useFileDrop } from './useFileDrop';
@@ -2482,6 +2483,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <button
             type="button"
             onClick={onOpenImport}
+            title="Import Sheet Music"
+            aria-label="Import"
             className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--accent)] px-2.5 sm:h-9 sm:px-3.5 text-xs font-semibold text-[var(--accent-fg)] shadow-xs transition-opacity hover:opacity-90"
           >
             <Plus className="h-4 w-4" />
@@ -3168,29 +3171,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         className="folio-dialog !max-w-[min(92vw,380px)]"
       >
         {actionSheetScore && (
-          <div className="flex flex-col p-4">
-            <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
-              <div className="min-w-0">
-                <h2 id="score-actions-title" className="truncate text-sm font-semibold">
-                  {actionSheetScore.title}
-                </h2>
-                <p className="truncate text-xs text-[var(--text-muted)]">
-                  {[actionSheetScore.composer, pagesLabel(actionSheetScore.pageCount)]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActionSheetScoreId(null)}
-                aria-label="Close options"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+          <div className="flex min-h-0 flex-col">
+            <WindowHeader
+              id="score-actions-title"
+              title={actionSheetScore.title}
+              note={[actionSheetScore.composer, pagesLabel(actionSheetScore.pageCount)].filter(Boolean).join(' · ')}
+              closeLabel="Close options"
+              onClose={() => setActionSheetScoreId(null)}
+            />
 
-            <div className="mt-2 flex flex-col gap-1">
+            <div className="folio-window-body flex flex-col gap-1 px-3 pt-2 pb-3">
               <button
                 type="button"
                 onClick={() => {
