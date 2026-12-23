@@ -1397,6 +1397,57 @@ test.describe('playlists and tags', () => {
     await expect.poll(async () => (await saved(page)).playlists).toEqual([]);
   });
 
+  test('several tags at once narrow the library down, and only tags that lead somewhere are offered', async ({ page }) => {
+    await page.goto('./');
+    const importing = page.getByRole('dialog', { name: 'Import Sheet Music' });
+    await page.getByRole('button', { name: 'Import PDFs or Images' }).or(importing).first().waitFor();
+    if (!(await importing.isVisible())) await page.getByRole('button', { name: 'Import PDFs or Images' }).click();
+    await importing.locator('input[type=file]').setInputFiles(
+      [1, 2, 3, 4].map((i) => ({ name: `Etude ${i}.pdf`, mimeType: 'application/pdf', buffer: makeScorePdf(1) })),
+    );
+    await importing.getByRole('button', { name: 'Import 4 Scores' }).click();
+    const cards = page.locator('article[data-score-id]');
+    await expect(cards).toHaveCount(4, { timeout: 60_000 });
+    const give = async (name: string, which: number[]) => {
+      await page.getByRole('button', { name: 'Select scores', exact: true }).click();
+      for (const i of which) await cards.nth(i).getByRole('button', { name: /^Select / }).first().click();
+      await page.getByRole('button', { name: /^Tag/ }).last().click();
+      await page.getByRole('textbox', { name: 'Tag name' }).fill(name);
+      await page.keyboard.press('Enter');
+      await page.getByRole('button', { name: 'Done selecting' }).first().click();
+    };
+    await give('Christmas', [0, 1, 2]);
+    await give('Duet', [1, 2]);
+    await give('Jazz', [3]);
+
+    const tags = page.getByRole('group', { name: 'Filter by tag' });
+    const chip = (name: string) => tags.getByRole('button', { name: new RegExp(`^${name}`) });
+    await chip('Christmas').click();
+    await expect(cards).toHaveCount(3);
+    // No score is both Christmas and Jazz.
+    await expect(chip('Jazz')).toHaveCount(0);
+    await expect(chip('Duet')).toHaveText('Duet2');
+    await chip('Duet').click();
+    await expect(cards).toHaveCount(2);
+    await expect(tags.locator('[aria-pressed=true]')).toHaveText(['Christmas', 'Duet']);
+
+    // Kept while a score is read, and each comes off by itself.
+    await cards.first().locator('> button').first().click();
+    await page.locator('[data-page]').first().waitFor();
+    await page.locator('[aria-label="Back to Library"]').click();
+    await expect(cards).toHaveCount(2);
+    await chip('Christmas').click();
+    await expect(tags.locator('[aria-pressed=true]')).toHaveText(['Duet']);
+    await expect(cards).toHaveCount(2);
+    await chip('Christmas').click();
+    await tags.getByRole('button', { name: 'Clear' }).click();
+    await expect(cards).toHaveCount(4);
+
+    // A tab without tagged scores says so, rather than offering tags that find nothing.
+    await page.getByRole('button', { name: /^Favorites/ }).first().click();
+    await expect(tags).toContainText('No tags on these scores');
+  });
+
   test('holding a chip with a finger opens it, without choosing it', async ({ page }) => {
     await importAndOpen(page, 1);
     await page.locator('[aria-label="Back to Library"]').click();
@@ -1412,6 +1463,70 @@ test.describe('playlists and tags', () => {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await page.keyboard.press('Escape');
     await expect(chip).toHaveAttribute('aria-pressed', 'false');
+  });
+});
+
+test.describe('dropping files on the library', () => {
+  /** A drag event as the browser sends one, with a file or only some text. */
+  const drag = (page: Page, type: string, what: 'file' | 'text', on = 'header') =>
+    page.locator(`.folio-library ${on}`).first().evaluate(
+      (el, [type, what]) => {
+        const data = new DataTransfer();
+        if (what === 'file') data.items.add(new File(['x'], 'notes.txt', { type: 'text/plain' }));
+        else data.setData('text/plain', 'Etude');
+        const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data });
+        el.dispatchEvent(event);
+        return event.defaultPrevented;
+      },
+      [type, what] as const,
+    );
+
+  test('the "drop" screen shows for files only, and never stays behind', async ({ page }) => {
+    await importAndOpen(page, 1);
+    await page.locator('[aria-label="Back to Library"]').click();
+    const screen = page.getByText('Drop PDFs, Sheet Music Images');
+
+    // Selected text, which an iPad lets you drag, is not for the library.
+    await drag(page, 'dragenter', 'text');
+    expect(await drag(page, 'dragover', 'text')).toBe(false);
+    await expect(screen).toHaveCount(0);
+
+    // Nor is something from this very page, even where it is offered as a file.
+    await drag(page, 'dragstart', 'file');
+    await drag(page, 'dragover', 'file');
+    await expect(screen).toHaveCount(0);
+    await drag(page, 'dragend', 'file');
+
+    const start = async () => {
+      await drag(page, 'dragenter', 'file');
+      expect(await drag(page, 'dragover', 'file')).toBe(true);
+      await expect(screen).toBeVisible();
+    };
+    // On to something else inside: still there. Out of what it was on last: gone.
+    await start();
+    await drag(page, 'dragenter', 'file', 'main, .library-scroll');
+    await drag(page, 'dragleave', 'file', 'header');
+    await expect(screen).toBeVisible();
+    await drag(page, 'dragleave', 'file', 'main, .library-scroll');
+    await expect(screen).toHaveCount(0);
+
+    // A drag that ends without a word: any touch ends it, and it goes by itself too.
+    await start();
+    await page.locator('.folio-library header').click({ position: { x: 300, y: 30 }, force: true });
+    await expect(screen).toHaveCount(0);
+    await start();
+    await expect(screen).toHaveCount(0, { timeout: 4000 });
+  });
+
+  test('a finger resting on the library selects no text, and fields still can', async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true, serviceWorkers: 'block' });
+    const page = await context.newPage();
+    await importAndOpen(page, 1);
+    await page.locator('[aria-label="Back to Library"]').click();
+    const select = (what: string) => page.locator(what).first().evaluate((el) => getComputedStyle(el).userSelect);
+    expect(await select('article[data-score-id] h2')).toBe('none');
+    expect(await select('.folio-library input[type=search]')).toBe('text');
+    await context.close();
   });
 });
 

@@ -53,7 +53,10 @@ import { LabelModal, type LibraryLabel } from './LabelModal';
 import { InstallAppBanner } from './InstallAppBanner';
 import { LibraryOverview, type OverviewItem, type OverviewRecent } from './LibraryOverview';
 import { LibraryCoveredContext } from './libraryCover';
+import { useFileDrop } from './useFileDrop';
+import { countTags, hasEveryTag, renameChosen, tagKey } from '../services/tagFilter';
 import { groupComposers, UNKNOWN_COMPOSER } from '../utils/composerNames';
+import { titleLetter } from '../utils/titleLetter';
 import { loadThumbnail } from '../storage/db';
 import {
   makeScoreSearch,
@@ -184,11 +187,11 @@ let savedCardHeight = (() => {
     return '';
   }
 })();
-// The search, tab and tag you were looking through, kept while you read a score.
+// The search, tab and tags you were looking through, kept while you read a score.
 const savedLibraryView = {
   query: '',
   collection: 'all' as 'all' | 'favorites' | string,
-  tag: null as string | null,
+  tags: [] as string[],
 };
 // The score last opened from the library. With "Last Opened" it jumps to the front once
 // you come back, so it's the one card not to line up on.
@@ -611,6 +614,10 @@ const BAR_BUTTON =
 /** A button in a playlist's or a tag's chip: a finger can hit it above and below the chip too. */
 const LABEL_BUTTON =
   'relative inline-flex touch-manipulation items-center justify-center gap-1.5 select-none [-webkit-touch-callout:none] after:absolute after:inset-x-0 after:-inset-y-3';
+
+/** Whether a score is in a tab of the library: all, the favorites, or a playlist by its id. */
+const isIn = (s: ScoreRecord, collection: 'all' | 'favorites' | string) =>
+  collection === 'all' || (collection === 'favorites' ? s.favorite : s.playlistIds.includes(collection));
 
 /** A card's border: the colors of its marks (index.css), or the plain one. */
 const markBorder = (marks: string) => {
@@ -1062,12 +1069,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [collection, setCollection] = useState<'all' | 'favorites' | string>(
     () => savedLibraryView.collection,
   );
-  const [selectedTag, setSelectedTag] = useState<string | null>(() => savedLibraryView.tag);
+  // In the order they were chosen. A score has to have every one.
+  const [selectedTags, setSelectedTags] = useState<string[]>(() => savedLibraryView.tags);
   useEffect(() => {
     savedLibraryView.query = query;
     savedLibraryView.collection = collection;
-    savedLibraryView.tag = selectedTag;
-  }, [query, collection, selectedTag]);
+    savedLibraryView.tags = selectedTags;
+  }, [query, collection, selectedTags]);
   // A remembered playlist that has since been deleted (here or on another device)
   useEffect(() => {
     if (
@@ -1128,7 +1136,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       // Ignore storage errors
     }
   };
-  const [dragging, setDragging] = useState(false);
+  const { dragging, dropProps } = useFileDrop((files) => void onQuickDropFiles(files));
   const [creatingPlaylist, setCreatingPlaylist] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [playlistPickerScoreId, setPlaylistPickerScoreId] = useState<string | null>(null);
@@ -1509,42 +1517,38 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return Math.ceil(n / rows);
   }, [recentScores.length, recentRowWidth]);
 
-  // Tags in use, most used first. "Baroque" and "baroque" count as one tag, shown as
-  // it was first written.
-  const allTags = useMemo(() => {
-    const byKey = new Map<string, { tag: string; count: number }>();
-    for (const s of scores) {
-      const seen = new Set<string>();
-      for (const raw of s.tags) {
-        const tag = raw.trim();
-        const key = tag.toLowerCase();
-        if (!tag || seen.has(key)) continue;
-        seen.add(key);
-        const entry = byKey.get(key);
-        if (entry) entry.count++;
-        else byKey.set(key, { tag, count: 1 });
-      }
-    }
-    return [...byKey.values()].sort(
-      (a, b) => b.count - a.count || a.tag.localeCompare(b.tag),
-    );
-  }, [scores]);
+  // Tags in use, most used first.
+  const allTags = useMemo(() => countTags(scores), [scores]);
 
   // A tag that no score carries any more (untagged, deleted) stops filtering, in the same
   // render: an empty view even for a moment would also empty the selection.
-  const activeTag =
-    selectedTag && allTags.some((t) => t.tag.toLowerCase() === selectedTag.toLowerCase())
-      ? selectedTag
-      : null;
+  const activeTags = useMemo(() => {
+    if (selectedTags.length === 0) return selectedTags;
+    const known = new Set(allTags.map((t) => tagKey(t.tag)));
+    const still = selectedTags.filter((t) => known.has(tagKey(t)));
+    return still.length === selectedTags.length ? selectedTags : still;
+  }, [selectedTags, allTags]);
   useEffect(() => {
-    if (selectedTag && !activeTag) setSelectedTag(null);
-  }, [selectedTag, activeTag]);
+    if (activeTags !== selectedTags) setSelectedTags(activeTags);
+  }, [selectedTags, activeTags]);
+
+  // The other tags still worth choosing: those on the scores that the tab and the chosen tags
+  // leave, with how many of them have each. So no choice leads to an empty library. They keep
+  // their order, so a chip doesn't jump as others are chosen.
+  const moreTags = useMemo(() => {
+    const keys = activeTags.map(tagKey);
+    const left = countTags(scores.filter((s) => isIn(s, collection) && hasEveryTag(s, keys)));
+    const counts = new Map(left.map((t) => [tagKey(t.tag), t.count]));
+    return allTags
+      .filter((t) => !keys.includes(tagKey(t.tag)) && counts.has(tagKey(t.tag)))
+      .map((t) => ({ tag: t.tag, count: counts.get(tagKey(t.tag))! }));
+  }, [scores, allTags, activeTags, collection]);
 
   const tagLabel = (tag: string): LibraryLabel => ({
     kind: 'tag',
     id: tag.toLowerCase(),
     name: tag,
-    count: allTags.find((t) => t.tag.toLowerCase() === tag.toLowerCase())?.count ?? 0,
+    count: allTags.find((t) => tagKey(t.tag) === tagKey(tag))?.count ?? 0,
   });
 
   // Searchable text per score, worked out on the first search rather than on every
@@ -1571,18 +1575,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const q = normalizeForSearch(listQuery.trim());
     const found = makeScoreSearch(q);
     const searchText = q ? getSearchText(scores) : null;
+    const tagKeys = activeTags.map(tagKey);
     const list = scores.filter((s) => {
-      if (collection === 'favorites' && !s.favorite) return false;
-      if (
-        collection !== 'all' &&
-        collection !== 'favorites' &&
-        !s.playlistIds.includes(collection)
-      ) {
-        return false;
-      }
-      if (activeTag && !s.tags.some((t) => t.trim().toLowerCase() === activeTag.toLowerCase())) {
-        return false;
-      }
+      if (!isIn(s, collection) || !hasEveryTag(s, tagKeys)) return false;
       if (!q) return true;
       return found(s, searchText?.get(s.id) ?? '');
     });
@@ -1632,7 +1627,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- getSearchText is a cache over `scores`
-  }, [scores, collection, activeTag, listQuery, sortBy, reversed, composerGroups]);
+  }, [scores, collection, activeTags, listQuery, sortBy, reversed, composerGroups]);
 
   // Sorted by composer, the grid is split into a section per composer.
   const sortGroups = useMemo(() => {
@@ -2060,8 +2055,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return filtered.map((s) => {
       let group: string;
       if (sortBy === 'title') {
-        const ch = s.title.trim().charAt(0).toUpperCase();
-        group = /[A-Z]/.test(ch) ? ch : '#';
+        group = titleLetter(s.title);
       } else if (sortBy === 'composer') {
         group = composerGroups?.get(s.id)?.surname ?? UNKNOWN_COMPOSER;
       } else if (sortBy === 'year') {
@@ -2099,14 +2093,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     [recentScores, searching, markOverview],
   );
 
-  const handleDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
-    setDragging(false);
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      await onQuickDropFiles(e.dataTransfer.files);
-    }
-  };
-
   // The playlist or tag being renamed. Its chip opens it by its pencil, a right-click or a hold.
   const [editingLabel, setEditingLabel] = useState<LibraryLabel | null>(null);
   const chipProps = (label: LibraryLabel, choose: () => void) => ({
@@ -2120,22 +2106,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     },
   });
   // A chip just chosen grows its pencil: the row moves along if that is past the edge.
-  const chosen = useRef({ collection, activeTag });
+  const chosen = useRef({ collection, activeTags });
   useEffect(() => {
     const was = chosen.current;
-    chosen.current = { collection, activeTag };
-    if (was.collection === collection && was.activeTag === activeTag) return;
+    chosen.current = { collection, activeTags };
+    if (was.collection === collection && was.activeTags === activeTags) return;
     for (const chip of rootRef.current?.querySelectorAll('[data-chosen-label]') ?? []) {
       chip.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
-  }, [collection, activeTag]);
+  }, [collection, activeTags]);
   const renameLabel = (label: LibraryLabel, name: string) => {
     if (label.kind === 'playlist') {
       const id = onRenamePlaylist(label.id, name);
       if (collection === label.id) setCollection(id);
     } else {
       const tag = onRenameTag(label.name, name);
-      if (activeTag?.toLowerCase() === label.name.toLowerCase()) setSelectedTag(tag);
+      setSelectedTags((chosen) => renameChosen(chosen, label.name, tag));
     }
   };
   const deleteLabel = (label: LibraryLabel) => {
@@ -2245,14 +2231,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   return (
     <div
-      onDragOver={(e) => {
-        e.preventDefault();
-        if (!dragging) setDragging(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDragging(false);
-      }}
-      onDrop={handleDrop}
+      {...dropProps}
       onClick={() => {
         if (playlistPickerScoreId) setPlaylistPickerScoreId(null);
         if (bulkMenu) setBulkMenu(null);
@@ -2261,7 +2240,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       // How the library looks when Folio starts: only then is a picture kept for next time
       // (services/startPicture.ts).
       data-start-view={
-        query === '' && collection === 'all' && !selectedTag && !selectMode && !dragging && !phoneSearchOpen
+        query === '' && collection === 'all' && selectedTags.length === 0 && !selectMode && !dragging && !phoneSearchOpen
           ? ''
           : undefined
       }
@@ -2800,42 +2779,61 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               className="library-part on-scene -mt-4 flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin] pointer-coarse:-mt-6 pointer-coarse:-mb-2 pointer-coarse:py-2"
             >
               <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden />
-              {activeTag && (
-                <span data-chosen-label className="inline-flex shrink-0 items-center rounded-full bg-[var(--accent)] text-[11px] font-semibold text-[var(--accent-fg)]">
+              {activeTags.map((tag) => (
+                <span
+                  key={tagKey(tag)}
+                  data-chosen-label
+                  className="inline-flex shrink-0 items-center rounded-full bg-[var(--accent)] text-[11px] font-semibold text-[var(--accent-fg)]"
+                >
                   <button
                     type="button"
-                    {...chipProps(tagLabel(activeTag), () => setSelectedTag(null))}
-                    title="Show all tags again"
+                    {...chipProps(tagLabel(tag), () => setSelectedTags((chosen) => renameChosen(chosen, tag, null)))}
+                    title={`Stop filtering by ${tag}`}
                     aria-pressed
                     className={`${LABEL_BUTTON} max-w-48 py-0.5 pr-1 pl-2.5`}
                   >
-                    <span className="truncate">{activeTag}</span> <X className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{tag}</span> <X className="h-3 w-3 shrink-0" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => setEditingLabel(tagLabel(activeTag))}
+                    onClick={() => setEditingLabel(tagLabel(tag))}
                     title="Rename or delete this tag"
-                    aria-label={`Rename or delete the tag ${activeTag}`}
+                    aria-label={`Rename or delete the tag ${tag}`}
                     className={`${LABEL_BUTTON} self-stretch pr-2.5 pl-1 pointer-coarse:min-w-11`}
                   >
                     <Pencil className="h-3 w-3" aria-hidden />
                   </button>
                 </span>
+              ))}
+              {activeTags.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedTags([])}
+                  title="Show scores with any tags again"
+                  className={`${LABEL_BUTTON} shrink-0 px-1.5 text-[11px] font-semibold text-[var(--text-primary)] underline underline-offset-2 pointer-coarse:min-w-11`}
+                >
+                  Clear
+                </button>
               )}
-              {allTags
-                .filter((t) => t.tag !== activeTag)
-                .map(({ tag, count }) => (
-                  <button
-                    key={tag}
-                    type="button"
-                    {...chipProps(tagLabel(tag), () => setSelectedTag(tag))}
-                    title={`Show the ${count} ${count === 1 ? 'score' : 'scores'} tagged ${tag}. Hold or right-click to rename it.`}
-                    className="relative inline-flex max-w-48 shrink-0 touch-manipulation items-center gap-1 rounded-full select-none after:absolute after:inset-x-0 after:-inset-y-3 bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]"
-                  >
-                    <span className="truncate">{tag}</span>
-                    <span className="tabular-nums opacity-60">{count}</span>
-                  </button>
-                ))}
+              {moreTags.map(({ tag, count }) => (
+                <button
+                  key={tagKey(tag)}
+                  type="button"
+                  {...chipProps(tagLabel(tag), () => setSelectedTags((chosen) => [...renameChosen(chosen, tag, null), tag]))}
+                  title={
+                    activeTags.length > 0
+                      ? `Show only those also tagged ${tag}: ${count}. Hold or right-click to rename it.`
+                      : `Show the ${count} ${count === 1 ? 'score' : 'scores'} tagged ${tag}. Hold or right-click to rename it.`
+                  }
+                  className="relative inline-flex max-w-48 shrink-0 touch-manipulation items-center gap-1 rounded-full select-none after:absolute after:inset-x-0 after:-inset-y-3 bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <span className="truncate">{tag}</span>
+                  <span className="tabular-nums opacity-60">{count}</span>
+                </button>
+              ))}
+              {activeTags.length === 0 && moreTags.length === 0 && (
+                <span className="py-0.5 text-[11px] text-[var(--text-muted)]">No tags on these scores</span>
+              )}
             </div>
           ) : (
             // No tags yet: say where tags come from instead of hiding the row (iPad and up;

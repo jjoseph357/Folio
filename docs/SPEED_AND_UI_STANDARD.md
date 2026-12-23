@@ -22,6 +22,7 @@ A frame is 16.7 ms on a 60 Hz screen and 8.3 ms on the iPad's 120 Hz screen. "Lo
 | Back to the library | the library, next frame | no long task | 8–16 ms / 41–80 ms |
 | First turn after opening a heavy score | the new page | ≤ 100 ms | 3–263 ms (still being improved) |
 | Typing in search, filters, sort | results, next frame | ≤ 50 ms | 100 scores: 5–35 ms; 1,500: 8–31 ms / 33–128 ms |
+| Tap a tag to filter by it, alone or with others | the scores that have them all, next frame | ≤ 50 ms | 9–21 ms / 48–75 ms (was 13–21 / 53–109) |
 | Opening a menu, window or panel | the window, next frame | ≤ 50 ms | Themes, the largest: 40 ms / 270–290 ms |
 | Anything that takes longer (an import, a first sharp draw of a score never opened, a sync) | feedback within 100 ms: the item, a placeholder or progress | progress shown if over 1 s | |
 
@@ -132,6 +133,12 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 - Destructive actions ask first or can be undone, and say what will be lost. Errors say what happened and what to do, in plain words, with no codes or stack traces.
 - The same input works the same way everywhere. Esc closes the top window. On a computer, the mouse's Back button, the keyboard's Back key and Alt+← go back (close the top window, leave the score, or leave an IMSLP preview). Forward and Alt+→ go back into the score you just left, on the page you left. The arrows, Page Up/Down and Space turn pages.
 - Every control can be reached by keyboard, with a visible focus ring (`:focus-visible`). Windows are `<dialog>` elements, so focus stays inside them and returns afterwards.
+
+**Nothing can lock the screen.** Whatever covers the screen for something passing (a drag, a hold, a gesture) must also go away when its end is never reported. iPadOS can cancel a drag without a word.
+- Files are dropped through `useFileDrop` (`components/useFileDrop.ts`): it shows "Drop…" for files only, never for text or pictures dragged from the page, and a press, a key, leaving the app or 1.5 s of silence ends it.
+- On touch screens nothing in the library can be selected as text, so a finger resting there doesn't start a drag. Fields still can.
+
+**One order everywhere.** What is said about an order follows the same rules as the sorting: the overview files Étude under E because the list does (`utils/titleLetter.ts`).
 
 **Calm and tidy.**
 - Content doesn't jump: reserve space for pictures and lists before they load. A page turn never shifts the toolbar.

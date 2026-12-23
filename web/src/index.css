@@ -243,6 +243,20 @@ dialog.folio-dialog::backdrop {
   display: flex;
 }
 
+/* On a touch screen a finger resting on the library would select the nearest title, and iPadOS
+   then offers to drag that text about. Nothing there is for copying; fields still are. */
+@media (pointer: coarse) {
+  .folio-library {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  .folio-library :is(input, textarea, [contenteditable]) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+}
+
 /* On touch screens (iPad) the cards are always drawn. There the page scrolls in another
    process, and a fast swipe brings a skipped card on screen before Safari gets to draw it:
    an empty dark box for a moment, then the card. The cards that are built are only those

@@ -16,6 +16,7 @@ import {
   type ImslpPlayRequest,
   type ImslpScoreMeta,
 } from './imslp/preview';
+import { useFileDrop } from './useFileDrop';
 import { lookupImslpFile, titleFromFileName, type ImslpFileLookup } from '../services/imslpFiles';
 
 interface ImslpModalProps {
@@ -66,10 +67,8 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
   const [work, setWork] = useState<ImslpWorkSummary | null>(null);
   const [pickedEdition, setPickedEdition] = useState<ImslpFileItem | null>(null);
   const [pending, setPending] = useState<PendingImport | null>(null);
-  const [dragging, setDragging] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [preparing, setPreparing] = useState<string | null>(null);
-  const dragDepth = useRef(0);
   const visible = open && !suspended;
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
@@ -178,6 +177,8 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
     onClose();
   };
 
+  const { dragging, dropProps } = useFileDrop((files) => void acceptFile(files[0], pickedEdition));
+
   const view: 'search' | 'work' | 'import' = pending ? 'import' : work ? 'work' : 'search';
 
   return (
@@ -189,24 +190,7 @@ export const ImslpModal: React.FC<ImslpModalProps> = ({
         // Only a close the user asked for (Esc, backdrop, ✕) — not hiding for a preview.
         if (visibleRef.current) onClose();
       }}
-      onDragEnter={(e) => {
-        if (!e.dataTransfer.types.includes('Files')) return;
-        dragDepth.current++;
-        setDragging(true);
-      }}
-      onDragOver={(e) => {
-        if (e.dataTransfer.types.includes('Files')) e.preventDefault();
-      }}
-      onDragLeave={() => {
-        dragDepth.current = Math.max(0, dragDepth.current - 1);
-        if (dragDepth.current === 0) setDragging(false);
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        dragDepth.current = 0;
-        setDragging(false);
-        acceptFile(e.dataTransfer.files?.[0], pickedEdition);
-      }}
+      {...dropProps}
       className="folio-dialog folio-dialog-unclipped !h-[min(92vh,940px)] !max-w-[min(96vw,1180px)]"
     >
       <div className="relative flex min-h-0 flex-1 flex-col">
