@@ -18,11 +18,11 @@
   --accent-fg-light: #ffffff;
   --accent-fg-dark: #111214;
   --favorite-light: #ab4d4a;
-  --favorite-dark: #ef8c78;
+  --favorite-dark: #f0657f;
   --recent-light: #8d804a;
-  --recent-dark: #b58545;
+  --recent-dark: #7c88a6;
   --last-opened-light: #496a01;
-  --last-opened-dark: #c2b851;
+  --last-opened-dark: #7cc7f2;
 
   --bg-canvas: var(--bg-canvas-light);
   --bg-surface: var(--bg-surface-light);
