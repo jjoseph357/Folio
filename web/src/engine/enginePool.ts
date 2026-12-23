@@ -91,6 +91,17 @@ export function getCachedPdfBytes(scoreId: string): Uint8Array | null {
   return pool.get(scoreId)?.pdfBytes ?? null;
 }
 
+/** Lets waiting taps and frames go first. Unlike a timer it is never held back. */
+const nextTask = () =>
+  new Promise<void>((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(null);
+  });
+
 /**
  * Loads PDF bytes (from RAM pool or IndexedDB) and parses the PDF in PDF.js once.
  * Subsequent opens of the same score resolve immediately from RAM.
@@ -104,8 +115,10 @@ export async function ensureScoreLoaded(scoreId: string): Promise<{
   if (!bytes) {
     if (!entry.bytesPromise) {
       entry.bytesPromise = getScorePdf(scoreId)
-        .then((loaded) => {
+        .then(async (loaded) => {
           if (loaded) entry.pdfBytes = loaded;
+          // Unpacking a large file and then copying it for the workers: a frame gets in between.
+          await nextTask();
           return loaded;
         })
         .finally(() => {

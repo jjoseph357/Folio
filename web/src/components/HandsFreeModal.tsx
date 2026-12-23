@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   BatteryWarning,
+  ChevronDown,
   Camera,
   Eye,
   Mic,
@@ -8,6 +9,7 @@ import {
   Music,
   Square,
   Trash2,
+  TriangleAlert,
   Volume2,
   Waves,
   X,
@@ -20,6 +22,7 @@ import {
   type MicReading,
   type MicTriggerMode,
 } from '../services/handsFree';
+import { matchNeeded } from '../services/listening';
 import { safeUuid } from '../utils/uuid';
 import { useSignal, type Signal } from '../utils/signal';
 
@@ -37,11 +40,15 @@ interface HandsFreeModalProps {
   micReading: Signal<MicReading>;
   passageTemplates: AudioTriggerTemplate[];
   voiceTemplates: AudioTriggerTemplate[];
-  error: string | null;
+  error: { from: 'camera' | 'mic'; text: string } | null;
   onToggleCamera: () => void;
   onCameraModeChange: (mode: CameraGestureMode) => void;
   onCameraSensitivityChange: (v: number) => void;
   onToggleMic: () => void;
+  /** Closes this window and learns the turns while the piece is played. */
+  onLearnTurns: () => void;
+  /** Forgets how a page ends, or all of them. */
+  onForgetLearned: (pageNumber: number | null) => void;
   onMicModeChange: (m: MicTriggerMode) => void;
   onMicSensitivityChange: (v: number) => void;
   onSavePassageTemplate: (tpl: AudioTriggerTemplate) => void;
@@ -155,16 +162,29 @@ function MicMeters({
   reading: Signal<MicReading>;
   thresholdPct: number;
 }) {
-  const { level, match, label } = useSignal(reading);
+  const { level, needed, match, label, state } = useSignal(reading);
   return (
     <>
+      {state === 'deaf' && (
+        <p role="alert" className="flex gap-2 rounded-xl bg-amber-500/15 px-3 py-2 text-xs leading-relaxed">
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-[light-dark(#b45309,#fbbf24)]" aria-hidden />
+          <span>
+            The microphone is on, but nothing comes from it. Tap Listening to turn it off, then on again. If that
+            doesn’t help, close other apps that use it, or unplug the headset.
+          </span>
+        </p>
+      )}
       <div className="flex items-center gap-2 text-[11px]">
-        <span className="w-12 text-[var(--text-muted)]">Mic</span>
-        <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-          <div
-            style={{ width: `${Math.min(100, Math.round(level * 100))}%` }}
-            className="h-full bg-emerald-500 transition-[width] duration-75"
-          />
+        <span className="w-12 text-[var(--text-muted)]">Hears</span>
+        <div className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+          <div style={{ width: `${Math.round(level * 100)}%` }} className="h-full bg-emerald-500" />
+          {mode === 'audio-peak' && state === 'on' && (
+            <div
+              title="How loud a tap or clap has to be"
+              style={{ left: `${Math.round(needed * 100)}%` }}
+              className="absolute inset-y-0 w-0.5 bg-[var(--text-primary)]"
+            />
+          )}
         </div>
       </div>
 
@@ -174,12 +194,12 @@ function MicMeters({
           <div className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
             <div
               style={{ width: `${Math.min(100, Math.round(match * 100))}%` }}
-              className="h-full bg-[var(--accent)] transition-[width] duration-75"
+              className="h-full bg-[var(--accent)]"
             />
             <div
               title={`Trigger threshold (${thresholdPct}%)`}
               style={{ left: `${thresholdPct}%` }}
-              className="absolute inset-y-0 w-0.5 bg-white/80"
+              className="absolute inset-y-0 w-0.5 bg-[var(--text-primary)]"
             />
           </div>
           <span className="w-9 text-right text-[10px] font-semibold tabular-nums text-[var(--text-muted)]">
@@ -216,6 +236,8 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
   onCameraModeChange,
   onCameraSensitivityChange,
   onToggleMic,
+  onLearnTurns,
+  onForgetLearned,
   onMicModeChange,
   onMicSensitivityChange,
   onSavePassageTemplate,
@@ -321,6 +343,10 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
           setRecording((cur) => (cur ? { ...cur, elapsedMs, level } : null));
         },
         onAutoFinish: (res) => commitRecorded(target, res),
+        onLost: () => {
+          setRecording(null);
+          setRecordError('The microphone stopped. Try recording again.');
+        },
       });
     } catch (err) {
       setRecording(null);
@@ -338,9 +364,13 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
   const activeCameraMeta =
     CAMERA_MODES.find((m) => m.id === cameraMode) ?? CAMERA_MODES[0];
 
+  const recorded = passageTemplates.filter((t) => !t.learned);
+  const learnedPages = [...new Set(passageTemplates.filter((t) => t.learned).map((t) => t.pageNumber ?? 0))]
+    .sort((x, y) => x - y)
+    .map((page) => ({ page, repeats: passageTemplates.some((t) => t.learned && t.pageNumber === page && t.repeats) }));
   const nextVoiceTpl = voiceTemplates.find((t) => t.action === 'next-page') ?? null;
   const prevVoiceTpl = voiceTemplates.find((t) => t.action === 'prev-page') ?? null;
-  const matchThresholdPct = Math.round((0.94 - micSensitivity * 0.3) * 100);
+  const matchThresholdPct = Math.round(matchNeeded(micSensitivity) * 100);
 
   return (
     <dialog
@@ -359,7 +389,7 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
+            className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)] pointer-coarse:h-11 pointer-coarse:w-11"
           >
             <X className="h-4 w-4" />
           </button>
@@ -389,7 +419,7 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
         <section className="flex flex-col gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--accent)]">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--accent)]">
                 <Camera className="h-4 w-4" />
               </div>
               <div>
@@ -400,7 +430,7 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
             <button
               type="button"
               onClick={onToggleCamera}
-              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+              className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors pointer-coarse:min-h-11 pointer-coarse:px-4 ${
                 cameraEnabled
                   ? 'bg-emerald-600 text-white'
                   : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-85'
@@ -410,6 +440,12 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
             </button>
           </div>
 
+          {error?.from === 'camera' && (
+            <p role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs leading-relaxed text-[light-dark(#b91c1c,#fca5a5)]">
+              {error.text}
+            </p>
+          )}
+
           {/* 3 Camera Gesture Options */}
           <div className="grid grid-cols-3 gap-1.5">
             {CAMERA_MODES.map((m) => (
@@ -418,7 +454,7 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
                 type="button"
                 onClick={() => onCameraModeChange(m.id)}
                 aria-pressed={cameraMode === m.id}
-                className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-semibold transition-colors ${
+                className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-semibold transition-colors pointer-coarse:min-h-11 ${
                   cameraMode === m.id
                     ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                     : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-85'
@@ -478,20 +514,21 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
         <section className="flex flex-col gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--accent)]">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--accent)]">
                 <Mic className="h-4 w-4" />
               </div>
               <div>
                 <h2 className="text-sm font-semibold">Microphone Trigger</h2>
                 <p className="text-[11px] text-[var(--text-muted)]">
-                  100% offline — match a recorded passage, your own voice phrase, or a tap/clap
+                  Turns the page when it hears the end of it, a word you choose, or a tap or clap. The sound
+                  never leaves this device.
                 </p>
               </div>
             </div>
             <button
               type="button"
               onClick={onToggleMic}
-              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+              className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors pointer-coarse:min-h-11 pointer-coarse:px-4 ${
                 micEnabled
                   ? 'bg-emerald-600 text-white'
                   : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-85'
@@ -501,55 +538,115 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
             </button>
           </div>
 
-          {/* 3 Offline Microphone Modes */}
+          {(error?.from === 'mic' || recordError) && (
+            <p role="alert" className="rounded-xl bg-red-500/10 px-3 py-2 text-xs leading-relaxed text-[light-dark(#b91c1c,#fca5a5)]">
+              {recordError || error?.text}
+            </p>
+          )}
+
+          {/* What to listen for */}
           <div className="grid grid-cols-3 gap-1.5">
             <button
               type="button"
               onClick={() => onMicModeChange('passage')}
               aria-pressed={micMode === 'passage'}
-              className={`flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[11px] font-semibold transition-colors ${
+              className={`flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[11px] font-semibold transition-colors pointer-coarse:min-h-11 ${
                 micMode === 'passage'
                   ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                   : 'bg-[var(--bg-elevated)] hover:opacity-85'
               }`}
             >
               <Music className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">Recorded Passage</span>
+              <span className="truncate">The Music</span>
             </button>
             <button
               type="button"
               onClick={() => onMicModeChange('voice-phrase')}
               aria-pressed={micMode === 'voice-phrase'}
-              className={`flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[11px] font-semibold transition-colors ${
+              className={`flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[11px] font-semibold transition-colors pointer-coarse:min-h-11 ${
                 micMode === 'voice-phrase'
                   ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                   : 'bg-[var(--bg-elevated)] hover:opacity-85'
               }`}
             >
               <Mic className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">Custom Voice</span>
+              <span className="truncate">A Word</span>
             </button>
             <button
               type="button"
               onClick={() => onMicModeChange('audio-peak')}
               aria-pressed={micMode === 'audio-peak'}
-              className={`flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[11px] font-semibold transition-colors ${
+              className={`flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[11px] font-semibold transition-colors pointer-coarse:min-h-11 ${
                 micMode === 'audio-peak'
                   ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                   : 'bg-[var(--bg-elevated)] hover:opacity-85'
               }`}
             >
               <Volume2 className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">Tap / Clap</span>
+              <span className="truncate">Tap or Clap</span>
             </button>
           </div>
 
           {/* Mode 1: Record Musical Passage */}
           {micMode === 'passage' && (
             <div className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-              <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                Play the last 1–5 seconds before a page turn while recording. When Folio hears that
-                same musical passage again, it flips automatically.
+              <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                Play the piece and turn the pages as you always do. Folio remembers how each page ends, and turns it
+                for you from then on.
+              </p>
+              <button
+                type="button"
+                onClick={onLearnTurns}
+                disabled={recording !== null}
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40"
+              >
+                <Music className="h-4 w-4" aria-hidden />
+                {learnedPages.length > 0 ? 'Learn More Turns While I Play' : 'Learn My Turns While I Play'}
+              </button>
+
+              {learnedPages.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold">
+                      Knows the end of {learnedPages.length === 1 ? '1 page' : `${learnedPages.length} pages`}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => onForgetLearned(null)}
+                      className="-my-2 min-h-11 px-2 text-xs font-medium underline underline-offset-2"
+                    >
+                      Forget All
+                    </button>
+                  </div>
+                  <ul aria-label="Pages Folio turns" className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto">
+                    {learnedPages.map(({ page, repeats }) => (
+                      <li key={page}>
+                        <button
+                          type="button"
+                          onClick={() => onForgetLearned(page)}
+                          title={`Forget how page ${page} ends${repeats ? '. It may turn early: the same music comes earlier on the page' : ''}`}
+                          aria-label={`Forget page ${page}${repeats ? ', which may turn early' : ''}`}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-[var(--bg-canvas)] px-3 text-xs font-medium ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] pointer-coarse:min-h-11"
+                        >
+                          {repeats && (
+                            <TriangleAlert className="h-3.5 w-3.5 text-[light-dark(#b45309,#fbbf24)]" aria-hidden />
+                          )}
+                          Page {page} <X className="h-3 w-3" aria-hidden />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <details className="group" open={recorded.length > 0 || undefined}>
+                <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1 text-xs font-medium [&::-webkit-details-marker]:hidden">
+                  <ChevronDown className="h-3.5 w-3.5 -rotate-90 group-open:rotate-0" aria-hidden />
+                  Record one passage yourself
+                </summary>
+              <div className="flex flex-col gap-2.5">
+              <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                Play the last 2 to 5 seconds before the turn.
               </p>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -557,7 +654,7 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setPassagePageScoped(true)}
-                    className={`rounded-full px-2.5 py-1 font-semibold ${
+                    className={`rounded-full px-2.5 py-1 font-semibold pointer-coarse:min-h-10 ${
                       passagePageScoped
                         ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                         : 'text-[var(--text-muted)]'
@@ -568,7 +665,7 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setPassagePageScoped(false)}
-                    className={`rounded-full px-2.5 py-1 font-semibold ${
+                    className={`rounded-full px-2.5 py-1 font-semibold pointer-coarse:min-h-10 ${
                       !passagePageScoped
                         ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                         : 'text-[var(--text-muted)]'
@@ -582,7 +679,7 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
                   <button
                     type="button"
                     onClick={stopRecordingNow}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-3.5 py-1.5 pointer-coarse:min-h-11 text-xs font-semibold text-white"
                   >
                     <Square className="h-3 w-3 fill-current" />
                     Stop ({(recording.elapsedMs / 1000).toFixed(1)}s / 5s)
@@ -594,7 +691,7 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
                     onClick={() =>
                       startRecording({ kind: 'passage', pageScoped: passagePageScoped })
                     }
-                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-1.5 pointer-coarse:min-h-11 text-xs font-semibold text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40"
                   >
                     <span className="h-2 w-2 rounded-full bg-red-500 ring-2 ring-white/70" />
                     Record Passage
@@ -614,9 +711,9 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
                 </div>
               )}
 
-              {passageTemplates.length > 0 ? (
+              {recorded.length > 0 && (
                 <div className="flex flex-col gap-1.5">
-                  {passageTemplates.map((tpl) => (
+                  {recorded.map((tpl) => (
                     <div
                       key={tpl.id}
                       className="flex items-center justify-between rounded-lg bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs"
@@ -639,11 +736,9 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
                     </div>
                   ))}
                 </div>
-              ) : (
-                <p className="text-[11px] italic text-[var(--text-muted)]">
-                  No passages recorded for this score yet.
-                </p>
               )}
+              </div>
+              </details>
             </div>
           )}
 
@@ -651,9 +746,8 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
           {micMode === 'voice-phrase' && (
             <div className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
               <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                Record yourself saying any short cue (e.g. &ldquo;Turn!&rdquo;, &ldquo;Go!&rdquo;,
-                or a tongue click). Matches your voice 100% offline in every browser — saved across
-                all scores.
+                Record yourself saying a short word, such as &ldquo;Turn!&rdquo; or &ldquo;Go!&rdquo;. It works in
+                every score.
               </p>
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -781,12 +875,6 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
             </div>
           )}
         </section>
-
-        {(error || recordError) && (
-          <div className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
-            {recordError || error}
-          </div>
-        )}
       </div>
     </dialog>
   );

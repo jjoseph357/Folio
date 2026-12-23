@@ -34,6 +34,7 @@ import {
   readerStage,
   releasePinnedScore,
 } from '../engine/enginePool';
+import { setReaderPages } from '../engine/pageDrawPool';
 import {
   computePrefetchPlan,
   resolveJump,
@@ -82,6 +83,7 @@ import { JumpMarkerModal } from './JumpMarkerModal';
 import { TextLabelModal } from './TextLabelModal';
 import { ExportDialog } from './ExportDialog';
 import { HandsFreeModal } from './HandsFreeModal';
+import { LearnTurnsBar, type LearnNote } from './LearnTurnsBar';
 import { ScoreInfoModal } from './ScoreInfoModal';
 import { OpenedOnce } from './OpenedOnce';
 import { MetronomePanel } from './MetronomePanel';
@@ -131,6 +133,24 @@ function AutoScrollProgress({ ms }: { ms: number }) {
     />
   );
 }
+
+/** How page turning by sound was last set, for every score. */
+const MIC_MODE_KEY = 'folio-mic-mode-v1';
+const MIC_SENSITIVITY_KEY = 'folio-mic-sensitivity-v1';
+const readSetting = (key: string): string | null => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+const keepSetting = (key: string, value: string) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* private mode: it lasts for this visit */
+  }
+};
 
 /** The ink layer for pen and pencil, saved only when the player picks one. */
 const INK_LAYER_KEY = 'folio-ink-layer-v2';
@@ -261,7 +281,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const spreadContainerRef = useRef<HTMLDivElement | null>(null);
   const pageStripRef = useRef<HTMLDivElement | null>(null);
   const topBarScrollRef = useRef<HTMLDivElement | null>(null);
-  const pageStripCenteredOnceRef = useRef(false);
   const [topBarScroll, setTopBarScroll] = useState({
     canLeft: false,
     canRight: false,
@@ -489,19 +508,31 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   );
   const [micReading] = useState(() => createSignal<MicReading>(NO_SOUND));
   const [micEnabled, setMicEnabled] = useState(false);
-  const [micMode, setMicMode] = useState<MicTriggerMode>('passage');
-  const [micSensitivity, setMicSensitivity] = useState(0.55);
+  const [micMode, setMicMode] = useState<MicTriggerMode>(() => {
+    const saved = readSetting(MIC_MODE_KEY);
+    return saved === 'voice-phrase' || saved === 'audio-peak' ? saved : 'passage';
+  });
+  const [micSensitivity, setMicSensitivity] = useState(() => {
+    const saved = Number(readSetting(MIC_SENSITIVITY_KEY));
+    return saved >= 0.15 && saved <= 0.95 ? saved : 0.55;
+  });
+  // Learning how the pages end, while someone plays and turns them.
+  const [learning, setLearning] = useState(false);
+  const [learnNote, setLearnNote] = useState<LearnNote | null>(null);
+  const [micDeaf, setMicDeaf] = useState(false);
   const [passageTemplates, setPassageTemplates] = useState<AudioTriggerTemplate[]>(() =>
     loadScorePassageTemplates(score.id),
   );
   const [voiceTemplates, setVoiceTemplates] = useState<AudioTriggerTemplate[]>(() =>
     loadVoicePhraseTemplates(),
   );
-  const [handsFreeError, setHandsFreeError] = useState<string | null>(null);
+  const [handsFreeError, setHandsFreeError] = useState<{ from: 'camera' | 'mic'; text: string } | null>(null);
   const [handsFreeBadge, setHandsFreeBadge] = useState<string | null>(null);
 
   useEffect(() => {
     setPassageTemplates(loadScorePassageTemplates(score.id));
+    micCtrlRef.current?.learn(false);
+    setLearning(false);
   }, [score.id]);
 
   // Viewport measurements (initialized from actual window size so Frame 1 has zero double-render)
@@ -702,7 +733,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return groups;
   }, [pageStripItems, visibleSequenceIndices]);
 
-  // Keep the active page(s) smoothly centered in the horizontal page-number strip
+  // Keep the active page(s) centered in the horizontal page-number strip
   useEffect(() => {
     const strip = pageStripRef.current;
     if (!strip || focusMode || annotationMode !== 'off') return;
@@ -722,9 +753,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       Math.min(maxScroll, activeMidInContent - strip.clientWidth / 2),
     );
 
-    const behavior: ScrollBehavior = pageStripCenteredOnceRef.current ? 'smooth' : 'auto';
-    pageStripCenteredOnceRef.current = true;
-    strip.scrollTo({ left: targetLeft, behavior });
+    // At once, like the page itself: a gliding strip has the whole screen put together again
+    // at every refresh for half a second after each turn.
+    strip.scrollTo({ left: targetLeft });
   }, [spread.cursor, activeSequence.length, focusMode, annotationMode]);
 
   const jumpToSequenceIndex = useCallback(
@@ -788,6 +819,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     engine.setParallelPages(visibleCount);
   }, [engine, visibleCount]);
   useLayoutEffect(() => () => engine.setParallelPages(1), [engine]);
+  useLayoutEffect(() => {
+    setReaderPages(visibleCount);
+    return () => setReaderPages(0);
+  }, [visibleCount]);
   const { width: pageTargetW, maxHeight: pageMaxH } = pageRoom(
     stageSize,
     visibleCount,
@@ -953,8 +988,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   }, []);
 
   const handleHandsFreeTrigger = useCallback(
-    (event: 'next-page' | 'prev-page', source: 'Camera' | 'Mic') => {
+    (event: 'next-page' | 'prev-page', source: 'Camera' | 'Mic', by?: AudioTriggerTemplate | null) => {
       if (event === 'next-page') {
+        // Heard the end of the page: with half-page turns, past the half too.
+        if (by?.learned && !by.half && halfActive && splitRef.current !== liveCursorRef.current) goNext();
         goNext();
         flashHandsFree(`${source} → Next`);
       } else {
@@ -962,7 +999,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         flashHandsFree(`${source} → Prev`);
       }
     },
-    [goNext, goPrev, flashHandsFree],
+    [goNext, goPrev, flashHandsFree, halfActive],
   );
 
   // Keep hands-free callbacks fresh without restarting media streams
@@ -984,8 +1021,61 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     micCtrlRef.current?.updateOptions({
       templates: allMicTemplates,
       visiblePages: visiblePageNumbers,
+      halfShown: halfActive ? showSplit : null,
     });
-  }, [allMicTemplates, visiblePageNumbers]);
+  }, [allMicTemplates, visiblePageNumbers, halfActive, showSplit]);
+
+  // Learning: a turn by one step says where the page before it ends. Any other move doesn't.
+  const placeRef = useRef({ cursor: spread.cursor, half: showSplit });
+  useEffect(() => {
+    const was = placeRef.current;
+    placeRef.current = { cursor: spread.cursor, half: showSplit };
+    if (!learning || (was.cursor === spread.cursor && was.half === showSplit)) return;
+    const ctrl = micCtrlRef.current;
+    if (!ctrl) return;
+    const toHalf = showSplit && was.cursor === spread.cursor;
+    const toNext =
+      !showSplit &&
+      spread.cursor !== was.cursor &&
+      spread.cursor === stepForward(score.pageCount, safeLayout, was.cursor);
+    if (!toHalf && !toNext) {
+      ctrl.forgetPage();
+      setLearnNote(null);
+      return;
+    }
+    const page = visibleSpread(score.pageCount, safeLayout, was.cursor).slots.at(-1)?.pageNumber;
+    if (!page) return;
+    ctrl
+      .learnTurn()
+      .then((turn) => {
+        // Done or another score in between: it still counts for the score it was played from.
+        if (latestScoreRef.current.id !== score.id) return;
+        setLearnNote({ page, result: !turn ? 'quiet' : turn.repeats ? 'repeats' : 'learned' });
+        if (!turn) return;
+        setPassageTemplates((prev) => {
+          const next = [
+            ...prev.filter((t) => !(t.learned && t.pageNumber === page && !!t.half === toHalf)),
+            {
+              id: safeUuid(),
+              kind: 'passage' as const,
+              featureKind: 'chroma' as const,
+              action: 'next-page' as const,
+              label: toHalf ? `Page ${page}, halfway` : `Page ${page}`,
+              pageNumber: page,
+              learned: true,
+              half: toHalf || undefined,
+              repeats: turn.repeats || undefined,
+              durationMs: turn.frames.length * 50,
+              frames: turn.frames,
+              createdAt: Date.now(),
+            },
+          ];
+          saveScorePassageTemplates(score.id, next);
+          return next;
+        });
+      })
+      .catch(() => undefined);
+  }, [learning, spread.cursor, showSplit, score.id, score.pageCount, safeLayout]);
 
   const toggleCamera = async () => {
     setHandsFreeError(null);
@@ -1006,7 +1096,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         onStream: setCameraStream,
         onLost: () => {
           setCameraEnabled(false);
-          setHandsFreeError('The camera could not start again. Turn it on again below.');
+          setHandsFreeError({ from: 'camera', text: 'The camera could not start again. Turn it on again.' });
           flashHint('Camera turning is off: it could not start again');
         },
       });
@@ -1015,7 +1105,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       await ctrl.start();
       setCameraEnabled(true);
     } catch (err) {
-      setHandsFreeError(err instanceof Error ? err.message : 'Camera access failed');
+      setHandsFreeError({ from: 'camera', text: err instanceof Error ? err.message : 'Camera access failed' });
     }
   };
 
@@ -1029,48 +1119,100 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     camCtrlRef.current?.updateOptions({ mode: nextMode });
   };
 
-  const toggleMic = async (overrideMode?: MicTriggerMode) => {
+  const stopMic = () => {
+    micCtrlRef.current?.stop();
+    micCtrlRef.current = null;
+    setMicEnabled(false);
+    setLearning(false);
+    setMicDeaf(false);
+    micReading.set(NO_SOUND);
+  };
+
+  /** Turns the microphone on, listening for `mode`. False when it couldn't. */
+  const startMic = async (mode: MicTriggerMode): Promise<boolean> => {
     setHandsFreeError(null);
-    const activeMode = overrideMode ?? micMode;
-    if (micEnabled && !overrideMode) {
-      micCtrlRef.current?.stop();
-      micCtrlRef.current = null;
-      setMicEnabled(false);
-      micReading.set(NO_SOUND);
-      return;
-    }
+    stopMic();
+    const ctrl = new MicrophoneHandsFreeController({
+      mode,
+      sensitivity: micSensitivity,
+      cooldownMs: 1400,
+      templates: allMicTemplates,
+      visiblePages: visiblePageNumbers,
+      halfShown: halfActive ? showSplit : null,
+      onTrigger: (ev, by) => triggerRef.current(ev, 'Mic', by),
+      onReading: (reading) => {
+        micReading.set(reading);
+        setMicDeaf(reading.state === 'deaf');
+      },
+      onLost: () => {
+        stopMic();
+        setHandsFreeError({ from: 'mic', text: 'The microphone stopped and could not start again. Turn it on again.' });
+        flashHint('Microphone turning is off: the microphone stopped');
+      },
+    });
+    // Known before it starts, so leaving the score while it asks turns it off too.
+    micCtrlRef.current = ctrl;
     try {
-      micCtrlRef.current?.stop();
-      const ctrl = new MicrophoneHandsFreeController({
-        mode: activeMode,
-        sensitivity: micSensitivity,
-        cooldownMs: 1400,
-        templates: allMicTemplates,
-        visiblePages: visiblePageNumbers,
-        onTrigger: (ev) => triggerRef.current(ev, 'Mic'),
-        onLevel: (level, match, label) => micReading.set({ level, match, label }),
-        onLost: () => {
-          setMicEnabled(false);
-          setHandsFreeError('The microphone could not start again. Turn it on again below.');
-          flashHint('Microphone turning is off: it could not start again');
-        },
-      });
-      // Known before it starts, so leaving the score while it asks turns it off too.
-      micCtrlRef.current = ctrl;
       await ctrl.start();
+      if (micCtrlRef.current !== ctrl) return false;
       setMicEnabled(true);
+      return true;
     } catch (err) {
-      setMicEnabled(false);
-      setHandsFreeError(err instanceof Error ? err.message : 'Microphone access failed');
+      if (micCtrlRef.current !== ctrl) return false;
+      stopMic();
+      setHandsFreeError({
+        from: 'mic',
+        text: err instanceof Error ? err.message : 'The microphone could not start. Try again.',
+      });
+      return false;
     }
   };
 
+  const toggleMic = () => {
+    if (micEnabled) stopMic();
+    else void startMic(micMode);
+  };
+
   const handleMicModeChange = (nextMode: MicTriggerMode) => {
+    if (nextMode === micMode) return;
     setMicMode(nextMode);
-    micReading.set(NO_SOUND);
-    if (micEnabled) {
-      toggleMic(nextMode).catch(() => undefined);
+    keepSetting(MIC_MODE_KEY, nextMode);
+    if (micEnabled) void startMic(nextMode);
+  };
+
+  /** Folio listens while the piece is played and its pages turned, and does it alone next time. */
+  const learnTurns = async () => {
+    if (!(micEnabled && micMode === 'passage' && micCtrlRef.current)) {
+      setMicMode('passage');
+      keepSetting(MIC_MODE_KEY, 'passage');
+      if (!(await startMic('passage'))) return;
     }
+    micCtrlRef.current?.learn(true);
+    setAutoRunning(false);
+    setAutoOpen(false);
+    setLearnNote(null);
+    setLearning(true);
+    setHandsFreeOpen(false);
+  };
+
+  const finishLearning = () => {
+    micCtrlRef.current?.learn(false);
+    setLearning(false);
+    if (micDeaf) {
+      stopMic();
+      return;
+    }
+    const pages = new Set(passageTemplates.filter((t) => t.learned).map((t) => t.pageNumber)).size;
+    if (pages > 0) flashHint(`Listening: Folio turns ${pages === 1 ? '1 page' : `${pages} pages`} for you`, 3500);
+    else stopMic();
+  };
+
+  const handleForgetLearned = (pageNumber: number | null) => {
+    setPassageTemplates((prev) => {
+      const next = prev.filter((t) => !t.learned || (pageNumber !== null && t.pageNumber !== pageNumber));
+      saveScorePassageTemplates(score.id, next);
+      return next;
+    });
   };
 
   const handleSavePassageTemplate = (tpl: AudioTriggerTemplate) => {
@@ -2502,8 +2644,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         )}
 
+        {learning && (
+          <LearnTurnsBar
+            page={spread.canNext ? (visiblePageNumbers.at(-1) ?? null) : null}
+            note={learnNote}
+            deaf={micDeaf}
+            reading={micReading}
+            onDone={finishLearning}
+          />
+        )}
+
         {/* Touch-friendly status & long-press tooltip pill */}
-        {hintPill && !handsFreeBadge && (
+        {hintPill && !handsFreeBadge && !learning && (
           <div className="pointer-events-none absolute top-3 left-1/2 z-40 max-w-[90vw] -translate-x-1/2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-1.5 text-center text-xs font-semibold text-[var(--text-primary)] shadow-xl">
             {hintPill}
           </div>
@@ -2914,10 +3066,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           setCameraSensitivity(v);
           camCtrlRef.current?.updateOptions({ sensitivity: v });
         }}
-        onToggleMic={() => toggleMic()}
+        onToggleMic={toggleMic}
+        onLearnTurns={() => void learnTurns()}
+        onForgetLearned={handleForgetLearned}
         onMicModeChange={handleMicModeChange}
         onMicSensitivityChange={(v) => {
           setMicSensitivity(v);
+          keepSetting(MIC_SENSITIVITY_KEY, String(v));
           micCtrlRef.current?.updateOptions({ sensitivity: v });
         }}
         onSavePassageTemplate={handleSavePassageTemplate}

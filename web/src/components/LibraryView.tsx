@@ -618,6 +618,12 @@ const BAR_BUTTON =
 const LABEL_BUTTON =
   'relative inline-flex touch-manipulation items-center justify-center gap-1.5 select-none [-webkit-touch-callout:none] after:absolute after:inset-x-0 after:-inset-y-3';
 
+/** A tag's chip. On touch it is taller, and with the row's gaps a finger has 44 pt for each. */
+const TAG_CHIP =
+  'relative inline-flex max-w-48 touch-manipulation items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium select-none [-webkit-touch-callout:none] pointer-coarse:min-h-8 pointer-coarse:px-3 pointer-coarse:text-xs pointer-coarse:after:absolute pointer-coarse:after:-inset-x-[3px] pointer-coarse:after:-inset-y-1.5';
+/** Whether every tag shows, or only the ones used most (localStorage). */
+const ALL_TAGS_KEY = 'folio-all-tags-shown-v1';
+
 /** Whether a score is in a tab of the library: all, the favorites, or a playlist by its id. */
 const isIn = (s: ScoreRecord, collection: 'all' | 'favorites' | string) =>
   collection === 'all' || (collection === 'favorites' ? s.favorite : s.playlistIds.includes(collection));
@@ -1537,8 +1543,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, [selectedTags, activeTags]);
 
   // The other tags still worth choosing: those on the scores that the tab and the chosen tags
-  // leave, with how many of them have each. So no choice leads to an empty library. They keep
-  // their order, so a chip doesn't jump as others are chosen.
+  // leave, with how many of them have each. So no choice leads to an empty library.
   const moreTags = useMemo(() => {
     const keys = activeTags.map(tagKey);
     const left = countTags(scores.filter((s) => isIn(s, collection) && hasEveryTag(s, keys)));
@@ -1547,6 +1552,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       .filter((t) => !keys.includes(tagKey(t.tag)) && counts.has(tagKey(t.tag)))
       .map((t) => ({ tag: t.tag, count: counts.get(tagKey(t.tag))! }));
   }, [scores, allTags, activeTags, collection]);
+
+  // All in view, in rows, from A to Z. With many tags, only those used most until asked for all.
+  const [everyTag, setEveryTag] = useState(() => localStorage.getItem(ALL_TAGS_KEY) === '1');
+  const fewTags = window.innerWidth < 640 ? 6 : 12;
+  const shownTags = useMemo(() => {
+    // Hiding only one or two behind a button would help nobody.
+    const some = everyTag || moreTags.length <= fewTags + 2 ? moreTags : moreTags.slice(0, fewTags);
+    return [...some].sort((a, b) => a.tag.localeCompare(b.tag, undefined, { sensitivity: 'base', numeric: true }));
+  }, [moreTags, everyTag, fewTags]);
+  const showEveryTag = (on: boolean) => {
+    setEveryTag(on);
+    try {
+      localStorage.setItem(ALL_TAGS_KEY, on ? '1' : '0');
+    } catch {
+      // Private window: it lasts for this visit.
+    }
+  };
 
   const tagLabel = (tag: string): LibraryLabel => ({
     kind: 'tag',
@@ -2122,7 +2144,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       else choose();
     },
   });
-  // A chip just chosen grows its pencil: the row moves along if that is past the edge.
+  // A playlist just chosen is brought into view, if its row runs past the edge.
   const chosen = useRef({ collection, activeTags });
   useEffect(() => {
     const was = chosen.current;
@@ -2150,16 +2172,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   };
 
-  /** Beside the tags, never scrolled away with them. */
+  /** After the last tag: the one place to add, rename and delete them. */
   const editTags = (
     <button
       type="button"
       onClick={() => setManaging('tag')}
       title="Add, rename or delete tags and playlists"
       aria-label="Edit tags and playlists"
-      className={`${LABEL_BUTTON} shrink-0 rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]`}
+      className={`${TAG_CHIP} justify-center pointer-coarse:min-w-11 bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]`}
     >
-      <Pencil className="h-3 w-3" aria-hidden /> Edit
+      <Pencil className="h-3 w-3" aria-hidden /> <span className="max-sm:hidden">Edit</span>
     </button>
   );
 
@@ -2654,37 +2676,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 const count = scores.filter((s) => s.playlistIds.includes(pl.id)).length;
                 const label: LibraryLabel = { kind: 'playlist', id: pl.id, name: pl.name, count };
                 return (
-                  <span
+                  <button
                     key={pl.id}
+                    type="button"
                     data-chosen-label={active || undefined}
-                    className={`inline-flex shrink-0 items-center rounded-full text-xs font-semibold transition-colors ${
+                    {...chipProps(label, () => setCollection(pl.id))}
+                    aria-pressed={active}
+                    title={`Show ${pl.name}. Hold or right-click to rename or delete it.`}
+                    className={`${LABEL_BUTTON} shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
                       active
                         ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                         : 'bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
                     }`}
                   >
-                    <button
-                      type="button"
-                      {...chipProps(label, () => setCollection(pl.id))}
-                      aria-pressed={active}
-                      title={`Show ${pl.name}. Hold or right-click to rename or delete it.`}
-                      className={`${LABEL_BUTTON} py-1.5 pl-3 ${active ? 'pr-1' : 'pr-3'}`}
-                    >
-                      <ListMusic className="h-3 w-3" />
-                      {pl.name} ({count})
-                    </button>
-                    {active && (
-                      <button
-                        type="button"
-                        onClick={() => setEditingLabel(label)}
-                        title="Rename or delete this playlist"
-                        aria-label={`Rename or delete the playlist ${pl.name}`}
-                        className={`${LABEL_BUTTON} self-stretch pr-3 pl-1.5 pointer-coarse:min-w-11`}
-                      >
-                        <Pencil className="h-3 w-3" aria-hidden />
-                      </button>
-                    )}
-                  </span>
+                    <ListMusic className="h-3 w-3" />
+                    {pl.name} ({count})
+                  </button>
                 );
               })}
 
@@ -2816,50 +2823,35 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           />
 
           {allTags.length > 0 ? (
-            <div className="library-part on-scene -mt-4 flex items-center gap-1.5 pointer-coarse:-mt-6 pointer-coarse:-mb-2 pointer-coarse:py-2">
             <div
               role="group"
               aria-label="Filter by tag"
-              className="flex min-w-0 items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin] pointer-coarse:-my-2 pointer-coarse:py-2"
+              className="library-part on-scene -mt-4 flex flex-wrap items-center gap-1.5 pointer-coarse:gap-y-3 pointer-coarse:py-1.5"
             >
               <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden />
               {activeTags.map((tag) => (
-                <span
+                <button
                   key={tagKey(tag)}
-                  data-chosen-label
-                  className="inline-flex shrink-0 items-center rounded-full bg-[var(--accent)] text-[11px] font-semibold text-[var(--accent-fg)]"
+                  type="button"
+                  {...chipProps(tagLabel(tag), () => setSelectedTags((chosen) => renameChosen(chosen, tag, null)))}
+                  title={`Stop filtering by ${tag}. Hold or right-click to rename or delete it.`}
+                  aria-pressed
+                  className={`${TAG_CHIP} bg-[var(--accent)] font-semibold text-[var(--accent-fg)]`}
                 >
-                  <button
-                    type="button"
-                    {...chipProps(tagLabel(tag), () => setSelectedTags((chosen) => renameChosen(chosen, tag, null)))}
-                    title={`Stop filtering by ${tag}`}
-                    aria-pressed
-                    className={`${LABEL_BUTTON} max-w-48 py-0.5 pr-1 pl-2.5`}
-                  >
-                    <span className="truncate">{tag}</span> <X className="h-3 w-3 shrink-0" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingLabel(tagLabel(tag))}
-                    title="Rename or delete this tag"
-                    aria-label={`Rename or delete the tag ${tag}`}
-                    className={`${LABEL_BUTTON} self-stretch pr-2.5 pl-1 pointer-coarse:min-w-11`}
-                  >
-                    <Pencil className="h-3 w-3" aria-hidden />
-                  </button>
-                </span>
+                  <span className="truncate">{tag}</span> <X className="h-3 w-3 shrink-0" />
+                </button>
               ))}
               {activeTags.length > 1 && (
                 <button
                   type="button"
                   onClick={() => setSelectedTags([])}
                   title="Show scores with any tags again"
-                  className={`${LABEL_BUTTON} shrink-0 px-1.5 text-[11px] font-semibold text-[var(--text-primary)] underline underline-offset-2 pointer-coarse:min-w-11`}
+                  className={`${TAG_CHIP} font-semibold text-[var(--text-primary)] underline underline-offset-2`}
                 >
                   Clear
                 </button>
               )}
-              {moreTags.map(({ tag, count }) => (
+              {shownTags.map(({ tag, count }) => (
                 <button
                   key={tagKey(tag)}
                   type="button"
@@ -2869,16 +2861,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       ? `Show only those also tagged ${tag}: ${count}. Hold or right-click to rename or delete it.`
                       : `Show the ${count} ${count === 1 ? 'score' : 'scores'} tagged ${tag}. Hold or right-click to rename or delete it.`
                   }
-                  className="relative inline-flex max-w-48 shrink-0 touch-manipulation items-center gap-1 rounded-full select-none after:absolute after:inset-x-0 after:-inset-y-3 bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]"
+                  className={`${TAG_CHIP} bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]`}
                 >
                   <span className="truncate">{tag}</span>
-                  <span className="tabular-nums opacity-60">{count}</span>
+                  <span className="text-[var(--text-muted)] tabular-nums">{count}</span>
                 </button>
               ))}
               {activeTags.length === 0 && moreTags.length === 0 && (
                 <span className="py-0.5 text-[11px] text-[var(--text-muted)]">No tags on these scores</span>
               )}
-            </div>
+              {moreTags.length > fewTags + 2 && (
+                <button
+                  type="button"
+                  onClick={() => showEveryTag(!everyTag)}
+                  aria-expanded={everyTag}
+                  className={`${TAG_CHIP} font-semibold text-[var(--text-primary)] underline underline-offset-2`}
+                >
+                  {everyTag ? 'Show Fewer' : `Show All ${moreTags.length}`}
+                </button>
+              )}
               {editTags}
             </div>
           ) : (

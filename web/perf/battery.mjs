@@ -1,7 +1,9 @@
 // What Folio does by itself, minute by minute: timers, network requests, processor time,
 // frames, and whether the sound, camera and microphone are off when they aren't needed.
 //
-//   node perf/battery.mjs <file.pdf>
+//   node perf/battery.mjs <file.pdf> [more.pdf ...]
+//
+// The first file is read, so it needs 14 pages or more for the lines about turning pages.
 //
 // The app must be a build whose server is https://folio-api.test, which this script answers
 // itself, so nothing leaves the machine (see perf/README.md). Settings: APP (the app to test,
@@ -10,9 +12,9 @@
 import { chromium } from '@playwright/test';
 import { existsSync } from 'node:fs';
 
-const file = process.argv[2];
-if (!file || !existsSync(file)) {
-  console.error('Usage: node perf/battery.mjs <file.pdf>');
+const files = process.argv.slice(2);
+if (files.length === 0 || !files.every((f) => existsSync(f))) {
+  console.error('Usage: node perf/battery.mjs <file.pdf> [more.pdf ...]');
   process.exit(2);
 }
 const APP = process.env.APP ?? 'http://localhost:4173/';
@@ -88,6 +90,7 @@ await ctx.addInitScript(() => {
 });
 
 const page = await ctx.newPage();
+page.setDefaultTimeout(10_000);
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 const cdp = await ctx.newCDPSession(page);
@@ -128,6 +131,25 @@ async function measure(name, secs = SECS) {
   });
   console.error(`${name}: done`);
 }
+/** Does something and says what it cost: the whole browser's processor time, each time it is done. */
+async function cost(name, times, each, settle = 3000) {
+  if (ONLY && !name.toLowerCase().includes(ONLY)) return;
+  await page.waitForTimeout(1500);
+  const a = await metrics();
+  const cpu0 = await cpuSeconds();
+  for (let i = 0; i < times; i++) await each(i);
+  await page.waitForTimeout(settle);
+  const b = await metrics();
+  const cpu1 = await cpuSeconds();
+  uses.push({
+    what: name,
+    times,
+    'main thread ms each': Math.round(((b.TaskDuration - a.TaskDuration) * 1000) / times),
+    'whole browser ms each': Math.round(((cpu1 - cpu0) * 1000) / times),
+  });
+  console.error(`${name}: done`);
+}
+const uses = [];
 const want = (...names) => !ONLY || names.some((n) => n.includes(ONLY));
 
 try {
@@ -135,10 +157,13 @@ try {
   const input = page.locator('input[type=file][accept*=".foliolib"]').first();
   await input.waitFor({ state: 'attached' });
   if (!(await input.evaluate((e) => e.closest('dialog').open))) await page.getByRole('button', { name: 'Import PDFs or Images' }).click();
-  await input.setInputFiles(file);
-  await page.getByRole('button', { name: 'Add to Library' }).click();
-  await page.locator('[data-score-id]').first().waitFor();
-  await page.waitForTimeout(8000);
+  await input.setInputFiles(files);
+  await page.getByRole('button', { name: /^(Add to Library|Import \d+ Scores)$/ }).click();
+  await page.waitForFunction((n) => document.querySelectorAll('article[data-score-id]').length >= n, files.length, { timeout: 120_000 });
+  // The Import window closes by itself; the first pages of every score are saved meanwhile.
+  await page.waitForTimeout(8000 + 4000 * files.length);
+  // Folio tidies titles up, so a score is found by the first long word of its file's name.
+  const title = (files[0].split(/[\\/]/).pop().match(/[A-Za-z]{6,}/) ?? [''])[0];
 
   await measure('library, on screen');
   if (want('library, hidden')) {
@@ -147,9 +172,42 @@ try {
     await page.evaluate(() => window.__hide(false));
   }
 
-  await page.locator('[data-score-id]').first().click();
+  const openScore = async (i) => {
+    await page.locator('article[data-score-id]').nth(i).locator('> button').first().click();
+    await page.locator('[data-page]').first().waitFor();
+  };
+  const back = () => page.getByLabel('Back to Library').click();
+  await cost('everyday: look at a score for 4 s and go back', files.length, async (i) => {
+    await openScore(i);
+    await page.waitForTimeout(4000);
+    await back();
+    await page.waitForTimeout(500);
+  });
+  await cost('everyday: scroll the library', 10, async (i) => {
+    await page.mouse.move(400, 700);
+    for (let k = 0; k < 20; k++) {
+      await page.mouse.wheel(0, i % 2 ? -60 : 60);
+      await page.waitForTimeout(16);
+    }
+  });
+
+  const first = page.locator('article[data-score-id]', { hasText: title }).first();
+  await first.locator('> button').first().click();
   await page.locator('[data-page]').first().waitFor();
   await page.waitForTimeout(6000);
+  await cost('everyday: turn a page, 2.5 s apart', 12, async () => {
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(2500);
+  });
+  // Longer than the drawing workers wait with nothing to do.
+  await cost('slow pages: turn a page after 65 s', 2, async () => {
+    await page.waitForTimeout(65_000);
+    await page.keyboard.press('ArrowRight');
+  });
+  await cost('everyday: leaf through, 0.25 s apart', 11, async () => {
+    await page.keyboard.press('ArrowLeft');
+    await page.waitForTimeout(250);
+  });
   await measure('reading, nothing touched');
 
   if (want('metronome on', 'metronome stopped', 'polyrhythm on')) {
@@ -194,7 +252,8 @@ try {
     await page.keyboard.press('Escape');
   }
 } finally {
-  console.table(rows);
+  if (rows.length) console.table(rows);
+  if (uses.length) console.table(uses);
   if (errors.length) console.log(`ERRORS: ${[...new Set(errors)].slice(0, 3).join(' | ')}`);
   await browser.close();
 }

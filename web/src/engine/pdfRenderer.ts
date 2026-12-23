@@ -47,29 +47,15 @@ interface CacheEntry {
   lastUsed: number;
 }
 
-let webpEncodes: boolean | null = null;
-
 /**
- * The picture format pages and thumbnails are saved in. Safari can read webp but not
- * write it: asked for webp it quietly writes a PNG instead, which takes far longer to
- * make and is several times bigger. It gets JPEG.
+ * The picture format pages and thumbnails are saved in. JPEG, not WebP: a page takes 28 ms of
+ * processor time to write instead of 338, and 14 ms to show again instead of 45. (Safari can't
+ * write WebP at all: asked for it, it makes a PNG.) A page is about 0.7 MB instead of 0.4.
  */
-function pictureType(): 'image/webp' | 'image/jpeg' {
-  if (webpEncodes === null) {
-    try {
-      const probe = document.createElement('canvas');
-      probe.width = 1;
-      probe.height = 1;
-      webpEncodes = probe.toDataURL('image/webp').startsWith('data:image/webp');
-    } catch {
-      webpEncodes = false;
-    }
-  }
-  return webpEncodes ? 'image/webp' : 'image/jpeg';
-}
+const PICTURE_TYPE = 'image/jpeg';
 
 function encodeCanvasThumbnail(canvas: HTMLCanvasElement, quality = 0.9): string {
-  return canvas.toDataURL(pictureType(), quality);
+  return canvas.toDataURL(PICTURE_TYPE, quality);
 }
 
 /** Same name PDF.js gives its own cancellations, so callers treat both alike. */
@@ -81,7 +67,7 @@ function renderCancelled(): Error {
 
 function canvasToBlobAsync(canvas: HTMLCanvasElement, quality = 0.88): Promise<Blob | null> {
   return new Promise((resolve) => {
-    canvas.toBlob((blob) => resolve(blob), pictureType(), quality);
+    canvas.toBlob((blob) => resolve(blob), PICTURE_TYPE, quality);
   });
 }
 
@@ -156,7 +142,7 @@ async function inspectInWorkers(
 ): Promise<{ pageCount: number; thumbnailDataUrl: string } | null> {
   if (!pageDrawingInWorkers()) return null;
   const doc = newDocKey();
-  const type = pictureType();
+  const type = PICTURE_TYPE;
   const save = async (pageNumber: number): Promise<Blob | null> => {
     const page = await drawInWorker(doc, pageNumber, { kind: 'exact', pxWidth: 1440 }, 1).promise;
     const { width, height, aspectRatio } = page;
@@ -382,7 +368,8 @@ export class PdfRenderEngine {
   private thumbCache = new Map<number, { pxWidth: number; url: string }>();
   private thumbInFlight = new Map<string, Promise<string>>();
   private thumbBlobUrls = new Set<string>();
-  private thumbDiskHydrated = false;
+  /** Reading the thumbnails saved on earlier visits, once asked for. */
+  private thumbsFromDisk: Promise<void> | null = null;
   private activeMainRenders = 0;
   private inFlight = new Map<string, Promise<RenderedPage>>();
   private diskHydrateInFlight = new Map<number, Promise<RenderedPage | null>>();
@@ -827,20 +814,18 @@ export class PdfRenderEngine {
    */
   async hydrateThumbnailsFromDisk(): Promise<Record<number, string>> {
     if (!this.scoreId || this.destroyed) return this.getCachedThumbnails();
-    if (!this.thumbDiskHydrated) {
-      this.thumbDiskHydrated = true;
-      const records = await getScoreThumbnails(this.scoreId);
-      if (!this.destroyed) {
-        for (const rec of records) {
-          const existing = this.thumbCache.get(rec.pageNumber);
-          if (!existing || existing.pxWidth < rec.pxWidth) {
-            const url = URL.createObjectURL(rec.blob);
-            this.thumbBlobUrls.add(url);
-            this.thumbCache.set(rec.pageNumber, { pxWidth: rec.pxWidth, url });
-          }
+    this.thumbsFromDisk ??= getScoreThumbnails(this.scoreId).then((records) => {
+      if (this.destroyed) return;
+      for (const rec of records) {
+        const existing = this.thumbCache.get(rec.pageNumber);
+        if (!existing || existing.pxWidth < rec.pxWidth) {
+          const url = URL.createObjectURL(rec.blob);
+          this.thumbBlobUrls.add(url);
+          this.thumbCache.set(rec.pageNumber, { pxWidth: rec.pxWidth, url });
         }
       }
-    }
+    });
+    await this.thumbsFromDisk;
     return this.getCachedThumbnails();
   }
 
@@ -956,7 +941,7 @@ export class PdfRenderEngine {
           drawn?.bitmap.close();
           return '';
         }
-        return commitBlob(await encodeInWorker(drawn.bitmap, pictureType(), 0.87), drawn.width, null);
+        return commitBlob(await encodeInWorker(drawn.bitmap, PICTURE_TYPE, 0.87), drawn.width, null);
       }
 
       const page = await this.doc.getPage(pageNumber);
@@ -1028,7 +1013,7 @@ export class PdfRenderEngine {
           drawn?.bitmap.close();
           return '';
         }
-        return blobToDataUrl(await encodeInWorker(drawn.bitmap, pictureType(), 0.88));
+        return blobToDataUrl(await encodeInWorker(drawn.bitmap, PICTURE_TYPE, 0.88));
       }
     }
     if (source && pageDrawingInWorkers()) {
@@ -1232,7 +1217,7 @@ export class PdfRenderEngine {
     }
     this.thumbBlobUrls.clear();
     this.thumbCache.clear();
-    this.thumbDiskHydrated = false;
+    this.thumbsFromDisk = null;
     this.pageAspects.clear();
     if (this.doc) {
       this.doc.destroy().catch(() => undefined);
@@ -1386,7 +1371,17 @@ export class PdfRenderEngine {
   private thumbnailFromRender(rendered: RenderedPage): void {
     const scoreId = this.scoreId;
     if (!scoreId || this.destroyed || this.isClosedBitmap(rendered.bitmap)) return;
-    if (this.thumbCache.has(rendered.pageNumber)) return;
+    // Made on an earlier visit, perhaps: then it isn't made again.
+    void this.hydrateThumbnailsFromDisk()
+      .catch(() => undefined)
+      // The read may end in the middle of a page turn: wait for a quiet moment again.
+      .then(() => {
+        if (!this.thumbCache.has(rendered.pageNumber)) whenIdle(() => this.makeThumbnail(scoreId, rendered), 600);
+      });
+  }
+
+  private makeThumbnail(scoreId: string, rendered: RenderedPage): void {
+    if (this.destroyed || this.isClosedBitmap(rendered.bitmap) || this.thumbCache.has(rendered.pageNumber)) return;
     const thumbW = Math.min(380, rendered.width);
     const thumbH = Math.max(1, Math.round(thumbW / Math.max(0.2, rendered.aspectRatio)));
     if (pageDrawingInWorkers()) {
@@ -1417,7 +1412,7 @@ export class PdfRenderEngine {
         tc.height = 0;
         if (tBlob) this.keepThumbnail(scoreId, rendered.pageNumber, thumbW, tBlob);
       },
-      pictureType(),
+      PICTURE_TYPE,
       0.86,
     );
   }
@@ -1617,7 +1612,7 @@ export class PdfRenderEngine {
         source,
         same ? {} : { resizeWidth: width, resizeHeight: height, resizeQuality: 'high' },
       );
-      return await encodeInWorker(copy, pictureType(), quality);
+      return await encodeInWorker(copy, PICTURE_TYPE, quality);
     } catch {
       return null;
     }

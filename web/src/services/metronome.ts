@@ -1,4 +1,5 @@
 import type { BeatAccent, MetronomeConfig, MetronomeSound } from '../types/score';
+import { allowPlayback } from './audioSession';
 import { MAX_BPM, MIN_BPM } from './meter';
 
 export interface MetronomeTickInfo {
@@ -10,19 +11,13 @@ export interface MetronomeTickInfo {
 
 /**
  * Unlocks Web Audio on iOS/iPadOS Safari & standalone Home Screen Web Apps:
- * 1. Switches Safari's AudioSession to 'playback' so clicks play even when Silent Mode is on.
+ * 1. Asks for Safari's 'playback' sound, so clicks play even when Silent Mode is on
+ *    (audioSession.ts: a microphone in use comes first).
  * 2. Resumes both 'suspended' and iOS-specific 'interrupted' AudioContext states.
  * 3. Plays a 1-sample silent buffer synchronously inside the tap gesture to wake hardware audio.
  */
 export function ensurePlaybackAudioContext(existing: AudioContext | null): AudioContext {
-  try {
-    const nav = navigator as Navigator & { audioSession?: { type: string } };
-    if (nav.audioSession && nav.audioSession.type !== 'playback') {
-      nav.audioSession.type = 'playback';
-    }
-  } catch {
-    // AudioSession API not supported on this browser
-  }
+  allowPlayback();
 
   const AudioCtxCtor =
     window.AudioContext ||

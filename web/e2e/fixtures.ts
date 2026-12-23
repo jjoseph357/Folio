@@ -105,12 +105,18 @@ export async function expectPages(page: Page, pages: number[]): Promise<void> {
 
 /** Opens the layout window and picks how many pages are on screen (and optionally the flip step). */
 export async function setLayout(page: Page, pagesPerView: number, flipStep?: number): Promise<void> {
-  await page.getByLabel('Page Layout & Visual Flip Timeline').click();
+  await page.getByRole('button', { name: 'Page Layout & Visual Flip Timeline' }).click();
   const dialog = page.locator('dialog[open]');
   await dialog.getByRole('button', { name: String(pagesPerView), exact: true }).click();
   if (flipStep) await dialog.getByRole('button', { name: `+${flipStep}`, exact: true }).click();
+  await closeLayout(page);
+}
+
+/** Closes the layout window, and waits until it is really gone: until then keys are its own. */
+export async function closeLayout(page: Page): Promise<void> {
   await page.keyboard.press('Escape');
-  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 
 /** The strokes saved for the first score, straight from the app's database. */

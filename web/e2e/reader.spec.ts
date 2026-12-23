@@ -4,6 +4,7 @@
 // Chrome, not an iPad: Safari's own quirks are not covered here.
 import { expect, test, type Page } from '@playwright/test';
 import {
+  closeLayout,
   blockOutside,
   expectPages,
   fingerDrag,
@@ -157,9 +158,9 @@ test.describe('half-page turns', () => {
   test('a turn shows the next page\'s top half over this page\'s bottom half first', async ({ page }) => {
     await importAndOpen(page, PAGES);
     await setLayout(page, 1);
-    await page.getByLabel('Page Layout & Visual Flip Timeline').click();
+    await page.getByRole('button', { name: 'Page Layout & Visual Flip Timeline' }).click();
     await page.locator('dialog[open]').getByRole('button', { name: 'Half Page' }).click();
-    await page.keyboard.press('Escape');
+    await closeLayout(page);
 
     await key(page, 'ArrowRight');
     await expect.poll(() => shown(page)).toEqual({ pages: expect.any(Array), top: 2, bottom: 1 });
@@ -177,7 +178,7 @@ test.describe('half-page turns', () => {
     await expect.poll(() => shown(page)).toEqual({ pages: [PAGES], top: null, bottom: null });
 
     // Two pages on screen: no half-page turns.
-    await page.getByLabel('Page Layout & Visual Flip Timeline').click();
+    await page.getByRole('button', { name: 'Page Layout & Visual Flip Timeline' }).click();
     const dialog = page.locator('dialog[open]');
     await dialog.getByRole('button', { name: '2', exact: true }).click();
     await expect(dialog.getByRole('button', { name: 'Half Page' })).toBeDisabled();
@@ -437,9 +438,9 @@ test.describe('auto-scroll', () => {
     await page.clock.install();
     await importAndOpen(page, 6);
     await setLayout(page, 1);
-    await page.getByLabel('Page Layout & Visual Flip Timeline').click();
+    await page.getByRole('button', { name: 'Page Layout & Visual Flip Timeline' }).click();
     await page.locator('dialog[open]').getByRole('button', { name: 'Half Page' }).click();
-    await page.keyboard.press('Escape');
+    await closeLayout(page);
     await page.getByLabel('Auto-Scroll').click();
     const faster = page.getByLabel('Faster');
     while (await faster.isEnabled()) await faster.click();
@@ -516,7 +517,7 @@ test.describe('back and forward on a computer', () => {
     await expectPages(page, [2]);
 
     // Back closes an open window first, as Esc does, and stays in the score.
-    await page.getByLabel('Page Layout & Visual Flip Timeline').click();
+    await page.getByRole('button', { name: 'Page Layout & Visual Flip Timeline' }).click();
     await expect(page.locator('dialog[open]')).toBeVisible();
     await click('back');
     await expect(page.locator('dialog[open]')).toHaveCount(0);
@@ -1361,7 +1362,9 @@ test.describe('playlists and tags', () => {
     // The tag being looked through stays chosen under its new name; this one joins another.
     await tags.getByRole('button', { name: /Spring/ }).click();
     await expect(cards).toHaveCount(1);
-    await tags.getByRole('button', { name: 'Rename or delete the tag Spring' }).click();
+    // One Edit button for all of them, not another in the chosen chip.
+    await expect(page.getByRole('button', { name: /Rename or delete|^Edit tags/ })).toHaveCount(1);
+    await tags.getByRole('button', { name: /Spring/ }).click({ button: 'right' });
     await dialog.getByRole('textbox').fill('recital');
     await expect(dialog).toContainText('You already have “Recital”');
     await dialog.getByRole('button', { name: 'Join Them' }).click();
@@ -1373,14 +1376,14 @@ test.describe('playlists and tags', () => {
     // A playlist keeps its scores and its id.
     const before = (await saved(page)).playlists.find((p) => p.name === 'Sunday')!;
     await page.getByRole('button', { name: /^Sunday \(2\)/ }).click();
-    await page.getByRole('button', { name: 'Rename or delete the playlist Sunday' }).click();
+    await page.getByRole('button', { name: /^Sunday \(2\)/ }).click({ button: 'right' });
     await rename('Sunday Service');
     await expect(page.getByRole('button', { name: /^Sunday Service \(2\)/ })).toBeVisible();
     await expect(cards).toHaveCount(2);
     await expect.poll(async () => (await saved(page)).playlists).toContainEqual({ id: before.id, name: 'Sunday Service' });
 
     // Joining: each score is in the other one once, and that one is shown.
-    await page.getByRole('button', { name: 'Rename or delete the playlist Sunday Service' }).click();
+    await page.getByRole('button', { name: /^Sunday Service \(2\)/ }).click({ button: 'right' });
     await dialog.getByRole('textbox').fill('weddings');
     await dialog.getByRole('button', { name: 'Join Them' }).click();
     await expect(page.getByRole('button', { name: /^Weddings \(3\)/ })).toHaveAttribute('aria-pressed', 'true');
@@ -1388,7 +1391,7 @@ test.describe('playlists and tags', () => {
     expect((await saved(page)).lists.map((l) => l.length)).toEqual([1, 1, 1]);
 
     // Deleting asks first, and leaves the scores.
-    await page.getByRole('button', { name: 'Rename or delete the playlist Weddings' }).click();
+    await page.getByRole('button', { name: /^Weddings \(3\)/ }).click({ button: 'right' });
     await dialog.getByRole('button', { name: 'Delete…' }).click();
     await expect(dialog).toContainText('The scores stay in your library.');
     await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
@@ -1446,6 +1449,48 @@ test.describe('playlists and tags', () => {
     // A tab without tagged scores says so, rather than offering tags that find nothing.
     await page.getByRole('button', { name: /^Favorites/ }).first().click();
     await expect(tags).toContainText('No tags on these scores');
+  });
+
+  test('every tag is in view in rows, from A to Z, with nothing off to the side', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await importAndOpen(page, 1);
+    await page.locator('[aria-label="Back to Library"]').click();
+    await page.getByRole('button', { name: 'Select scores', exact: true }).click();
+    await page.locator('article[data-score-id]').first().getByRole('button', { name: /^Select / }).first().click();
+    const names = ['Winter', 'Duet', 'Étude', 'Church', 'Romantic', 'Jazz', 'Baroque', 'Recital 2026', 'Sight Reading', 'Lessons'];
+    await page.getByRole('button', { name: /^Tag/ }).last().click();
+    const field = page.getByRole('textbox', { name: 'Tag name' });
+    for (const name of names) {
+      await field.fill(name);
+      await page.keyboard.press('Enter');
+      await expect(field).toHaveValue('');
+    }
+    await page.getByRole('button', { name: 'Done selecting' }).first().click();
+
+    const tags = page.getByRole('group', { name: 'Filter by tag' });
+    const shownNames = () => tags.locator('button .truncate').allTextContents();
+    await expect.poll(async () => (await shownNames()).length).toBe(6);
+    await tags.getByRole('button', { name: 'Show All 10' }).click();
+    await expect
+      .poll(shownNames)
+      .toEqual(['Baroque', 'Church', 'Duet', 'Étude', 'Jazz', 'Lessons', 'Recital 2026', 'Romantic', 'Sight Reading', 'Winter']);
+    // Wrapped, not scrolled: the row is no wider than its place, and every chip is inside the screen.
+    const fits = () =>
+      tags.evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth &&
+          [...el.querySelectorAll('button')].every((b) => b.getBoundingClientRect().right <= window.innerWidth),
+      );
+    expect(await fits()).toBe(true);
+
+    // It stays that way, and a chosen tag always shows, with the one Edit button.
+    await page.reload();
+    await expect(tags.getByRole('button', { name: 'Show Fewer' })).toBeVisible();
+    await tags.getByRole('button', { name: /^Winter/ }).click();
+    await tags.getByRole('button', { name: 'Show Fewer' }).click();
+    await expect(tags.locator('[aria-pressed=true]')).toHaveText(['Winter']);
+    await expect(tags.getByRole('button', { name: /edit|rename/i })).toHaveCount(1);
+    expect(await fits()).toBe(true);
   });
 
   test('one window adds, renames and deletes tags and playlists', async ({ page }) => {

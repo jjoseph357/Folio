@@ -1,4 +1,16 @@
 import type { HandsFreeEvent } from '../adapters/interfaces';
+import {
+  FRAME_MS,
+  matchNeeded,
+  meterOf,
+  packFrames,
+  PassageMatcher,
+  pickPassage,
+  tapNeededDb,
+  trimSilence,
+  unpackFrames,
+} from './listening';
+import { microphone, type MicFrame, type MicKind, type MicState } from './micInput';
 
 export type CameraGestureMode = 'head-tilt' | 'look-lr' | 'blink';
 
@@ -27,8 +39,8 @@ export interface CameraHandsFreeOptions {
 }
 
 /**
- * Turns a camera or microphone off while Folio is hidden and on again when it's back, so
- * neither runs (nor shows as in use) behind another app. Returns a function that ends this.
+ * Turns the camera off while Folio is hidden and on again when it's back, so it neither runs
+ * (nor shows as in use) behind another app. Returns a function that ends this.
  */
 function offWhileHidden(off: () => void, on: () => Promise<void>, lost: () => void): () => void {
   const change = () => {
@@ -39,7 +51,7 @@ function offWhileHidden(off: () => void, on: () => Promise<void>, lost: () => vo
   return () => document.removeEventListener('visibilitychange', change);
 }
 
-/** Opens the camera or microphone; null (and off again) if it's no longer wanted by then. */
+/** Opens the camera; null (and off again) if it's no longer wanted by then. */
 async function openMedia(
   constraints: MediaStreamConstraints,
   wanted: () => boolean,
@@ -497,21 +509,26 @@ export class CameraHandsFreeController {
   }
 }
 
-// ── Offline Audio Template Fingerprinting (Musical Passages + Custom Voice Phrases) ────────
+// ── Turning pages by sound: a passage played, a spoken cue, a tap or clap ────────
 
 export type MicTriggerMode = 'passage' | 'voice-phrase' | 'audio-peak';
-export type AudioFeatureKind = 'chroma' | 'speech';
 
 export interface AudioTriggerTemplate {
   id: string;
   kind: 'passage' | 'voice-phrase';
-  featureKind: AudioFeatureKind;
+  featureKind: 'chroma' | 'speech';
   action: HandsFreeEvent;
   label: string;
-  /** Optional page number filter for score passages (null/undefined = active on any page) */
+  /** The page it turns (none: any page). */
   pageNumber?: number | null;
+  /** Learned while the piece was played: it is how the last page on screen ends. */
+  learned?: boolean;
+  /** With half-page turns: learned at the turn that shows half of the next page. */
+  half?: boolean;
+  /** The same music comes earlier on the page too, so it may turn early. */
+  repeats?: boolean;
   durationMs: number;
-  /** Compact sequence of L2-normalized spectral frames (12-bin chroma or 16-bin speech envelope) */
+  /** What it sounds like, 20 frames a second: 12 numbers each for music, 16 for speech. */
   frames: number[][];
   createdAt: number;
 }
@@ -519,35 +536,40 @@ export interface AudioTriggerTemplate {
 const VOICE_PHRASES_STORAGE_KEY = 'folio-voice-phrases-v1';
 const SCORE_PASSAGES_PREFIX = 'folio-score-passages-v1:';
 
-export function loadVoicePhraseTemplates(): AudioTriggerTemplate[] {
+/** As kept in localStorage: the frames as short text (older ones have them as lists). */
+type StoredTemplate = Omit<AudioTriggerTemplate, 'frames'> & { frames?: number[][]; packed?: string };
+
+function loadTemplates(key: string): AudioTriggerTemplate[] {
   try {
-    const raw = localStorage.getItem(VOICE_PHRASES_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as AudioTriggerTemplate[]) : [];
+    const parsed = JSON.parse(localStorage.getItem(key) ?? '[]') as StoredTemplate[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map(({ packed, ...t }) => ({
+      ...t,
+      frames: packed ? unpackFrames(packed, t.featureKind === 'speech' ? 16 : 12) : (t.frames ?? []),
+    }));
   } catch {
     return [];
   }
 }
 
-export function saveVoicePhraseTemplates(templates: AudioTriggerTemplate[]): void {
+function saveTemplates(key: string, templates: readonly AudioTriggerTemplate[]): boolean {
   try {
-    localStorage.setItem(VOICE_PHRASES_STORAGE_KEY, JSON.stringify(templates));
+    if (templates.length === 0) localStorage.removeItem(key);
+    else
+      localStorage.setItem(key, JSON.stringify(templates.map(({ frames, ...t }) => ({ ...t, packed: packFrames(frames) }))));
+    return true;
   } catch {
-    // Ignore storage quota errors
+    // No room left, or a private window: they last until the score is closed.
+    return false;
   }
 }
 
-export function loadScorePassageTemplates(scoreId: string): AudioTriggerTemplate[] {
-  try {
-    const raw = localStorage.getItem(`${SCORE_PASSAGES_PREFIX}${scoreId}`);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as AudioTriggerTemplate[]) : [];
-  } catch {
-    return [];
-  }
-}
+export const loadVoicePhraseTemplates = () => loadTemplates(VOICE_PHRASES_STORAGE_KEY);
+export const saveVoicePhraseTemplates = (templates: AudioTriggerTemplate[]) =>
+  saveTemplates(VOICE_PHRASES_STORAGE_KEY, templates);
+export const loadScorePassageTemplates = (scoreId: string) => loadTemplates(SCORE_PASSAGES_PREFIX + scoreId);
+export const saveScorePassageTemplates = (scoreId: string, templates: AudioTriggerTemplate[]) =>
+  saveTemplates(SCORE_PASSAGES_PREFIX + scoreId, templates);
 
 export function deleteScorePassageTemplates(scoreId: string): void {
   try {
@@ -557,476 +579,225 @@ export function deleteScorePassageTemplates(scoreId: string): void {
   }
 }
 
-export function saveScorePassageTemplates(
-  scoreId: string,
-  templates: AudioTriggerTemplate[],
-): void {
-  try {
-    localStorage.setItem(`${SCORE_PASSAGES_PREFIX}${scoreId}`, JSON.stringify(templates));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
+const kindFor = (mode: MicTriggerMode): MicKind =>
+  mode === 'passage' ? 'music' : mode === 'voice-phrase' ? 'speech' : 'taps';
 
-/** Extract L2-normalized 12-bin musical Pitch-Class Chroma vector (C..B) from FFT magnitudes */
-function extractChromaFrame(freqBytes: Uint8Array, sampleRate: number, fftSize: number): number[] {
-  const chroma = new Array<number>(12).fill(0);
-  const binHz = sampleRate / fftSize;
-  const minBin = Math.max(1, Math.floor(80 / binHz));
-  const maxBin = Math.min(freqBytes.length - 1, Math.ceil(2200 / binHz));
-
-  for (let i = minBin; i <= maxBin; i++) {
-    const mag = freqBytes[i] / 255;
-    if (mag < 0.08) continue;
-    const freq = i * binHz;
-    const midi = 12 * Math.log2(freq / 440) + 69;
-    const pc = ((Math.round(midi) % 12) + 12) % 12;
-    chroma[pc] += mag * mag;
-  }
-
-  let norm = 0;
-  for (let i = 0; i < 12; i++) norm += chroma[i] * chroma[i];
-  norm = Math.sqrt(norm);
-  if (norm > 1e-6) {
-    for (let i = 0; i < 12; i++) chroma[i] = Math.round((chroma[i] / norm) * 1000) / 1000;
-  }
-  return chroma;
-}
-
-/** Extract L2-normalized 16-bin log-spaced speech spectral envelope (120Hz..4200Hz) */
-function extractSpeechFrame(freqBytes: Uint8Array, sampleRate: number, fftSize: number): number[] {
-  const bands = 16;
-  const vec = new Array<number>(bands).fill(0);
-  const binHz = sampleRate / fftSize;
-  const fMin = 120;
-  const fMax = 4200;
-  const ratio = Math.pow(fMax / fMin, 1 / bands);
-
-  for (let b = 0; b < bands; b++) {
-    const lo = Math.max(1, Math.floor((fMin * Math.pow(ratio, b)) / binHz));
-    const hi = Math.min(
-      freqBytes.length - 1,
-      Math.max(lo, Math.ceil((fMin * Math.pow(ratio, b + 1)) / binHz)),
-    );
-    let sum = 0;
-    for (let i = lo; i <= hi; i++) {
-      const mag = freqBytes[i] / 255;
-      sum += mag * mag;
-    }
-    vec[b] = Math.sqrt(sum / Math.max(1, hi - lo + 1));
-  }
-
-  let norm = 0;
-  for (let i = 0; i < bands; i++) norm += vec[i] * vec[i];
-  norm = Math.sqrt(norm);
-  if (norm > 1e-6) {
-    for (let i = 0; i < bands; i++) vec[i] = Math.round((vec[i] / norm) * 1000) / 1000;
-  }
-  return vec;
-}
-
-function computeRms(timeBytes: Uint8Array): number {
-  let sum = 0;
-  for (let i = 0; i < timeBytes.length; i++) {
-    const v = (timeBytes[i] - 128) / 128;
-    sum += v * v;
-  }
-  return Math.sqrt(sum / timeBytes.length);
-}
-
-/**
- * Tempo-tolerant subsequence cosine similarity between a recorded template and the
- * trailing live feature buffer across 3 playback speeds (0.88x, 1.0x, 1.14x).
- */
-function matchTemplateToLive(template: number[][], liveBuf: number[][]): number {
-  const m = template.length;
-  if (m < 5 || liveBuf.length < Math.ceil(m * 0.85)) return 0;
-
-  const scales = [0.88, 1.0, 1.14];
-  let bestSim = 0;
-  const dim = template[0].length;
-
-  for (const scale of scales) {
-    const winLen = Math.round(m * scale);
-    if (winLen < 5 || liveBuf.length < winLen) continue;
-    const startIdx = liveBuf.length - winLen;
-
-    let dotSum = 0;
-    let activeFrames = 0;
-
-    for (let i = 0; i < m; i++) {
-      const tVec = template[i];
-      // Map template frame i onto live window
-      const liveIdx = startIdx + Math.min(winLen - 1, Math.round((i / Math.max(1, m - 1)) * (winLen - 1)));
-      const lVec = liveBuf[liveIdx];
-
-      let dot = 0;
-      let lEnergy = 0;
-      for (let d = 0; d < dim; d++) {
-        dot += tVec[d] * lVec[d];
-        lEnergy += lVec[d] * lVec[d];
-      }
-      if (lEnergy > 0.05) {
-        dotSum += dot;
-        activeFrames++;
-      }
-    }
-
-    // Require at least 72% of template frames to have real live audio energy (prevents silence matching)
-    if (activeFrames >= m * 0.72) {
-      const sim = dotSum / m;
-      if (sim > bestSim) bestSim = sim;
-    }
-  }
-
-  return bestSim;
-}
-
-/**
- * Standalone 100% offline audio template recorder for recording a short musical passage (1–5s)
- * or custom voice phrase (0.4–4s) directly from the microphone.
- */
+/** Records a passage or a spoken cue, a few seconds long. Nothing leaves the device. */
 export class AudioTemplateRecorder {
-  private stream: MediaStream | null = null;
-  private audioCtx: AudioContext | null = null;
-  private timer: number | null = null;
-  private frames: Array<{ vec: number[]; rms: number }> = [];
-  private featureKind: AudioFeatureKind = 'chroma';
-  private startedAt = 0;
-  private maxDurationMs = 5000;
-  private onAutoFinish?: (result: { frames: number[][]; durationMs: number }) => void;
+  private stopMic: (() => void) | null = null;
+  private frames: Array<{ sound: number[]; db: number }> = [];
+  /** Counts recordings: one stopped while the microphone was still starting stays stopped. */
+  private run = 0;
 
   async start(opts: {
-    featureKind: AudioFeatureKind;
+    featureKind: 'chroma' | 'speech';
     maxDurationMs?: number;
     onProgress?: (elapsedMs: number, level: number) => void;
     onAutoFinish?: (result: { frames: number[][]; durationMs: number }) => void;
+    onLost?: () => void;
   }): Promise<void> {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      if (typeof window !== 'undefined' && !window.isSecureContext) {
-        throw new Error(
-          'Browsers block Microphone access on plain http:// LAN links. Open Folio over https:// (or http://localhost:4173/ on this PC) to record audio triggers.',
-        );
-      }
-      throw new Error('Microphone access is not available in this browser.');
-    }
-
     this.cancel();
-    this.featureKind = opts.featureKind;
-    this.maxDurationMs = opts.maxDurationMs ?? 5000;
-    this.onAutoFinish = opts.onAutoFinish;
-    this.frames = [];
-
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: false,
-        noiseSuppression: opts.featureKind === 'speech',
-        autoGainControl: true,
+    const run = this.run;
+    const max = opts.maxDurationMs ?? 5000;
+    const stop = await microphone.listen(opts.featureKind === 'speech' ? 'speech' : 'music', {
+      onFrame: (f) => {
+        if (run !== this.run) return;
+        for (let i = 0; i < f.steps; i++) this.frames.push({ sound: f.sound, db: f.db });
+        const elapsed = this.frames.length * FRAME_MS;
+        opts.onProgress?.(elapsed, meterOf(f.db));
+        if (elapsed >= max) opts.onAutoFinish?.(this.stop());
       },
-      video: false,
+      onLost: () => {
+        if (run === this.run) opts.onLost?.();
+      },
     });
-
-    const audioCtx = new AudioContext();
-    const source = audioCtx.createMediaStreamSource(stream);
-    const analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 2048;
-    analyser.smoothingTimeConstant = 0.25;
-    source.connect(analyser);
-
-    this.stream = stream;
-    this.audioCtx = audioCtx;
-    this.startedAt = performance.now();
-
-    const freqBuf = new Uint8Array(analyser.frequencyBinCount);
-    const timeBuf = new Uint8Array(analyser.fftSize);
-
-    this.timer = window.setInterval(() => {
-      if (!this.audioCtx) return;
-      analyser.getByteFrequencyData(freqBuf);
-      analyser.getByteTimeDomainData(timeBuf);
-      const rms = computeRms(timeBuf);
-      const vec =
-        this.featureKind === 'chroma'
-          ? extractChromaFrame(freqBuf, this.audioCtx.sampleRate, analyser.fftSize)
-          : extractSpeechFrame(freqBuf, this.audioCtx.sampleRate, analyser.fftSize);
-      this.frames.push({ vec, rms });
-
-      const elapsed = performance.now() - this.startedAt;
-      opts.onProgress?.(elapsed, Math.min(1, rms * 3.2));
-
-      if (elapsed >= this.maxDurationMs) {
-        const res = this.stop();
-        this.onAutoFinish?.(res);
-      }
-    }, 50);
+    if (run !== this.run) stop();
+    else this.stopMic = stop;
   }
 
   stop(): { frames: number[][]; durationMs: number } {
-    const rawFrames = this.frames;
-    this.cleanup();
-
-    if (rawFrames.length === 0) return { frames: [], durationMs: 0 };
-
-    // Auto-trim leading & trailing silence relative to recording peak
-    let peakRms = 0;
-    for (const f of rawFrames) {
-      if (f.rms > peakRms) peakRms = f.rms;
-    }
-    const gate = Math.max(0.015, peakRms * 0.16);
-    let first = 0;
-    while (first < rawFrames.length && rawFrames[first].rms < gate) first++;
-    let last = rawFrames.length - 1;
-    while (last > first && rawFrames[last].rms < gate) last--;
-
-    const trimmed =
-      last - first >= 5 ? rawFrames.slice(first, last + 1) : rawFrames;
-    const frames = trimmed.map((f) => f.vec);
-    return {
-      frames,
-      durationMs: frames.length * 50,
-    };
+    const heard = this.frames;
+    this.cancel();
+    // Much quieter than the loudest moment is the silence before and after.
+    const loudest = heard.reduce((max, f) => Math.max(max, f.db), -Infinity);
+    const frames = trimSilence(heard.map((f) => (f.db < loudest - 16 ? f.sound.map(() => 0) : f.sound)));
+    return { frames, durationMs: frames.length * FRAME_MS };
   }
 
   cancel(): void {
-    this.cleanup();
+    this.run++;
+    this.stopMic?.();
+    this.stopMic = null;
     this.frames = [];
   }
-
-  private cleanup(): void {
-    if (this.timer !== null) {
-      window.clearInterval(this.timer);
-      this.timer = null;
-    }
-    if (this.audioCtx) {
-      this.audioCtx.close().catch(() => undefined);
-      this.audioCtx = null;
-    }
-    if (this.stream) {
-      this.stream.getTracks().forEach((t) => t.stop());
-      this.stream = null;
-    }
-  }
 }
 
-/** What the microphone hears now: 0 to 1, and the recording it is most like. */
+/** What the microphone hears now, for the meters: all from 0 to 1. */
 export interface MicReading {
   level: number;
+  /** How loud a tap has to be. */
+  needed: number;
+  /** How much it sounds like the recording it is most like, and that one's name. */
   match: number;
   label: string;
+  state: MicState;
 }
-export const NO_SOUND: MicReading = { level: 0, match: 0, label: '' };
+export const NO_SOUND: MicReading = { level: 0, needed: 1, match: 0, label: '', state: 'starting' };
 
 export interface MicHandsFreeOptions {
   mode: MicTriggerMode;
   /** 0.1..1.0 sensitivity (higher = easier to trigger) */
   sensitivity: number;
   cooldownMs: number;
-  /** Recorded templates to match when mode is 'passage' or 'voice-phrase' */
-  templates?: AudioTriggerTemplate[];
-  /** Currently visible page numbers (used to scope per-page musical passage triggers) */
-  visiblePages?: number[];
-  onTrigger: (event: HandsFreeEvent, matchedLabel?: string) => void;
-  onLevel?: (level: number, matchScore: number, matchedLabel: string) => void;
-  /** It couldn't start again when Folio came back on screen. */
+  /** What to listen for when mode is 'passage' or 'voice-phrase' */
+  templates: AudioTriggerTemplate[];
+  /** The pages on screen, in reading order. */
+  visiblePages: number[];
+  /** Half of the next page already shows (half-page turns); null when they are off. */
+  halfShown: boolean | null;
+  onTrigger: (event: HandsFreeEvent, by: AudioTriggerTemplate | null) => void;
+  onReading?: (reading: MicReading) => void;
+  /** It stopped and couldn't start again. */
   onLost?: () => void;
 }
 
-/**
- * 100% Offline, Cross-Browser Microphone Hands-Free Controller:
- *  - 'passage':      Matches live music against recorded pitch-class chroma passages (per-page or global)
- *  - 'voice-phrase': Matches live voice against user-recorded custom phrases (no cloud Speech API needed!)
- *  - 'audio-peak':   Matches crisp foot-tap / clap volume peaks
- */
+/** How a page ends, as heard while the reader turned it. */
+export interface LearnedTurn {
+  frames: number[][];
+  repeats: boolean;
+}
+
+/** The most kept of one page while learning: a minute and a half. */
+const LEARN_FRAMES = 1800;
+
+/** Turns pages by sound, and learns how pages end while someone plays and turns them. */
 export class MicrophoneHandsFreeController {
-  private stream: MediaStream | null = null;
-  private audioCtx: AudioContext | null = null;
-  private analyser: AnalyserNode | null = null;
-  private timer: number | null = null;
-  private lastTriggerAt = 0;
-  private active = false;
   private options: MicHandsFreeOptions;
-  private liveChromaBuf: number[][] = [];
-  private liveSpeechBuf: number[][] = [];
-  /** Counts starts and stops: a microphone that answers after a later one is turned off again. */
+  private stopMic: (() => void) | null = null;
+  /** Counts starts and stops, as the microphone may still be starting when it is turned off. */
   private run = 0;
-  private stopWatching: (() => void) | null = null;
+  private lastTriggerAt = 0;
+  private state: MicState = 'starting';
+  private readonly matchers = new Map<string, { template: AudioTriggerTemplate; matcher: PassageMatcher }>();
+  /** How loud it is around the taps, in decibels. */
+  private aroundDb = -60;
+  /** Everything heard on this page while learning; null when it isn't learning. */
+  private heard: number[][] | null = null;
 
   constructor(options: MicHandsFreeOptions) {
     this.options = options;
   }
 
   updateOptions(
-    partial: Partial<
-      Pick<MicHandsFreeOptions, 'mode' | 'sensitivity' | 'cooldownMs' | 'templates' | 'visiblePages'>
-    >,
+    partial: Partial<Pick<MicHandsFreeOptions, 'sensitivity' | 'templates' | 'visiblePages' | 'halfShown'>>,
   ) {
     this.options = { ...this.options, ...partial };
   }
 
   async start(): Promise<void> {
     this.stop();
-    if (!navigator.mediaDevices?.getUserMedia) {
-      if (typeof window !== 'undefined' && !window.isSecureContext) {
-        throw new Error(
-          'Browsers block Microphone access on plain http:// LAN links. Open Folio over https:// (or http://localhost:4173/ on this PC) to use Microphone triggers.',
-        );
-      }
-      throw new Error('Microphone access is not available in this browser.');
-    }
-
-    this.stopWatching = offWhileHidden(
-      () => this.close(),
-      () => this.open(),
-      () => {
+    const run = this.run;
+    this.lastTriggerAt = performance.now();
+    const stop = await microphone.listen(kindFor(this.options.mode), {
+      onFrame: (f) => {
+        if (run === this.run) this.hear(f);
+      },
+      onState: (state) => {
+        this.state = state;
+        if (run === this.run) this.options.onReading?.({ ...NO_SOUND, state });
+      },
+      onLost: () => {
+        if (run !== this.run) return;
         this.stop();
         this.options.onLost?.();
       },
-    );
-    try {
-      await this.open();
-    } catch (err) {
-      this.stop();
-      throw err;
-    }
-  }
-
-  private async open(): Promise<void> {
-    const run = ++this.run;
-    const stream = await openMedia(
-      {
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: this.options.mode === 'voice-phrase',
-          autoGainControl: this.options.mode !== 'audio-peak',
-        },
-        video: false,
-      },
-      () => run === this.run,
-    );
-    if (!stream) return;
-    this.active = true;
-    this.lastTriggerAt = performance.now();
-    this.liveChromaBuf = [];
-    this.liveSpeechBuf = [];
-
-    const audioCtx = new AudioContext();
-    const source = audioCtx.createMediaStreamSource(stream);
-    const analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 2048;
-    analyser.smoothingTimeConstant = 0.25;
-    source.connect(analyser);
-
-    this.stream = stream;
-    this.audioCtx = audioCtx;
-    this.analyser = analyser;
-
-    const timeBuf = new Uint8Array(analyser.fftSize);
-    const freqBuf = new Uint8Array(analyser.frequencyBinCount);
-
-    this.timer = window.setInterval(() => {
-      if (!this.active || !this.analyser || !this.audioCtx) return;
-      this.analyser.getByteTimeDomainData(timeBuf);
-
-      if (this.options.mode === 'audio-peak') {
-        let peak = 0;
-        for (let i = 0; i < timeBuf.length; i++) {
-          const amp = Math.abs((timeBuf[i] - 128) / 128);
-          if (amp > peak) peak = amp;
-        }
-        this.options.onLevel?.(peak, 0, '');
-
-        const threshold = 0.72 - this.options.sensitivity * 0.56;
-        const now = performance.now();
-        if (peak >= threshold && now - this.lastTriggerAt >= this.options.cooldownMs) {
-          this.lastTriggerAt = now;
-          this.options.onTrigger('next-page', 'Sound Peak');
-        }
-        return;
-      }
-
-      // Pattern matching mode ('passage' or 'voice-phrase')
-      const rms = computeRms(timeBuf);
-      const level = Math.min(1, rms * 3.2);
-      // Nothing recorded to listen for yet: only the level is worth working out.
-      if (!this.options.templates?.some((t) => t.kind === this.options.mode)) {
-        this.options.onLevel?.(level, 0, '');
-        return;
-      }
-      this.analyser.getByteFrequencyData(freqBuf);
-
-      const isPassage = this.options.mode === 'passage';
-      const frame = isPassage
-        ? extractChromaFrame(freqBuf, this.audioCtx.sampleRate, analyser.fftSize)
-        : extractSpeechFrame(freqBuf, this.audioCtx.sampleRate, analyser.fftSize);
-
-      const ring = isPassage ? this.liveChromaBuf : this.liveSpeechBuf;
-      ring.push(rms >= 0.014 ? frame : new Array<number>(frame.length).fill(0));
-      if (ring.length > 130) ring.shift(); // Keep ~6.5s rolling window
-
-      const allTemplates = this.options.templates ?? [];
-      const visible = this.options.visiblePages ?? [];
-      const eligible = allTemplates.filter((t) => {
-        if (t.kind !== this.options.mode) return false;
-        if (isPassage && t.pageNumber && visible.length > 0) {
-          return visible.includes(t.pageNumber);
-        }
-        return true;
-      });
-
-      let bestScore = 0;
-      let bestTpl: AudioTriggerTemplate | null = null;
-
-      if (rms >= 0.012 && eligible.length > 0) {
-        for (const tpl of eligible) {
-          const score = matchTemplateToLive(tpl.frames, ring);
-          if (score > bestScore) {
-            bestScore = score;
-            bestTpl = tpl;
-          }
-        }
-      }
-
-      this.options.onLevel?.(level, bestScore, bestTpl?.label ?? '');
-
-      // Threshold: sensitivity 0.15 -> 0.90 (strict), sensitivity 0.55 -> 0.78, sensitivity 0.92 -> 0.66
-      const threshold = 0.94 - this.options.sensitivity * 0.3;
-      const now = performance.now();
-      if (
-        bestTpl &&
-        bestScore >= threshold &&
-        now - this.lastTriggerAt >= this.options.cooldownMs
-      ) {
-        this.lastTriggerAt = now;
-        // Clear rolling buffer so the same audio tail cannot re-trigger immediately
-        ring.length = 0;
-        this.options.onTrigger(bestTpl.action, bestTpl.label);
-      }
-    }, 50);
+    });
+    if (run !== this.run) stop();
+    else this.stopMic = stop;
   }
 
   stop(): void {
-    this.stopWatching?.();
-    this.stopWatching = null;
-    this.close();
+    this.run++;
+    this.stopMic?.();
+    this.stopMic = null;
+    this.matchers.clear();
+    this.heard = null;
   }
 
-  private close(): void {
-    this.run++;
-    this.active = false;
-    if (this.timer !== null) {
-      window.clearInterval(this.timer);
-      this.timer = null;
+  /** While learning, pages turn only by hand. */
+  learn(on: boolean): void {
+    this.heard = on ? [] : null;
+  }
+
+  /** The reader went to another page some other way: what was heard doesn't belong to it. */
+  forgetPage(): void {
+    if (this.heard) this.heard = [];
+  }
+
+  /** The page was just turned by hand: how it ended. Null when too little was heard. */
+  async learnTurn(): Promise<LearnedTurn | null> {
+    const heard = this.heard;
+    if (!heard) return null;
+    this.heard = [];
+    // After the turn itself is on screen, a little at a time.
+    const pause = () => new Promise<void>((r) => window.setTimeout(r, 30));
+    await pause();
+    return pickPassage(heard, pause);
+  }
+
+  private hear(f: MicFrame): void {
+    const { mode, sensitivity, cooldownMs, onReading } = this.options;
+    const now = performance.now();
+    const ready = now - this.lastTriggerAt >= cooldownMs;
+    if (mode === 'audio-peak') {
+      const needed = tapNeededDb(sensitivity, this.aroundDb);
+      onReading?.({ ...NO_SOUND, level: meterOf(f.peakDb), needed: meterOf(needed), state: this.state });
+      if (f.peakDb >= needed) {
+        if (ready) {
+          this.lastTriggerAt = now;
+          this.options.onTrigger('next-page', null);
+        }
+      } else this.aroundDb += (Math.max(-75, f.db) - this.aroundDb) * 0.06;
+      return;
     }
-    if (this.audioCtx) {
-      this.audioCtx.close().catch(() => undefined);
-      this.audioCtx = null;
+    if (this.heard) {
+      for (let i = 0; i < f.steps; i++) this.heard.push(f.sound);
+      if (this.heard.length > LEARN_FRAMES + 200) this.heard.splice(0, this.heard.length - LEARN_FRAMES);
+      onReading?.({ ...NO_SOUND, level: meterOf(f.db), state: this.state });
+      return;
     }
-    this.analyser = null;
-    if (this.stream) {
-      this.stream.getTracks().forEach((t) => t.stop());
-      this.stream = null;
+
+    let match = 0;
+    let best: AudioTriggerTemplate | null = null;
+    for (const template of this.options.templates) {
+      const known = this.matchers.get(template.id);
+      if (!this.wanted(template)) {
+        if (known) this.matchers.delete(template.id);
+        continue;
+      }
+      const matcher = known?.template === template ? known.matcher : new PassageMatcher(template.frames);
+      if (known?.template !== template) this.matchers.set(template.id, { template, matcher });
+      let score = 0;
+      for (let i = 0; i < f.steps; i++) score = matcher.push(f.sound);
+      if (score > match) {
+        match = score;
+        best = template;
+      }
     }
-    this.liveChromaBuf = [];
-    this.liveSpeechBuf = [];
+    onReading?.({ level: meterOf(f.db), needed: 1, match, label: best?.label ?? '', state: this.state });
+    if (best && ready && match >= matchNeeded(sensitivity)) {
+      this.lastTriggerAt = now;
+      this.matchers.clear();
+      this.options.onTrigger(best.action, best);
+    }
+  }
+
+  /** Whether a recording can turn what is on screen now. */
+  private wanted(t: AudioTriggerTemplate): boolean {
+    const { mode, visiblePages, halfShown } = this.options;
+    if (t.kind !== mode || t.frames.length < 5) return false;
+    if (t.kind !== 'passage' || !t.pageNumber || visiblePages.length === 0) return true;
+    if (!t.learned) return visiblePages.includes(t.pageNumber);
+    return t.pageNumber === visiblePages[visiblePages.length - 1] && (!t.half || halfShown === false);
   }
 }

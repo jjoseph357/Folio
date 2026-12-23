@@ -4,7 +4,9 @@
  * free, so pages side by side draw at once and the main thread only shows the results.
  *
  * Workers start when first needed and stop after a minute with nothing to draw, so a
- * resting app holds no extra threads or file copies.
+ * resting app holds no extra threads or file copies. While a score is open, one for each page
+ * on screen stays: starting one and reading the file again costs more than the page it draws,
+ * and a slow page can last longer than a minute. A waiting worker uses no processor time.
  */
 import type { DrawSize, FromDrawWorker, ToDrawWorker } from './pageDrawWorker';
 
@@ -41,6 +43,8 @@ interface DrawWorker {
 }
 
 const IDLE_STOP_MS = 60_000;
+/** A score left open on the stand, untouched for this long, lets go of its workers too. */
+const READER_STOP_MS = 600_000;
 /** PDF.js's reading worker, for each drawing worker to start one of its own. */
 const PDFJS_WORKER_SRC = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).href;
 
@@ -53,6 +57,10 @@ let nextReq = 1;
 let nextSeq = 1;
 let idleTimer: number | null = null;
 let options: Record<string, unknown> = {};
+/** Pages on screen in the open score; 0 in the library. */
+let readerPages = 0;
+/** The file drawn from last. */
+let lastDoc: string | null = null;
 
 /** Can this browser draw pages in workers? (OffscreenCanvas with 2D: Safari 16.4+, Chrome.) */
 export function pageDrawingInWorkers(): boolean {
@@ -84,6 +92,29 @@ export function configurePageDrawing(docOptions: Record<string, string | boolean
 export function maxDrawWorkers(): number {
   const cores = navigator.hardwareConcurrency || 4;
   return Math.max(1, Math.min(4, cores - 1));
+}
+
+/** Tells the workers how many pages the open score shows at once (0: none is open). */
+export function setReaderPages(count: number): void {
+  readerPages = count;
+  if (count > 0) document.addEventListener('visibilitychange', stopSoonIfHidden);
+  pump();
+}
+
+/** Behind another app, waiting workers go after the usual minute, whatever is open. */
+function stopSoonIfHidden(): void {
+  if (!document.hidden || idleTimer === null) return;
+  window.clearTimeout(idleTimer);
+  idleTimer = window.setTimeout(() => stopIdleWorkers(0), IDLE_STOP_MS);
+}
+
+/**
+ * How many workers may run for this. Pages on screen get as many as there are; pages drawn
+ * ahead make do with one for each page on screen and one for each page after it, as every
+ * worker more has to start PDF.js and read the whole file for itself.
+ */
+function workersFor(priority: DrawPriority): number {
+  return priority === 0 ? maxDrawWorkers() : Math.min(maxDrawWorkers(), Math.max(2, 2 * readerPages));
 }
 
 function spawn(): DrawWorker {
@@ -183,7 +214,7 @@ function pump(): void {
     let w =
       workers.find((x) => !x.job && (job.doc === null || x.opened.has(job.doc))) ??
       workers.find((x) => !x.job) ??
-      (workers.length < maxDrawWorkers() ? spawn() : null);
+      (workers.length < workersFor(job.priority) ? spawn() : null);
     if (!w) break;
     queue.shift();
     if (job.doc !== null && !ensureDocIn(w, job.doc)) {
@@ -191,6 +222,7 @@ function pump(): void {
       job.reject(new Error('PDF document not loaded'));
       continue;
     }
+    if (job.doc !== null) lastDoc = job.doc;
     w.job = job;
     job.worker = w;
     const { msg, transfer } = job.message();
@@ -198,18 +230,21 @@ function pump(): void {
     w = null;
   }
   if (!queue.length && workers.every((x) => !x.job)) {
-    idleTimer = window.setTimeout(stopIdleWorkers, IDLE_STOP_MS);
+    idleTimer = window.setTimeout(() => stopIdleWorkers(document.hidden ? 0 : readerPages), IDLE_STOP_MS);
   }
 }
 
-function stopIdleWorkers(): void {
+function stopIdleWorkers(keep: number): void {
   idleTimer = null;
   if (queue.length || workers.some((x) => x.job)) return;
-  for (const w of workers) {
+  // Those that have read the open score stay.
+  const has = (w: DrawWorker) => Number(lastDoc !== null && w.opened.has(lastDoc));
+  workers.sort((a, b) => has(b) - has(a));
+  for (const w of workers.splice(keep)) {
     w.worker.terminate();
     settleOpens(w);
   }
-  workers = [];
+  if (workers.length) idleTimer = window.setTimeout(() => stopIdleWorkers(0), READER_STOP_MS);
 }
 
 /**

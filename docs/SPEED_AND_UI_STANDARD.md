@@ -39,7 +39,7 @@ These are the reasons for the numbers above. Don't undo one without measuring th
 
 **Nothing heavy on the main thread.**
 - Pages are drawn in background workers (`engine/pageDrawPool.ts`, `engine/pageDrawWorker.ts`). There are up to min(4, cores − 1) of them, each with its own PDF.js reader, and they draw to an `OffscreenCanvas`. The main thread only places the finished bitmap. The main-thread path in `pdfRenderer.ts` is only a fallback for browsers without `OffscreenCanvas` (Safari before 16.4).
-- Encoding (saved pages, library thumbnails, exports) also happens in workers, never during a gesture.
+- Encoding (saved pages, library thumbnails, exports) also happens in workers, never during a gesture. Pictures are saved as JPEG: on a scanned page it took 28 ms to write and 14 ms to read, against 338 and 45 ms as WebP, for a file 1.7 times as large. (Safari can't write WebP, so an iPad always had JPEG.)
 - Rust/WebAssembly (`crates/folio-core`) handles spreads, repeat order, ink smoothing and PDF building.
 - Avoid reading pixels back from the GPU (`getImageData`, `toBlob` on a GPU canvas). Workers use `isOffscreenCanvasSupported: false` in PDF.js for this reason.
 
@@ -55,7 +55,7 @@ These are the reasons for the numbers above. Don't undo one without measuring th
 - Every score keeps its opening pages saved (memory, then disk). Opening shows them in the first frame, and sharp pages replace them when they arrive. Never show a blank page when a saved picture exists.
 - Draw priority: 0 = on screen, 1 = next spread, 2 = background. Work for pages no longer needed is cancelled. Never let background work delay what is on screen.
 - The next spread starts at once on spare workers, so the next turn is already drawn.
-- Scores whose first pages aren't saved yet (they came by sync, a backup or an older version) get them saved in the background while the library sits idle (`prepareOpeningPages` in `engine/enginePool.ts`). The order is the cards on screen, then the next screenful down, then the rest of the library, the most recent scores first, up to 300 (`engine/savingOrder.ts`). Each is drawn once and kept: about 0.5 MB a score. Heavy scores open as fast as light ones on any device because of this, not because they draw faster. It starts 3 s after the library shows, or as soon as you type in the search box. It looks again 200 ms after scrolling, a search, a sort or filter, or new scores. When the score it is drawing has left the screen and a card on screen has nothing saved, it drops that score and starts on the card. It draws two pages at a time, so the reader keeps the other workers. When the score it is drawing is opened (or pressed, or hovered), the reader takes over its engine with the pages already drawn (`beingSaved` in `enginePool.ts`); any other score opening stops it mid-page.
+- Scores whose first pages aren't saved yet (they came by sync, a backup or an older version) get them saved in the background while the library sits idle (`prepareOpeningPages` in `engine/enginePool.ts`). The order is the cards on screen, then the next screenful down, then the rest of the library, the most recent scores first, up to 300 (`engine/savingOrder.ts`). Each is drawn once and kept: up to about 1 MB a score. Heavy scores open as fast as light ones on any device because of this, not because they draw faster. It starts 3 s after the library shows, or as soon as you type in the search box. It looks again 200 ms after scrolling, a search, a sort or filter, or new scores. When the score it is drawing has left the screen and a card on screen has nothing saved, it drops that score and starts on the card. It draws two pages at a time, so the reader keeps the other workers. When the score it is drawing is opened (or pressed, or hovered), the reader takes over its engine with the pages already drawn (`beingSaved` in `enginePool.ts`); any other score opening stops it mid-page.
 - A page needed on screen joins its own draw ahead (prefetch) instead of starting again. Draws ahead are cancelled only after every page of the spread has been asked for (`cancelStalePrefetchSoon` in `pdfRenderer.ts`), and a page whose joined draw was cancelled is drawn afresh. Without this, the second of two pages could stay without its picture. `engine/sharedDraws.test.ts` covers it.
 
 **Leaving is free.**
@@ -85,11 +85,12 @@ A device that stays cool and lasts through a concert matters as much as speed.
 
 - **No polling.** React to events (`visibilitychange`, `online`, storage events, pointer and keyboard events). The only timers allowed are ones that do real work for the user: the metronome, auto-scroll, debounced saves, and sync a few seconds after an edit. The one exception is news from Folio's server, which can't call the app: a single check-in (`services/checkIn.ts`) once a minute, every 30 s with a friend online and every 8 s in the Friends window. Anything else to ask the server goes into that same check-in.
 - **Stop when hidden.** When the page is hidden, stop sync timers, check-ins, the camera, the microphone and animations (`visibilitychange`). Friends see you go offline.
-- **Stop when idle.** After ten minutes without a touch, a key or a pedal, check-ins and the sync timer stop until the next one (`inUse()`). Page-drawing workers shut down after 60 s with nothing to do. Release cached engines for scores that are no longer open.
+- **Stop when idle.** After ten minutes without a touch, a key or a pedal, check-ins and the sync timer stop until the next one (`inUse()`). Page-drawing workers shut down after 60 s with nothing to do, except one for each page shown while a score is open: starting it again at every turn of a slow page costs more than keeping it. Those go after ten minutes, or a minute after Folio is hidden. Pages ahead are drawn by no more than twice as many workers as pages shown (at least two). Release cached engines for scores that are no longer open.
 - **Don't draw what nobody sees.** Nothing animates under the reader or under a window. Prefetch only the next spread or two, not the whole score.
 - **Nothing moves at every screen refresh for long.** A CSS animation costs little for a moment, but one that runs for minutes has the whole screen put together again 60–240 times a second, even if only a line moves. Move long-lasting progress a pixel at a time with a timer (`AutoScrollProgress`), keep playheads at 60 a second, and let a beat switch on and off without a transition.
 - **Small updates stay small.** A meter, beat or playhead never redraws the reader: use a `Signal` (`utils/signal.ts`) or write to the element.
 - **Let the sound sleep.** A running `AudioContext` keeps the audio hardware on in silence: suspend it when playing stops (`sleepAudioSoon`). Between notes the scheduler sleeps until the next one is due (`nextWakeMs`).
+- **One microphone.** Everything that listens shares `services/micInput.ts`. On iPad a second microphone silences the first, and Safari ends the microphone when the page's audio session is set to “playback”, so only `services/audioSession.ts` sets that, and it lets the microphone win. After 3 s of quiet it is looked at a third as often, and it is off while Folio is hidden. `e2e/listening.spec.ts` plays into a microphone that follows these rules.
 - **Draw once.** Pages are drawn at the size they are shown and then reused (memory and disk cache). Don't draw the same page twice at the same size.
 - **Network.** Make few requests and batch them; nothing is sent in the background except sync, which runs only while the app is open.
 
@@ -105,6 +106,15 @@ Measured with `web/perf/battery.mjs`, per minute, before → after (two rounds, 
 | Polyrhythm trainer | | 2,700 → 5,000 | 44–47 s → 11–14 s |
 | Turning pages by camera / microphone | | the same | 4.5–5.7 → 3–3.3 s / 2–2.2 → 1.7 s |
 | Hidden, with the camera / microphone turned on | | 840 / 1,210 → 0 | 1.9–2.6 / 1 s and left on → 0.1 s and off |
+
+What a person's own actions cost, in processor time of the whole browser, before → after (`ONLY=everyday`, averages of three rounds with old and new side by side). The iPad column has the older version saving JPEG too, as Safari always did:
+
+| Doing | iPad (saving JPEG before too) | Chrome, Edge (saving WebP before, one round) |
+|---|---|---|
+| Look at a score for 4 s and go back | 1,079 → 1,008 ms | 1,275 → 963 ms |
+| Turn a page, 2.5 s apart | 355 → 355 ms | 694 → 356 ms |
+| Leaf through, 0.25 s apart, each page | 53 → 34 ms | 98 → 25 ms |
+| Turn a page after 65 s on it | 657 → 631 ms | 927 → 699 ms |
 
 ## 4. Interface: clear, visible, sharp
 
@@ -142,7 +152,9 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 
 **Easy to hit and to understand.**
 - Everything in a list can be reached by scrolling down. Don't hide items off to the side.
-- Nothing can be done only by holding or right-clicking: those are shortcuts to something with a visible button. Tags and playlists have **Edit** beside their rows (`LabelsModal.tsx`), which stays put while the chips scroll.
+- Nothing can be done only by holding or right-clicking: those are shortcuts to something with a visible button. Tags and playlists have **Edit** beside their rows (`LabelsModal.tsx`): one for each row, never another inside a chosen chip.
+- Tags wrap into rows, from A to Z. With many, the most used ones show first, and Show All shows the rest and is remembered.
+- Setting something up for a whole score takes one start, not steps for every page. Folio learns page turns while the piece is played (`LearnTurnsBar.tsx`).
 - A window with several lists or a search keeps one height, so its buttons don't move under a finger.
 - Touch targets are at least 44 × 44 pt, with space between neighbours. Page-turn zones split the screen half and half.
 - Every icon-only button has an `aria-label` and a tooltip (`title`) that says what it does.
@@ -199,6 +211,7 @@ Reader behaviour that can be tested in Chrome gets a Playwright test in `web/e2e
 Fix these when you are working nearby.
 
 - At 4× slower CPU, the Themes window takes 270–290 ms to open over a library of 100 scores (205 ms before it had pictures), and Tags & Playlists about 90 ms (worst 144).
+- A score's PDF is still unpacked from storage and copied for the drawing workers on the main thread, once after opening: two tasks of about 40 ms each for a large file at 4× slower CPU. The workers could read it from storage themselves.
 - New animations don't yet check `prefers-reduced-motion`.
 - The first turn after opening a heavy score that was never opened before can take up to about 260 ms while workers start.
 - A score opened before its first pages are saved is still drawn from scratch: when it is opened within moments of arriving, or in the first minutes after a restore or a big sync, before the library has been prepared. That takes 0.1–1.4 s, and 1–5 s for heavy scans, inside PDF.js's inline-image painting (`paintInlineImageXObject`).
@@ -209,4 +222,5 @@ Fix these when you are working nearby.
 - The first open of a visit pays one-time costs of about 150–250 ms: the reader's code running for the first time, and the GPU setting up its first page drawing. The benchmark reports it on its own line.
 - At 4× slower CPU, opening two pages side by side takes 110–129 ms, a little over the limit. It took 108–114 ms before the pages were drawn finer, which is within the spread between runs.
 - At 4× slower CPU, going back to the library has one main-thread task of about 80 ms, about 20 ms at full speed. It was there before the saving order changed.
+- Turning pages by sound was tested with made-up piano music, quiet, noisy, faster, slower and uneven, into a stand-in microphone. A real iPad and a real instrument haven't been tried. When a page's ending comes earlier on the same page, Folio says it may turn early.
 - Apple Pencil, Safari and the feel on a real iPad can't be tested automatically. Check them by hand.

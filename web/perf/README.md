@@ -64,7 +64,7 @@ A trace opens in Chrome DevTools → Performance → Load profile. It shows what
 
 ## Battery
 
-`battery.mjs` leaves Folio alone in each kind of use (library, hidden, reading, metronome, polyrhythm trainer, auto-scroll, camera and microphone turning) and counts what it does by itself per minute: server requests, timers, main-thread time, processor time of the whole browser (page, workers, drawing, sound, camera), and what is still on. It takes any PDF and about six minutes.
+`battery.mjs` leaves Folio alone in each kind of use (library, hidden, reading, metronome, polyrhythm trainer, auto-scroll, camera and microphone turning) and counts what it does by itself per minute: server requests, timers, main-thread time, processor time of the whole browser (page, workers, drawing, sound, camera), and what is still on. It takes any PDF, or several, and about six minutes. The lines named `everyday` and `slow pages` count what a person's own actions cost instead: looking at a score and going back, scrolling the library, turning pages at a player's pace, leafing through, and turning after more than a minute on a page. They give processor time per action.
 
 It answers the server's requests itself, so it needs a build made for that. Build it outside `dist`, which must stay the real one:
 
@@ -74,7 +74,7 @@ npx vite preview --outDir D:\temp\folio-battery --port 4173 --strictPort
 node perf/battery.mjs D:\path\to\score.pdf
 ```
 
-`SECS` is how long each line is measured (60), and `ONLY` measures just the lines with that in their name (`ONLY=metronome`). The camera and microphone are Chrome's pretend ones. The hidden page is only told it is hidden, so it shows what Folio stops by itself, not what the browser stops for it. Animations cost more on a computer with a faster screen, so compare builds on the same one.
+`SECS` is how long each line is measured (60), and `ONLY` measures just the lines with that in their name (`ONLY=metronome`, `ONLY=everyday`). The camera and microphone are Chrome's pretend ones. The hidden page is only told it is hidden, so it shows what Folio stops by itself, not what the browser stops for it. Animations cost more on a computer with a faster screen, so compare builds on the same one.
 
 ## Libraries of every size, scores of every kind
 
