@@ -20,6 +20,40 @@ export interface CameraHandsFreeOptions {
   cooldownMs: number;
   onTrigger: (event: HandsFreeEvent) => void;
   onMetrics?: (metrics: CameraMetrics) => void;
+  /** The camera's picture: a new one each time it starts, none while Folio is hidden. */
+  onStream?: (stream: MediaStream | null) => void;
+  /** It couldn't start again when Folio came back on screen. */
+  onLost?: () => void;
+}
+
+/**
+ * Turns a camera or microphone off while Folio is hidden and on again when it's back, so
+ * neither runs (nor shows as in use) behind another app. Returns a function that ends this.
+ */
+function offWhileHidden(off: () => void, on: () => Promise<void>, lost: () => void): () => void {
+  const change = () => {
+    off();
+    if (!document.hidden) on().catch(lost);
+  };
+  document.addEventListener('visibilitychange', change);
+  return () => document.removeEventListener('visibilitychange', change);
+}
+
+/** Opens the camera or microphone; null (and off again) if it's no longer wanted by then. */
+async function openMedia(
+  constraints: MediaStreamConstraints,
+  wanted: () => boolean,
+): Promise<MediaStream | null> {
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia(constraints);
+  } catch (err) {
+    if (!wanted()) return null;
+    throw err;
+  }
+  if (wanted()) return stream;
+  stream.getTracks().forEach((t) => t.stop());
+  return null;
 }
 
 /**
@@ -36,10 +70,15 @@ export class CameraHandsFreeController {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D | null;
   private prevGray: Uint8Array | null = null;
+  /** The frame before the last one, written over by the next. */
+  private spareGray: Uint8Array | null = null;
   private timer: number | null = null;
   private lastTriggerAt = 0;
   private options: CameraHandsFreeOptions;
   private active = false;
+  /** Counts starts and stops: a camera that answers after a later one is turned off again. */
+  private run = 0;
+  private stopWatching: (() => void) | null = null;
 
   // Blink / Wink state
   private leftEyeEma = 0;
@@ -81,11 +120,7 @@ export class CameraHandsFreeController {
     this.lastTriggerAt = performance.now();
   }
 
-  getMediaStream(): MediaStream | null {
-    return this.stream;
-  }
-
-  async start(): Promise<MediaStream> {
+  async start(): Promise<void> {
     if (!navigator.mediaDevices?.getUserMedia) {
       if (typeof window !== 'undefined' && !window.isSecureContext) {
         throw new Error(
@@ -95,22 +130,55 @@ export class CameraHandsFreeController {
       throw new Error('Camera access is not available in this browser.');
     }
     this.stop();
-
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: 'user',
-        width: { ideal: 160 },
-        height: { ideal: 120 },
-        frameRate: { ideal: 15, max: 20 },
+    this.stopWatching = offWhileHidden(
+      () => this.close(),
+      () => this.open(),
+      () => {
+        this.stop();
+        this.options.onLost?.();
       },
-      audio: false,
-    });
+    );
+    try {
+      await this.open();
+    } catch (err) {
+      this.stop();
+      throw err;
+    }
+  }
+
+  private async open(): Promise<void> {
+    const run = ++this.run;
+    const wanted = () => run === this.run;
+    const stream = await openMedia(
+      {
+        video: {
+          facingMode: 'user',
+          width: { ideal: 160 },
+          height: { ideal: 120 },
+          frameRate: { ideal: 15, max: 20 },
+        },
+        audio: false,
+      },
+      wanted,
+    );
+    if (!stream) return;
 
     const video = document.createElement('video');
     video.srcObject = stream;
     video.muted = true;
     video.playsInline = true;
-    await video.play();
+    try {
+      await video.play();
+    } catch (err) {
+      stream.getTracks().forEach((t) => t.stop());
+      if (!wanted()) return;
+      throw err;
+    }
+    if (!wanted()) {
+      video.srcObject = null;
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
 
     this.stream = stream;
     this.video = video;
@@ -119,10 +187,17 @@ export class CameraHandsFreeController {
     this.resetDetectors();
 
     this.timer = window.setInterval(() => this.sampleFrame(), 72); // ~14 fps low-power cadence
-    return stream;
+    this.options.onStream?.(stream);
   }
 
   stop(): void {
+    this.stopWatching?.();
+    this.stopWatching = null;
+    this.close();
+  }
+
+  private close(): void {
+    this.run++;
     this.active = false;
     if (this.timer !== null) {
       window.clearInterval(this.timer);
@@ -136,12 +211,13 @@ export class CameraHandsFreeController {
     if (this.stream) {
       this.stream.getTracks().forEach((t) => t.stop());
       this.stream = null;
+      this.options.onStream?.(null);
     }
     this.prevGray = null;
   }
 
   private sampleFrame(): void {
-    if (!this.active || !this.video || !this.ctx || document.hidden) return;
+    if (!this.active || !this.video || !this.ctx) return;
     if (this.video.readyState < 2) return;
 
     const w = this.canvas.width;
@@ -153,7 +229,7 @@ export class CameraHandsFreeController {
     this.ctx.restore();
 
     const frame = this.ctx.getImageData(0, 0, w, h).data;
-    const gray = new Uint8Array(w * h);
+    const gray = this.spareGray ?? new Uint8Array(w * h);
     for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
       gray[i] = (frame[p] * 77 + frame[p + 1] * 150 + frame[p + 2] * 29) >> 8;
     }
@@ -171,6 +247,7 @@ export class CameraHandsFreeController {
       }
     }
 
+    this.spareGray = this.prevGray;
     this.prevGray = gray;
   }
 
@@ -731,6 +808,14 @@ export class AudioTemplateRecorder {
   }
 }
 
+/** What the microphone hears now: 0 to 1, and the recording it is most like. */
+export interface MicReading {
+  level: number;
+  match: number;
+  label: string;
+}
+export const NO_SOUND: MicReading = { level: 0, match: 0, label: '' };
+
 export interface MicHandsFreeOptions {
   mode: MicTriggerMode;
   /** 0.1..1.0 sensitivity (higher = easier to trigger) */
@@ -741,7 +826,9 @@ export interface MicHandsFreeOptions {
   /** Currently visible page numbers (used to scope per-page musical passage triggers) */
   visiblePages?: number[];
   onTrigger: (event: HandsFreeEvent, matchedLabel?: string) => void;
-  onLevel?: (level: number, matchScore?: number, matchedLabel?: string) => void;
+  onLevel?: (level: number, matchScore: number, matchedLabel: string) => void;
+  /** It couldn't start again when Folio came back on screen. */
+  onLost?: () => void;
 }
 
 /**
@@ -760,6 +847,9 @@ export class MicrophoneHandsFreeController {
   private options: MicHandsFreeOptions;
   private liveChromaBuf: number[][] = [];
   private liveSpeechBuf: number[][] = [];
+  /** Counts starts and stops: a microphone that answers after a later one is turned off again. */
+  private run = 0;
+  private stopWatching: (() => void) | null = null;
 
   constructor(options: MicHandsFreeOptions) {
     this.options = options;
@@ -784,19 +874,40 @@ export class MicrophoneHandsFreeController {
       throw new Error('Microphone access is not available in this browser.');
     }
 
+    this.stopWatching = offWhileHidden(
+      () => this.close(),
+      () => this.open(),
+      () => {
+        this.stop();
+        this.options.onLost?.();
+      },
+    );
+    try {
+      await this.open();
+    } catch (err) {
+      this.stop();
+      throw err;
+    }
+  }
+
+  private async open(): Promise<void> {
+    const run = ++this.run;
+    const stream = await openMedia(
+      {
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: this.options.mode === 'voice-phrase',
+          autoGainControl: this.options.mode !== 'audio-peak',
+        },
+        video: false,
+      },
+      () => run === this.run,
+    );
+    if (!stream) return;
     this.active = true;
     this.lastTriggerAt = performance.now();
     this.liveChromaBuf = [];
     this.liveSpeechBuf = [];
-
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: false,
-        noiseSuppression: this.options.mode === 'voice-phrase',
-        autoGainControl: this.options.mode !== 'audio-peak',
-      },
-      video: false,
-    });
 
     const audioCtx = new AudioContext();
     const source = audioCtx.createMediaStreamSource(stream);
@@ -813,7 +924,7 @@ export class MicrophoneHandsFreeController {
     const freqBuf = new Uint8Array(analyser.frequencyBinCount);
 
     this.timer = window.setInterval(() => {
-      if (!this.active || !this.analyser || !this.audioCtx || document.hidden) return;
+      if (!this.active || !this.analyser || !this.audioCtx) return;
       this.analyser.getByteTimeDomainData(timeBuf);
 
       if (this.options.mode === 'audio-peak') {
@@ -834,9 +945,14 @@ export class MicrophoneHandsFreeController {
       }
 
       // Pattern matching mode ('passage' or 'voice-phrase')
-      this.analyser.getByteFrequencyData(freqBuf);
       const rms = computeRms(timeBuf);
       const level = Math.min(1, rms * 3.2);
+      // Nothing recorded to listen for yet: only the level is worth working out.
+      if (!this.options.templates?.some((t) => t.kind === this.options.mode)) {
+        this.options.onLevel?.(level, 0, '');
+        return;
+      }
+      this.analyser.getByteFrequencyData(freqBuf);
 
       const isPassage = this.options.mode === 'passage';
       const frame = isPassage
@@ -889,6 +1005,13 @@ export class MicrophoneHandsFreeController {
   }
 
   stop(): void {
+    this.stopWatching?.();
+    this.stopWatching = null;
+    this.close();
+  }
+
+  private close(): void {
+    this.run++;
     this.active = false;
     if (this.timer !== null) {
       window.clearInterval(this.timer);

@@ -811,8 +811,8 @@ export const MetronomePanel: React.FC<MetronomePanelProps> = ({
                       type="button"
                       onClick={() => cycleBeatAccent(idx)}
                       title={`Beat ${idx + 1}: ${accent} (click to cycle)`}
-                      className={`flex h-10 w-10 flex-col items-center justify-center rounded-full text-xs font-bold transition-transform ${
-                        lit ? 'scale-115 ring-2 ring-white' : ''
+                      className={`flex h-10 w-10 flex-col items-center justify-center rounded-full text-xs font-bold ${
+                        lit ? 'scale-115 ring-2 ring-[var(--text-primary)]' : ''
                       } ${
                         accent === 'accent'
                           ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm'

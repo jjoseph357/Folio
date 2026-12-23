@@ -52,7 +52,6 @@ import {
   dismissSharedScore,
   downloadPackage,
   fetchFriendsAndInbox,
-  presenceHeartbeat,
   onScreenAgain,
   fetchSharedScore,
   getLocalIdentity,
@@ -114,7 +113,16 @@ import {
   saveStartPictureSoon,
   takeEarlyTap,
 } from './services/startPicture';
-import { clearDrop, fetchDropFile, fetchDrops, getDropKey, isPdf } from './services/dropBox';
+import { checkInWhileUsed, type CheckIns } from './services/checkIn';
+import {
+  clearDrop,
+  dropBoxInUse,
+  fetchDropFile,
+  fetchDrops,
+  getDropKey,
+  isPdf,
+  noteDropBoxUse,
+} from './services/dropBox';
 import {
   findSamePdf,
   fingerprintPdf,
@@ -267,8 +275,11 @@ export const App: React.FC = () => {
   const [socialOpen, setSocialOpen] = useState(() => pendingInvite !== null);
   // Read by the friends check, which runs outside React.
   const socialOpenRef = useRef(false);
+  const checkInsRef = useRef<CheckIns | null>(null);
+  const checkDropsRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     socialOpenRef.current = socialOpen;
+    checkInsRef.current?.again(); // sooner while the Friends window is open
   }, [socialOpen]);
   const [backupOpen, setBackupOpen] = useState(false);
   const [themePickerOpen, setThemePickerOpen] = useState(false);
@@ -375,7 +386,7 @@ export const App: React.FC = () => {
   // Connect to Folio backend (local Rust server WebSocket OR Cloudflare Worker edge polling)
   useEffect(() => {
     let ws: WebSocket | null = null;
-    let pollTimer: number | null = null;
+    let checkIns: CheckIns | null = null;
     let cancelled = false;
     let closeTab: (() => void) | null = null;
     let reopenTab: ((e: PageTransitionEvent) => void) | null = null;
@@ -383,12 +394,10 @@ export const App: React.FC = () => {
     const seenShareIds = new Set<string>();
     let initializedInbox = false;
     let lastInboxJson = '';
-    let lastBeatAt = 0;
 
     const pollSocial = async (uid: string): Promise<boolean> => {
       try {
         const res = await fetchFriendsAndInbox(uid);
-        lastBeatAt = Date.now();
         if (cancelled || !res) return true;
         // Most checks find nothing new: leave the app alone then, so nothing redraws. Friends
         // live in their own store, so a friend's page turns never redraw the open score.
@@ -451,25 +460,23 @@ export const App: React.FC = () => {
               }
             }
           });
-          // With the Cloudflare Worker (no WebSocket) Folio checks in now and then: often while
-          // the Friends window is open, less when no friend is online (nothing can arrive then
-          // but a new friend's first share), and straight away on coming back to the app.
-          // Hidden, it only keeps you online for friends, about once a minute.
-          if (!ws) {
-            const nextDelay = () =>
-              socialOpenRef.current ? 8_000 : onlineFriendsCount() > 0 ? 15_000 : 30_000;
-            const tick = () => {
-              if (cancelled) return;
-              if (!document.hidden) {
-                pollSocial(synced.userId).catch(() => undefined);
-              } else if (Date.now() - lastBeatAt > 50_000) {
-                lastBeatAt = Date.now();
-                presenceHeartbeat(synced.userId).catch(() => undefined);
-              }
-              pollTimer = window.setTimeout(tick, document.hidden ? 25_000 : nextDelay());
-            };
-            pollTimer = window.setTimeout(tick, nextDelay());
-          }
+          // With the Cloudflare Worker (no WebSocket) Folio checks in now and then while it's
+          // in use: often while the Friends window is open, less when no friend is online
+          // (nothing can arrive then but a new friend's first share), and straight away on
+          // coming back to the app. The share sheet's drop box, if it's used, is looked at in
+          // the same moment, so the radio wakes once for both. Never while hidden, or left
+          // alone for a while (services/checkIn.ts).
+          checkIns = checkInWhileUsed(
+            () => {
+              if (!ws) pollSocial(synced.userId).catch(() => undefined);
+              if (dropBoxInUse()) checkDropsRef.current?.();
+            },
+            () => {
+              if (ws) return dropBoxInUse() ? 60_000 : null;
+              return socialOpenRef.current ? 8_000 : onlineFriendsCount() > 0 ? 30_000 : 60_000;
+            },
+          );
+          checkInsRef.current = checkIns;
           // Only copies on screen count as open for friends: a hidden one says so at once (on
           // iPad, going to the background is often the last thing a page gets to do), and
           // checks in again on coming back.
@@ -497,7 +504,8 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
       ws?.close();
-      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      checkIns?.stop();
+      checkInsRef.current = null;
       if (onVisible) document.removeEventListener('visibilitychange', onVisible);
       if (closeTab) window.removeEventListener('pagehide', closeTab);
       if (reopenTab) window.removeEventListener('pageshow', reopenTab);
@@ -1367,19 +1375,30 @@ export const App: React.FC = () => {
   );
 
   // Share-sheet drop box: files sent with the "Send to Folio" shortcut wait on the server
-  // until this device picks them up. Checked on open, on returning to the app, and while open.
+  // until this device picks them up. Checked on open, on returning to the app and again soon
+  // after (it may still be sending), and, once the shortcut has been set up or used here, with
+  // every check-in while Folio is in use (above).
   const dropBusyRef = useRef(false);
+  const dropCheckedAtRef = useRef(0);
+  // Always the latest, so importing a file never starts the check over halfway through several.
+  const dropToolsRef = useRef({ importScore, refreshLibrary, showToast });
+  dropToolsRef.current = { importScore, refreshLibrary, showToast };
   const dropDoneRef = useRef(new Set<string>());
   useEffect(() => {
     if (!serverOnline || !ready) return;
     let cancelled = false;
 
-    const check = async () => {
+    const check = async (gapMs = 5_000) => {
       if (dropBusyRef.current || document.visibilityState !== 'visible') return;
+      // Coming back can say so twice (shown, then focused): one look is enough.
+      if (Date.now() - dropCheckedAtRef.current < gapMs) return;
+      dropCheckedAtRef.current = Date.now();
+      const { importScore, refreshLibrary, showToast } = dropToolsRef.current;
       const key = getDropKey();
       dropBusyRef.current = true;
       try {
         const drops = await fetchDrops(key);
+        if (drops.length) noteDropBoxUse();
         for (const drop of drops) {
           if (cancelled) break;
           // Skip anything already handled (imported, or unreadable) this session.
@@ -1419,20 +1438,26 @@ export const App: React.FC = () => {
       }
     };
 
-    check();
+    let later = 0;
     const onVisible = () => {
-      if (document.visibilityState === 'visible') check();
+      if (document.visibilityState !== 'visible') return;
+      void check();
+      window.clearTimeout(later);
+      later = window.setTimeout(() => void check(), 12_000);
     };
+    // The Friends window's quick check-ins needn't look every time.
+    checkDropsRef.current = () => void check(25_000);
+    void check();
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
-    const timer = window.setInterval(check, 10_000);
     return () => {
       cancelled = true;
+      checkDropsRef.current = null;
+      window.clearTimeout(later);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
-      window.clearInterval(timer);
     };
-  }, [serverOnline, ready, importScore, refreshLibrary, showToast]);
+  }, [serverOnline, ready]);
 
   // Back to the library from a score. The library already has every change made while
   // reading; reading it again waits until the library is back on screen, so going back is

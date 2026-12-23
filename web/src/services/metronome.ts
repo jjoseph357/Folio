@@ -29,9 +29,8 @@ export function ensurePlaybackAudioContext(existing: AudioContext | null): Audio
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   const ctx = existing && existing.state !== 'closed' ? existing : new AudioCtxCtor();
 
-  if (ctx.state !== 'running') {
-    ctx.resume().catch(() => undefined);
-  }
+  // Asked for even while it still says "running": it may be on its way to sleep (below).
+  ctx.resume().catch(() => undefined);
 
   try {
     const silent = ctx.createBuffer(1, 1, 22050);
@@ -46,12 +45,38 @@ export function ensurePlaybackAudioContext(existing: AudioContext | null): Audio
   return ctx;
 }
 
+/** How far ahead notes are handed to the audio hardware, which plays them on time by itself. */
+export const LOOKAHEAD_SEC = 0.1;
+
+/**
+ * Milliseconds until the note after the last one scheduled has to be handed over: the scheduler
+ * sleeps until then, instead of looking 40 times a second. At most a second, to notice iPadOS
+ * interrupting the sound (a phone call), and sooner while it isn't running.
+ */
+export function nextWakeMs(nextNoteTime: number, now: number, running: boolean): number {
+  if (!running) return 50;
+  return Math.max(25, Math.min(1000, Math.ceil((nextNoteTime - now - LOOKAHEAD_SEC) * 1000) + 1));
+}
+
+/**
+ * Lets the audio hardware sleep once the last note has rung out: a running AudioContext keeps
+ * it on even in silence. Returns a function that calls it off.
+ */
+export function sleepAudioSoon(ctx: AudioContext | null): () => void {
+  if (!ctx) return () => undefined;
+  const timer = window.setTimeout(() => {
+    if (ctx.state === 'running') ctx.suspend().catch(() => undefined);
+  }, 400);
+  return () => window.clearTimeout(timer);
+}
+
 /**
  * Sample-accurate Web Audio API lookahead metronome (zero timer drift, 100% offline, 0% idle CPU).
  */
 export class MetronomeEngine {
   private ctx: AudioContext | null = null;
   private schedulerId: number | null = null;
+  private keepAwake: () => void = () => undefined;
   private nextNoteTime = 0;
   private running = false;
   /** The latest settings from the panel. Sound and volume apply at once. */
@@ -102,26 +127,28 @@ export class MetronomeEngine {
 
   start(): void {
     if (this.running) return;
+    this.keepAwake();
     this.ctx = ensurePlaybackAudioContext(this.ctx);
     this.running = true;
     this.active = this.config;
     this.beat = 0;
     this.sub = 0;
     this.nextNoteTime = this.ctx.currentTime + 0.04;
-    this.schedulerId = window.setInterval(() => this.schedule(), 25);
     this.schedule();
   }
 
   stop(): void {
+    if (this.running) this.keepAwake = sleepAudioSoon(this.ctx);
     this.running = false;
     if (this.schedulerId !== null) {
-      window.clearInterval(this.schedulerId);
+      window.clearTimeout(this.schedulerId);
       this.schedulerId = null;
     }
   }
 
   destroy(): void {
     this.stop();
+    this.keepAwake();
     if (this.ctx) {
       this.ctx.close().catch(() => undefined);
       this.ctx = null;
@@ -137,8 +164,7 @@ export class MetronomeEngine {
     if (this.nextNoteTime < this.ctx.currentTime - 0.15) {
       this.nextNoteTime = this.ctx.currentTime + 0.03;
     }
-    const lookaheadSec = 0.1;
-    while (this.nextNoteTime < this.ctx.currentTime + lookaheadSec) {
+    while (this.nextNoteTime < this.ctx.currentTime + LOOKAHEAD_SEC) {
       const sub = Math.max(1, this.active.subdivision);
       const beatIndex = this.beat;
       const subdivisionIndex = this.sub;
@@ -149,16 +175,19 @@ export class MetronomeEngine {
         this.playClick(this.nextNoteTime, accent, isSubdivision, this.config.sound, this.config.volume);
       }
 
-      const delayMs = Math.max(0, (this.nextNoteTime - this.ctx.currentTime) * 1000);
-      const info: MetronomeTickInfo = {
-        beatIndex,
-        subdivisionIndex,
-        accent,
-        isSubdivision,
-      };
-      window.setTimeout(() => {
-        if (this.running) this.onTick(info);
-      }, delayMs);
+      // Only beats are shown, and only while someone can see them.
+      if (!isSubdivision && !document.hidden) {
+        const delayMs = Math.max(0, (this.nextNoteTime - this.ctx.currentTime) * 1000);
+        const info: MetronomeTickInfo = {
+          beatIndex,
+          subdivisionIndex,
+          accent,
+          isSubdivision,
+        };
+        window.setTimeout(() => {
+          if (this.running) this.onTick(info);
+        }, delayMs);
+      }
 
       const secondsPerBeat = 60 / Math.max(MIN_BPM, Math.min(MAX_BPM, this.active.bpm));
       this.nextNoteTime += secondsPerBeat / sub;
@@ -171,6 +200,10 @@ export class MetronomeEngine {
         this.adoptAtBeat();
       }
     }
+    this.schedulerId = window.setTimeout(
+      () => this.schedule(),
+      nextWakeMs(this.nextNoteTime, this.ctx.currentTime, this.ctx.state === 'running'),
+    );
   }
 
   private playClick(

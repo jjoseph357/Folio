@@ -28,6 +28,13 @@ interface PolyrhythmTrainerProps {
 
 const RATIOS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 
+// Geometric Orbit Ring coordinates
+const orbitSize = 148;
+const cx = orbitSize / 2;
+const cy = orbitSize / 2;
+const rOuter = 56;
+const rInner = 37;
+
 function polarPoint(cx: number, cy: number, r: number, frac: number): { x: number; y: number } {
   const angle = frac * Math.PI * 2 - Math.PI / 2;
   return {
@@ -49,12 +56,13 @@ export const PolyrhythmTrainer: React.FC<PolyrhythmTrainerProps> = ({
 }) => {
   const [config, setConfig] = useState<PolyrhythmConfig>(DEFAULT_POLYRHYTHM);
   const [running, setRunning] = useState(false);
-  const [progress, setProgress] = useState(0);
   const [activeHitStep, setActiveHitStep] = useState<number | null>(null);
   const [cycleCount, setCycleCount] = useState(0);
 
   const engineRef = useRef<PolyrhythmEngine | null>(null);
-  const rafRef = useRef<number | null>(null);
+  // The needle and the line move every frame; the rest of the trainer only changes on a note.
+  const needleRef = useRef<HTMLDivElement | null>(null);
+  const playheadRef = useRef<HTMLDivElement | null>(null);
 
   const timeline = useMemo(
     () => buildPolyrhythmTimeline(config.top, config.bottom),
@@ -74,7 +82,6 @@ export const PolyrhythmTrainer: React.FC<PolyrhythmTrainerProps> = ({
     });
     engineRef.current = engine;
     return () => {
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       engine.destroy();
       engineRef.current = null;
       onRunningChange?.(false);
@@ -88,39 +95,44 @@ export const PolyrhythmTrainer: React.FC<PolyrhythmTrainerProps> = ({
 
   const stopEngine = useCallback(() => {
     engineRef.current?.stop();
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
     setRunning(false);
-    setProgress(0);
     setActiveHitStep(null);
     onRunningChange?.(false);
   }, [onRunningChange]);
 
-  // Stop if parent signals (e.g. standard metronome started)
+  // Stop when the parent signals (the standard metronome started). Only a new signal counts:
+  // an old one would stop the trainer every time it starts.
+  const handledSignalRef = useRef(stopSignal);
   useEffect(() => {
-    if (stopSignal > 0 && running) {
-      stopEngine();
-    }
-  }, [stopSignal, running, stopEngine]);
+    if (stopSignal === handledSignalRef.current) return;
+    handledSignalRef.current = stopSignal;
+    if (engineRef.current?.isRunning()) stopEngine();
+  }, [stopSignal, stopEngine]);
 
   // Zero-idle-CPU playhead loop: runs ONLY while polyrhythm is actively playing
   useEffect(() => {
     if (!running) return;
-    let alive = true;
+    let frame = 0;
+    let rest = 0;
     const tick = () => {
-      if (!alive || !engineRef.current?.isRunning()) return;
-      setProgress(engineRef.current.getCycleProgress());
-      rafRef.current = requestAnimationFrame(tick);
-    };
-    rafRef.current = requestAnimationFrame(tick);
-    return () => {
-      alive = false;
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
+      const engine = engineRef.current;
+      if (!engine?.isRunning()) return;
+      const progress = engine.getCycleProgress();
+      if (needleRef.current) needleRef.current.style.transform = `rotate(${(progress * 360).toFixed(2)}deg)`;
+      // The playhead's box is as wide as the way it travels, so moving it is only a transform.
+      if (playheadRef.current) {
+        playheadRef.current.style.transform = `translateX(${(progress * 100).toFixed(3)}%)`;
       }
+      // 60 times a second is smooth: resting first keeps a 120 or 240 Hz screen from doing it at
+      // every refresh, for two or four times the work.
+      rest = window.setTimeout(() => {
+        frame = requestAnimationFrame(tick);
+      }, 12);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => {
+      window.clearTimeout(rest);
+      cancelAnimationFrame(frame);
     };
   }, [running]);
 
@@ -153,13 +165,6 @@ export const PolyrhythmTrainer: React.FC<PolyrhythmTrainerProps> = ({
     }));
   };
 
-  // Geometric Orbit Ring coordinates
-  const orbitSize = 148;
-  const cx = orbitSize / 2;
-  const cy = orbitSize / 2;
-  const rOuter = 56;
-  const rInner = 37;
-
   const topPoints = Array.from({ length: config.top }, (_, i) =>
     polarPoint(cx, cy, rOuter, i / config.top),
   );
@@ -170,7 +175,6 @@ export const PolyrhythmTrainer: React.FC<PolyrhythmTrainerProps> = ({
   const bottomPoly = bottomPoints
     .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
     .join(' ');
-  const needleEnd = polarPoint(cx, cy, rOuter + 6, progress);
 
   const canPlaySubdivisions = timeline.lcm <= 24;
 
@@ -205,7 +209,7 @@ export const PolyrhythmTrainer: React.FC<PolyrhythmTrainerProps> = ({
 
       {/* Custom RH : LH Ratio Pickers + Swap */}
       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5">
-        <label className="flex flex-col gap-1 text-[10px] font-semibold text-amber-400">
+        <label className="flex flex-col gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
           Right Hand (Top)
           <select
             aria-label="Right hand polyrhythm notes"
@@ -233,7 +237,7 @@ export const PolyrhythmTrainer: React.FC<PolyrhythmTrainerProps> = ({
           <ArrowLeftRight className="h-3.5 w-3.5" />
         </button>
 
-        <label className="flex flex-col gap-1 text-[10px] font-semibold text-sky-400">
+        <label className="flex flex-col gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
           Left Hand (Bottom)
           <select
             aria-label="Left hand polyrhythm notes"
@@ -256,107 +260,104 @@ export const PolyrhythmTrainer: React.FC<PolyrhythmTrainerProps> = ({
       <div className="flex flex-col gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
         <div className="flex items-center gap-3">
           {/* Geometric Polyrhythm Orbit */}
-          <svg
-            width={orbitSize}
-            height={orbitSize}
-            viewBox={`0 0 ${orbitSize} ${orbitSize}`}
-            className="shrink-0"
-            role="img"
-            aria-label={`${config.top} against ${config.bottom} polyrhythm orbit`}
-          >
-            <circle
-              cx={cx}
-              cy={cy}
-              r={rOuter}
-              fill="none"
-              stroke="currentColor"
-              strokeOpacity={0.1}
-              strokeWidth={1.5}
-            />
-            <circle
-              cx={cx}
-              cy={cy}
-              r={rInner}
-              fill="none"
-              stroke="currentColor"
-              strokeOpacity={0.08}
-              strokeWidth={1.5}
-            />
-
-            {/* Outer RH polygon (amber) */}
-            <polygon
-              points={topPoly}
-              fill="rgba(245, 158, 11, 0.08)"
-              stroke="#f59e0b"
-              strokeOpacity={config.handMode === 'bottom' ? 0.25 : 0.7}
-              strokeWidth={1.5}
-            />
-            {/* Inner LH polygon (sky) */}
-            <polygon
-              points={bottomPoly}
-              fill="rgba(56, 189, 248, 0.08)"
-              stroke="#38bdf8"
-              strokeOpacity={config.handMode === 'top' ? 0.25 : 0.7}
-              strokeWidth={1.5}
-            />
-
-            {/* Sweeping playhead needle */}
+          <div className="relative shrink-0">
+            {/* Sweeping playhead needle: a box of its own, so turning it draws nothing again. */}
             {running && (
-              <line
-                x1={cx}
-                y1={cy}
-                x2={needleEnd.x}
-                y2={needleEnd.y}
-                stroke="#ffffff"
-                strokeOpacity={0.8}
-                strokeWidth={2}
-                strokeLinecap="round"
+              <div
+                ref={needleRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute w-0.5 origin-bottom rounded-full bg-[var(--text-primary)] opacity-80 will-change-transform"
+                style={{ left: cx - 1, top: cy - rOuter - 6, height: rOuter + 6 }}
               />
             )}
-
-            {/* RH vertices */}
-            {topPoints.map((pt, i) => {
-              const step = Math.round((i * timeline.lcm) / config.top);
-              const lit = running && activeHitStep === step;
-              return (
-                <circle
-                  key={`top-${i}`}
-                  cx={pt.x}
-                  cy={pt.y}
-                  r={lit ? 6.5 : i === 0 ? 4.8 : 3.8}
-                  fill={i === 0 ? '#fde047' : '#f59e0b'}
-                  opacity={config.handMode === 'bottom' ? 0.25 : 1}
-                />
-              );
-            })}
-
-            {/* LH vertices */}
-            {bottomPoints.map((pt, i) => {
-              const step = Math.round((i * timeline.lcm) / config.bottom);
-              const lit = running && activeHitStep === step;
-              return (
-                <circle
-                  key={`bot-${i}`}
-                  cx={pt.x}
-                  cy={pt.y}
-                  r={lit ? 6 : i === 0 ? 4.5 : 3.5}
-                  fill={i === 0 ? '#7dd3fc' : '#38bdf8'}
-                  opacity={config.handMode === 'top' ? 0.25 : 1}
-                />
-              );
-            })}
-
-            <text
-              x={cx}
-              y={cy + 4}
-              textAnchor="middle"
-              fontSize={13}
-              fontWeight="bold"
-              fill="currentColor"
+            <svg
+              className="relative"
+              width={orbitSize}
+              height={orbitSize}
+              viewBox={`0 0 ${orbitSize} ${orbitSize}`}
+              role="img"
+              aria-label={`${config.top} against ${config.bottom} polyrhythm orbit`}
             >
-              {config.top}:{config.bottom}
-            </text>
-          </svg>
+              <circle
+                cx={cx}
+                cy={cy}
+                r={rOuter}
+                fill="none"
+                stroke="currentColor"
+                strokeOpacity={0.1}
+                strokeWidth={1.5}
+              />
+              <circle
+                cx={cx}
+                cy={cy}
+                r={rInner}
+                fill="none"
+                stroke="currentColor"
+                strokeOpacity={0.08}
+                strokeWidth={1.5}
+              />
+
+              {/* Outer RH polygon (amber) */}
+              <polygon
+                points={topPoly}
+                fill="rgba(245, 158, 11, 0.08)"
+                stroke="#f59e0b"
+                strokeOpacity={config.handMode === 'bottom' ? 0.25 : 0.7}
+                strokeWidth={1.5}
+              />
+              {/* Inner LH polygon (sky) */}
+              <polygon
+                points={bottomPoly}
+                fill="rgba(56, 189, 248, 0.08)"
+                stroke="#38bdf8"
+                strokeOpacity={config.handMode === 'top' ? 0.25 : 0.7}
+                strokeWidth={1.5}
+              />
+
+              {/* RH vertices */}
+              {topPoints.map((pt, i) => {
+                const step = Math.round((i * timeline.lcm) / config.top);
+                const lit = running && activeHitStep === step;
+                return (
+                  <circle
+                    key={`top-${i}`}
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={lit ? 6.5 : i === 0 ? 4.8 : 3.8}
+                    fill={i === 0 ? '#fde047' : '#f59e0b'}
+                    opacity={config.handMode === 'bottom' ? 0.25 : 1}
+                  />
+                );
+              })}
+
+              {/* LH vertices */}
+              {bottomPoints.map((pt, i) => {
+                const step = Math.round((i * timeline.lcm) / config.bottom);
+                const lit = running && activeHitStep === step;
+                return (
+                  <circle
+                    key={`bot-${i}`}
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={lit ? 6 : i === 0 ? 4.5 : 3.5}
+                    fill={i === 0 ? '#7dd3fc' : '#38bdf8'}
+                    opacity={config.handMode === 'top' ? 0.25 : 1}
+                  />
+                );
+              })}
+
+              <text
+                x={cx}
+                y={cy + 4}
+                textAnchor="middle"
+                fontSize={13}
+                fontWeight="bold"
+                fill="currentColor"
+              >
+                {config.top}:{config.bottom}
+              </text>
+            </svg>
+          </div>
 
           {/* Right side: Live Hand Order & Subdivision Math */}
           <div className="flex min-w-0 flex-1 flex-col gap-2">
@@ -375,15 +376,15 @@ export const PolyrhythmTrainer: React.FC<PolyrhythmTrainerProps> = ({
                 const lit = running && activeHitStep === evt.gridStep;
                 const badgeColor =
                   evt.kind === 'both'
-                    ? 'bg-emerald-500/20 text-emerald-300 ring-emerald-400/40'
+                    ? 'bg-emerald-500/20 text-[var(--text-primary)] ring-emerald-400/40'
                     : evt.kind === 'top'
-                      ? 'bg-amber-500/20 text-amber-300 ring-amber-400/40'
-                      : 'bg-sky-500/20 text-sky-300 ring-sky-400/40';
+                      ? 'bg-amber-500/20 text-[var(--text-primary)] ring-amber-400/40'
+                      : 'bg-sky-500/20 text-[var(--text-primary)] ring-sky-400/40';
                 return (
                   <span
                     key={evt.gridStep}
-                    className={`inline-flex items-baseline gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold ring-1 transition-transform ${badgeColor} ${
-                      lit ? 'scale-115 ring-2 ring-white' : ''
+                    className={`inline-flex items-baseline gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold ring-1 ${badgeColor} ${
+                      lit ? 'scale-115 ring-2 ring-[var(--text-primary)]' : ''
                     }`}
                   >
                     <span>
@@ -408,10 +409,11 @@ export const PolyrhythmTrainer: React.FC<PolyrhythmTrainerProps> = ({
         {/* Exact Proportional Linear Timeline with Decimal Beat Positions */}
         <div className="relative flex flex-col gap-3 rounded-xl bg-[var(--bg-surface)] px-3 py-3">
           {running && (
-            <div
-              style={{ left: `calc(12px + ${progress * 100}% * 0.92)` }}
-              className="pointer-events-none absolute inset-y-1 w-0.5 bg-white/80 shadow-[0_0_8px_rgba(255,255,255,0.8)]"
-            />
+            <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 inset-y-1 overflow-x-clip">
+              <div ref={playheadRef} className="relative left-3 h-full w-[92%] will-change-transform">
+                <div className="h-full w-0.5 bg-[var(--text-primary)] opacity-80" />
+              </div>
+            </div>
           )}
 
           {/* RH row */}
@@ -430,13 +432,13 @@ export const PolyrhythmTrainer: React.FC<PolyrhythmTrainerProps> = ({
                   }`}
                 >
                   <span
-                    className={`flex h-4.5 w-4.5 items-center justify-center rounded-full text-[9px] font-bold text-black transition-transform ${
+                    className={`flex h-4.5 w-4.5 items-center justify-center rounded-full text-[9px] font-bold text-black ${
                       i === 0 ? 'bg-amber-300' : 'bg-amber-500'
-                    } ${lit ? 'scale-125 ring-2 ring-white' : ''}`}
+                    } ${lit ? 'scale-125 ring-2 ring-[var(--text-primary)]' : ''}`}
                   >
                     {i + 1}
                   </span>
-                  <span className="mt-0.5 font-mono text-[8.5px] leading-none text-amber-300/85">
+                  <span className="mt-0.5 font-mono text-[8.5px] leading-none text-[var(--text-primary)]">
                     {formatBeatDecimal(frac)}
                   </span>
                 </div>
@@ -460,13 +462,13 @@ export const PolyrhythmTrainer: React.FC<PolyrhythmTrainerProps> = ({
                   }`}
                 >
                   <span
-                    className={`flex h-4.5 w-4.5 items-center justify-center rounded-full text-[9px] font-bold text-black transition-transform ${
+                    className={`flex h-4.5 w-4.5 items-center justify-center rounded-full text-[9px] font-bold text-black ${
                       i === 0 ? 'bg-sky-300' : 'bg-sky-500'
-                    } ${lit ? 'scale-125 ring-2 ring-white' : ''}`}
+                    } ${lit ? 'scale-125 ring-2 ring-[var(--text-primary)]' : ''}`}
                   >
                     {i + 1}
                   </span>
-                  <span className="mt-0.5 font-mono text-[8.5px] leading-none text-sky-300/85">
+                  <span className="mt-0.5 font-mono text-[8.5px] leading-none text-[var(--text-primary)]">
                     {formatBeatDecimal(frac)}
                   </span>
                 </div>

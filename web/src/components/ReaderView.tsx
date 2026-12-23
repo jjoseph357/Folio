@@ -46,6 +46,8 @@ import {
   loadScorePassageTemplates,
   loadVoicePhraseTemplates,
   MicrophoneHandsFreeController,
+  NO_SOUND,
+  type MicReading,
   saveScorePassageTemplates,
   saveVoicePhraseTemplates,
   type AudioTriggerTemplate,
@@ -87,6 +89,48 @@ import { PageOverviewModal } from './PageOverviewModal';
 import { safeUuid } from '../utils/uuid';
 import { coverPageOf, picturePage, tagPicturePage } from '../utils/coverPage';
 import { saveCoverPicture } from '../storage/db';
+import { createSignal, useSignal, type Signal } from '../utils/signal';
+
+/** The metronome's beat, as a ring around the page. */
+function BeatFlash({ beat }: { beat: Signal<BeatAccent | null> }) {
+  const accent = useSignal(beat);
+  if (!accent) return null;
+  return (
+    <div
+      className={`pointer-events-none absolute inset-1 z-20 rounded-xl border-4 ${
+        accent === 'accent' ? 'border-amber-400/80' : 'border-emerald-400/55'
+      }`}
+    />
+  );
+}
+
+/**
+ * Time to the next auto-scroll turn. It grows a pixel at a time, a few times a second: a CSS
+ * animation would have the screen drawn again at every refresh (120 times a second on an iPad
+ * Pro) for as long as auto-scroll is on.
+ */
+function AutoScrollProgress({ ms }: { ms: number }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const bar = ref.current;
+    if (!bar) return;
+    const started = performance.now();
+    const timer = window.setInterval(() => {
+      const done = Math.min(1, (performance.now() - started) / ms);
+      bar.style.transform = `scaleX(${done.toFixed(4)})`;
+      if (done === 1) window.clearInterval(timer);
+    }, Math.max(33, ms / Math.max(1, bar.offsetWidth)));
+    return () => window.clearInterval(timer);
+  }, [ms]);
+  return (
+    <div
+      ref={ref}
+      aria-hidden="true"
+      className="absolute inset-x-3 bottom-0 h-0.5 origin-left rounded-full bg-[var(--accent)]"
+      style={{ transform: 'scaleX(0)' }}
+    />
+  );
+}
 
 /** The ink layer for pen and pencil, saved only when the player picks one. */
 const INK_LAYER_KEY = 'folio-ink-layer-v2';
@@ -350,7 +394,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [sessionId] = useState(() => safeUuid());
   const [metronomeOpen, setMetronomeOpen] = useState(false);
   const [metronomeRunning, setMetronomeRunning] = useState(false);
-  const [beatFlash, setBeatFlash] = useState<BeatAccent | null>(null);
+  const [beatFlash] = useState(() => createSignal<BeatAccent | null>(null));
 
   // Annotation state
   const [annotationMode, setAnnotationMode] = useState<AnnotationMode>('off');
@@ -433,19 +477,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   });
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const [cameraSensitivity, setCameraSensitivity] = useState(0.55);
-  const [cameraMetrics, setCameraMetrics] = useState<CameraMetrics>({
-    leftEnergy: 0,
-    rightEnergy: 0,
-    gazeBalance: 0,
-    blinkLevel: 0,
-    cooldownActive: false,
-  });
+  // The meters change up to 20 times a second: only the Hands-Free window watches them.
+  const [cameraMetrics] = useState(() =>
+    createSignal<CameraMetrics>({
+      leftEnergy: 0,
+      rightEnergy: 0,
+      gazeBalance: 0,
+      blinkLevel: 0,
+      cooldownActive: false,
+    }),
+  );
+  const [micReading] = useState(() => createSignal<MicReading>(NO_SOUND));
   const [micEnabled, setMicEnabled] = useState(false);
   const [micMode, setMicMode] = useState<MicTriggerMode>('passage');
   const [micSensitivity, setMicSensitivity] = useState(0.55);
-  const [micLevel, setMicLevel] = useState(0);
-  const [micMatchScore, setMicMatchScore] = useState(0);
-  const [micMatchedLabel, setMicMatchedLabel] = useState('');
   const [passageTemplates, setPassageTemplates] = useState<AudioTriggerTemplate[]>(() =>
     loadScorePassageTemplates(score.id),
   );
@@ -546,17 +591,26 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       wakeLock?: { request(type: 'screen'): Promise<WakeLockSentinel> };
     };
     // Auto-scroll keeps the screen on while it runs, without changing the setting.
-    if ((wakeLockActive || autoRunning) && nav.wakeLock) {
-      nav.wakeLock
+    if (!(wakeLockActive || autoRunning) || !nav.wakeLock) return;
+    const { wakeLock } = nav;
+    // The browser lets go of it whenever Folio is hidden, so it's asked for again on return.
+    const hold = () => {
+      if (document.hidden || (sentinel && !sentinel.released)) return;
+      wakeLock
         .request('screen')
         .then((s) => {
           if (active) sentinel = s;
           else s.release().catch(() => undefined);
         })
-        .catch(() => setWakeLockActive(false));
-    }
+        .catch(() => {
+          if (active && !document.hidden) setWakeLockActive(false);
+        });
+    };
+    hold();
+    document.addEventListener('visibilitychange', hold);
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', hold);
       sentinel?.release().catch(() => undefined);
     };
   }, [wakeLockActive, autoRunning]);
@@ -948,11 +1002,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         sensitivity: cameraSensitivity,
         cooldownMs: 1450,
         onTrigger: (ev) => triggerRef.current(ev, 'Camera'),
-        onMetrics: setCameraMetrics,
+        onMetrics: cameraMetrics.set,
+        onStream: setCameraStream,
+        onLost: () => {
+          setCameraEnabled(false);
+          setHandsFreeError('The camera could not start again. Turn it on again below.');
+          flashHint('Camera turning is off: it could not start again');
+        },
       });
-      const stream = await ctrl.start();
+      // Known before it starts, so leaving the score while it asks turns it off too.
       camCtrlRef.current = ctrl;
-      setCameraStream(stream);
+      await ctrl.start();
       setCameraEnabled(true);
     } catch (err) {
       setHandsFreeError(err instanceof Error ? err.message : 'Camera access failed');
@@ -976,9 +1036,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       micCtrlRef.current?.stop();
       micCtrlRef.current = null;
       setMicEnabled(false);
-      setMicLevel(0);
-      setMicMatchScore(0);
-      setMicMatchedLabel('');
+      micReading.set(NO_SOUND);
       return;
     }
     try {
@@ -990,14 +1048,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         templates: allMicTemplates,
         visiblePages: visiblePageNumbers,
         onTrigger: (ev) => triggerRef.current(ev, 'Mic'),
-        onLevel: (lvl, matchScore, matchedLabel) => {
-          setMicLevel(lvl);
-          if (matchScore !== undefined) setMicMatchScore(matchScore);
-          if (matchedLabel !== undefined) setMicMatchedLabel(matchedLabel);
+        onLevel: (level, match, label) => micReading.set({ level, match, label }),
+        onLost: () => {
+          setMicEnabled(false);
+          setHandsFreeError('The microphone could not start again. Turn it on again below.');
+          flashHint('Microphone turning is off: it could not start again');
         },
       });
-      await ctrl.start();
+      // Known before it starts, so leaving the score while it asks turns it off too.
       micCtrlRef.current = ctrl;
+      await ctrl.start();
       setMicEnabled(true);
     } catch (err) {
       setMicEnabled(false);
@@ -1007,8 +1067,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const handleMicModeChange = (nextMode: MicTriggerMode) => {
     setMicMode(nextMode);
-    setMicMatchScore(0);
-    setMicMatchedLabel('');
+    micReading.set(NO_SOUND);
     if (micEnabled) {
       toggleMic(nextMode).catch(() => undefined);
     }
@@ -1891,10 +1950,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     [score, onUpdateScore],
   );
 
-  const handleVisualBeatFlash = useCallback((accent: BeatAccent) => {
-    setBeatFlash(accent);
-    window.setTimeout(() => setBeatFlash(null), 110);
-  }, []);
+  const handleVisualBeatFlash = useCallback(
+    (accent: BeatAccent) => {
+      beatFlash.set(accent);
+      window.setTimeout(() => beatFlash.set(null), 110);
+    },
+    [beatFlash],
+  );
 
   const pageLabel =
     spread.slots.length === 0
@@ -2508,28 +2570,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             >
               <X className="h-4 w-4" />
             </button>
-            {/* Time to the next turn; a transform-only animation, so it costs no layout or paint. */}
             {autoRunning && spread.canNext && (
-              <div
-                key={`${spread.cursor}-${splitAt}-${autoStepMs}`}
-                aria-hidden="true"
-                className="absolute inset-x-3 bottom-0 h-0.5 origin-left rounded-full bg-[var(--accent)]"
-                style={{ animation: `autoscroll-progress ${autoStepMs}ms linear forwards` }}
-              />
+              <AutoScrollProgress key={`${spread.cursor}-${splitAt}-${autoStepMs}`} ms={autoStepMs} />
             )}
           </div>
         )}
 
         {/* Visual Metronome Beat Flash Ring */}
-        {beatFlash && (
-          <div
-            className={`pointer-events-none absolute inset-1 z-20 rounded-xl border-4 transition-opacity ${
-              beatFlash === 'accent'
-                ? 'border-amber-400/80'
-                : 'border-emerald-400/55'
-            }`}
-          />
-        )}
+        <BeatFlash beat={beatFlash} />
 
         {/* Floating 1-tap Reset Zoom pill whenever zoomed in — pinned top-right so bottom annotation trays never cover it */}
         {zoom > 1.01 && (
@@ -2856,9 +2904,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         micEnabled={micEnabled}
         micMode={micMode}
         micSensitivity={micSensitivity}
-        micLevel={micLevel}
-        micMatchScore={micMatchScore}
-        micMatchedLabel={micMatchedLabel}
+        micReading={micReading}
         passageTemplates={passageTemplates}
         voiceTemplates={voiceTemplates}
         error={handsFreeError}

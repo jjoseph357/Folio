@@ -363,7 +363,7 @@ export async function removeFriend(userId: string, friendId: string): Promise<vo
   }
 }
 
-// What this tab last said it was showing, so a hidden tab's check-in can repeat it.
+// What this tab last said it was showing, to say again on coming back.
 let lastPlaying: PlayingStatus | null = null;
 
 export async function updateLivePresence(
@@ -376,18 +376,6 @@ export async function updateLivePresence(
     headers: { 'Content-Type': 'application/json' },
     // Only a copy that's on screen counts as open (see onScreenAgain / announceTabClosed).
     body: JSON.stringify({ userId, tabId: document.hidden ? undefined : TAB_ID, currentlyPlaying }),
-  }).catch(() => undefined);
-}
-
-/**
- * A hidden copy (a background tab, or the iPad app behind another app) keeps you online for
- * friends now and then, but isn't counted as open or as playing anything.
- */
-export async function presenceHeartbeat(userId: string): Promise<void> {
-  await fetch(apiUrl('/api/presence'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ userId, currentlyPlaying: null }),
   }).catch(() => undefined);
 }
 

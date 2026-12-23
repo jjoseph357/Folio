@@ -26,6 +26,7 @@ import { openDB, type IDBPDatabase } from 'idb';
 import { getUserTagLibrary, rememberUserTags } from '../../storage/tagLibrary';
 import { isCloudConnected, type CloudProvider } from '../cloudStorage';
 import { whenCalm } from '../calm';
+import { inUse } from '../checkIn';
 import { fingerprintPdf } from '../duplicates';
 import {
   cachedScoreHash,
@@ -310,7 +311,10 @@ class LibrarySync {
     const want =
       this.started && readConfig() !== null && document.visibilityState === 'visible';
     if (want && !this.interval) {
-      this.interval = setInterval(() => void this.request('timer'), INTERVAL_MS);
+      this.interval = setInterval(() => {
+        // Left alone on the stand: nothing to send, and the next look can wait for a touch.
+        if (inUse()) void this.request('timer');
+      }, INTERVAL_MS);
     } else if (!want && this.interval) {
       clearInterval(this.interval);
       this.interval = null;

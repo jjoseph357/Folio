@@ -16,7 +16,7 @@ export const POLYRHYTHM_PRESETS: PolyrhythmPreset[] = [
   { id: '7-4', top: 7, bottom: 4, label: '7 : 4' },
 ];
 
-import { ensurePlaybackAudioContext } from './metronome';
+import { ensurePlaybackAudioContext, LOOKAHEAD_SEC, nextWakeMs, sleepAudioSoon } from './metronome';
 
 export interface PolyrhythmConfig {
   /** Right hand / top voice divisions per cycle (2..11) */
@@ -120,6 +120,7 @@ export interface PolyrhythmCallbacks {
 export class PolyrhythmEngine {
   private ctx: AudioContext | null = null;
   private schedulerId: number | null = null;
+  private keepAwake: () => void = () => undefined;
   private running = false;
   private config: PolyrhythmConfig;
   private callbacks: PolyrhythmCallbacks;
@@ -143,6 +144,9 @@ export class PolyrhythmEngine {
       this.nextStepIndex = 0;
       this.cycleStartTime = this.ctx.currentTime + 0.04;
       this.nextStepTime = this.cycleStartTime;
+      // The scheduler may be asleep until a step of the old rhythm.
+      if (this.schedulerId !== null) window.clearTimeout(this.schedulerId);
+      this.schedule();
     }
   }
 
@@ -162,6 +166,7 @@ export class PolyrhythmEngine {
 
   start(): void {
     if (this.running) return;
+    this.keepAwake();
     this.ctx = ensurePlaybackAudioContext(this.ctx);
     this.running = true;
     this.cycleCount = 0;
@@ -169,20 +174,21 @@ export class PolyrhythmEngine {
     this.cycleDuration = 60 / Math.max(18, Math.min(200, this.config.bpm));
     this.cycleStartTime = this.ctx.currentTime + 0.05;
     this.nextStepTime = this.cycleStartTime;
-    this.schedulerId = window.setInterval(() => this.schedule(), 25);
     this.schedule();
   }
 
   stop(): void {
+    if (this.running) this.keepAwake = sleepAudioSoon(this.ctx);
     this.running = false;
     if (this.schedulerId !== null) {
-      window.clearInterval(this.schedulerId);
+      window.clearTimeout(this.schedulerId);
       this.schedulerId = null;
     }
   }
 
   destroy(): void {
     this.stop();
+    this.keepAwake();
     if (this.ctx) {
       this.ctx.close().catch(() => undefined);
       this.ctx = null;
@@ -198,9 +204,7 @@ export class PolyrhythmEngine {
       this.nextStepTime = this.ctx.currentTime + 0.03;
       this.cycleStartTime = this.nextStepTime;
     }
-    const lookaheadSec = 0.11;
-
-    while (this.nextStepTime < this.ctx.currentTime + lookaheadSec) {
+    while (this.nextStepTime < this.ctx.currentTime + LOOKAHEAD_SEC) {
       const t = Math.max(2, Math.min(11, this.config.top));
       const b = Math.max(2, Math.min(11, this.config.bottom));
       const grid = lcm(t, b);
@@ -266,7 +270,7 @@ export class PolyrhythmEngine {
         }
       }
 
-      if (isTop || isBottom) {
+      if ((isTop || isBottom) && !document.hidden) {
         const evt: PolyrhythmEvent = {
           position: step / grid,
           gridStep: step,
@@ -285,6 +289,10 @@ export class PolyrhythmEngine {
       this.nextStepTime += stepDur;
       this.nextStepIndex = (this.nextStepIndex + 1) % grid;
     }
+    this.schedulerId = window.setTimeout(
+      () => this.schedule(),
+      nextWakeMs(this.nextStepTime, this.ctx.currentTime, this.ctx.state === 'running'),
+    );
   }
 
   private playTone(

@@ -9,7 +9,7 @@ import {
   RefreshCw,
   Share,
 } from 'lucide-react';
-import { dropUrl, fetchDrops, getDropKey, resetDropKey } from '../services/dropBox';
+import { dropUrl, fetchDrops, getDropKey, noteDropBoxUse, resetDropKey } from '../services/dropBox';
 
 /**
  * Apple-signed "Send to Folio" iCloud Shortcut (zero private keys, zero Import Questions).
@@ -30,6 +30,7 @@ export const ShareSheetSetup: React.FC<{ serverOnline: boolean }> = ({ serverOnl
   const reconnectHref = `shortcuts://run-shortcut?name=${encodeURIComponent('Send to Folio')}&input=text&text=${encodeURIComponent(link)}`;
 
   const copyLinkReliable = async (): Promise<void> => {
+    noteDropBoxUse();
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(link);

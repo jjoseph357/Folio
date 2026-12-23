@@ -83,12 +83,28 @@ These are the reasons for the numbers above. Don't undo one without measuring th
 
 A device that stays cool and lasts through a concert matters as much as speed.
 
-- **No polling.** React to events (`visibilitychange`, `online`, storage events, pointer and keyboard events). The only timers allowed are ones that do real work for the user: the metronome, auto-scroll, debounced saves, and sync a few seconds after an edit.
-- **Stop when hidden.** When the page is hidden, stop sync timers, the camera, the microphone and animations (`visibilitychange`).
-- **Stop when idle.** Page-drawing workers shut down after 60 s with nothing to do. Release cached engines for scores that are no longer open.
+- **No polling.** React to events (`visibilitychange`, `online`, storage events, pointer and keyboard events). The only timers allowed are ones that do real work for the user: the metronome, auto-scroll, debounced saves, and sync a few seconds after an edit. The one exception is news from Folio's server, which can't call the app: a single check-in (`services/checkIn.ts`) once a minute, every 30 s with a friend online and every 8 s in the Friends window. Anything else to ask the server goes into that same check-in.
+- **Stop when hidden.** When the page is hidden, stop sync timers, check-ins, the camera, the microphone and animations (`visibilitychange`). Friends see you go offline.
+- **Stop when idle.** After ten minutes without a touch, a key or a pedal, check-ins and the sync timer stop until the next one (`inUse()`). Page-drawing workers shut down after 60 s with nothing to do. Release cached engines for scores that are no longer open.
 - **Don't draw what nobody sees.** Nothing animates under the reader or under a window. Prefetch only the next spread or two, not the whole score.
+- **Nothing moves at every screen refresh for long.** A CSS animation costs little for a moment, but one that runs for minutes has the whole screen put together again 60–240 times a second, even if only a line moves. Move long-lasting progress a pixel at a time with a timer (`AutoScrollProgress`), keep playheads at 60 a second, and let a beat switch on and off without a transition.
+- **Small updates stay small.** A meter, beat or playhead never redraws the reader: use a `Signal` (`utils/signal.ts`) or write to the element.
+- **Let the sound sleep.** A running `AudioContext` keeps the audio hardware on in silence: suspend it when playing stops (`sleepAudioSoon`). Between notes the scheduler sleeps until the next one is due (`nextWakeMs`).
 - **Draw once.** Pages are drawn at the size they are shown and then reused (memory and disk cache). Don't draw the same page twice at the same size.
 - **Network.** Make few requests and batch them; nothing is sent in the background except sync, which runs only while the app is open.
+
+Measured with `web/perf/battery.mjs`, per minute, before → after (two rounds, on a computer with a 240 Hz screen; an iPad refreshes 60 or 120 times a second, so animations cost it less to begin with):
+
+| Doing | Requests | Timers | Processor time, whole browser |
+|---|---|---|---|
+| Reading or in the library, nothing touched | 8–11 → 1–2 | 8–11 → 1–2 | about 0.3 s, mostly the browser itself |
+| Hidden | 1 → 0 | 9 → 1 or fewer | about 0.15 s, the browser itself |
+| Auto-scroll | | 12 → 490 | 57–71 s → 1.8–2.4 s |
+| Metronome at 88 BPM | | 2,500 → 200 | 7–8 s → 1 s |
+| Metronome stopped | | | sound left on → off |
+| Polyrhythm trainer | | 2,700 → 5,000 | 44–47 s → 11–14 s |
+| Turning pages by camera / microphone | | the same | 4.5–5.7 → 3–3.3 s / 2–2.2 → 1.7 s |
+| Hidden, with the camera / microphone turned on | | 840 / 1,210 → 0 | 1.9–2.6 / 1 s and left on → 0.1 s and off |
 
 ## 4. Interface: clear, visible, sharp
 
@@ -164,6 +180,8 @@ For anything that affects speed (opening, turning pages, going back, drawing, th
 2. Run it at full speed and with `THROTTLE=4` (a slow iPad's CPU).
 3. Run each at least twice. Compare the longest frame and long tasks, not only averages.
 4. Put the before and after numbers in the commit message.
+
+For anything that runs by itself (a timer, an animation, sound, camera, requests), also run `node perf/battery.mjs <file.pdf>` before and after. `e2e/battery.spec.ts` checks that sound, camera and microphone go off.
 
 For anything that changes the interface:
 

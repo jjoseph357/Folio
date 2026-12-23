@@ -62,6 +62,20 @@ Compare runs only on the same machine, with the same library and the same `THROT
 
 A trace opens in Chrome DevTools → Performance → Load profile. It shows what each thread, the page-drawing workers included, was doing.
 
+## Battery
+
+`battery.mjs` leaves Folio alone in each kind of use (library, hidden, reading, metronome, polyrhythm trainer, auto-scroll, camera and microphone turning) and counts what it does by itself per minute: server requests, timers, main-thread time, processor time of the whole browser (page, workers, drawing, sound, camera), and what is still on. It takes any PDF and about six minutes.
+
+It answers the server's requests itself, so it needs a build made for that. Build it outside `dist`, which must stay the real one:
+
+```powershell
+$env:VITE_API_BASE = "https://folio-api.test"; npx vite build --outDir D:\temp\folio-battery --emptyOutDir; Remove-Item Env:VITE_API_BASE
+npx vite preview --outDir D:\temp\folio-battery --port 4173 --strictPort
+node perf/battery.mjs D:\path\to\score.pdf
+```
+
+`SECS` is how long each line is measured (60), and `ONLY` measures just the lines with that in their name (`ONLY=metronome`). The camera and microphone are Chrome's pretend ones. The hidden page is only told it is hidden, so it shows what Folio stops by itself, not what the browser stops for it. Animations cost more on a computer with a faster screen, so compare builds on the same one.
+
 ## Libraries of every size, scores of every kind
 
 `make-library.py` makes test files out of made-up music (it needs Python with `pymupdf` and `pillow`), and `stress.mjs` puts them through everyday use in a new, empty Chrome profile each time. Write the files outside the repository; the largest are over a gigabyte.

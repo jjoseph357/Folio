@@ -17,9 +17,11 @@ import {
   type AudioTriggerTemplate,
   type CameraGestureMode,
   type CameraMetrics,
+  type MicReading,
   type MicTriggerMode,
 } from '../services/handsFree';
 import { safeUuid } from '../utils/uuid';
+import { useSignal, type Signal } from '../utils/signal';
 
 interface HandsFreeModalProps {
   open: boolean;
@@ -28,13 +30,11 @@ interface HandsFreeModalProps {
   cameraMode: CameraGestureMode;
   cameraStream: MediaStream | null;
   cameraSensitivity: number;
-  cameraMetrics: CameraMetrics;
+  cameraMetrics: Signal<CameraMetrics>;
   micEnabled: boolean;
   micMode: MicTriggerMode;
   micSensitivity: number;
-  micLevel: number;
-  micMatchScore: number;
-  micMatchedLabel: string;
+  micReading: Signal<MicReading>;
   passageTemplates: AudioTriggerTemplate[];
   voiceTemplates: AudioTriggerTemplate[];
   error: string | null;
@@ -81,6 +81,122 @@ type RecordingTarget =
   | { kind: 'passage'; pageScoped: boolean }
   | { kind: 'voice-phrase'; action: 'next-page' | 'prev-page' };
 
+/** What the camera sees. Changes 14 times a second, so it draws on its own. */
+function CameraMeters({ mode, metrics }: { mode: CameraGestureMode; metrics: Signal<CameraMetrics> }) {
+  const now = useSignal(metrics);
+  return (
+    <>
+      {mode === 'head-tilt' && (
+        <>
+          <div className="flex items-center gap-2 text-[11px]">
+            <span className="w-10 text-[var(--text-muted)]">Prev</span>
+            <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+              <div
+                style={{ width: `${Math.round(now.leftEnergy * 100)}%` }}
+                className="h-full bg-blue-500 transition-[width] duration-75"
+              />
+            </div>
+          </div>
+          <div className="flex items-center gap-2 text-[11px]">
+            <span className="w-10 text-[var(--text-muted)]">Next</span>
+            <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+              <div
+                style={{ width: `${Math.round(now.rightEnergy * 100)}%` }}
+                className="h-full bg-amber-500 transition-[width] duration-75"
+              />
+            </div>
+          </div>
+        </>
+      )}
+
+      {mode === 'look-lr' && (
+        <div className="flex flex-col gap-1 text-[11px]">
+          <div className="flex justify-between text-[10px] text-[var(--text-muted)]">
+            <span>◀ Look Left (Prev)</span>
+            <span>Look Right (Next) ▶</span>
+          </div>
+          <div className="relative h-2.5 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+            <div className="absolute inset-y-0 left-1/2 w-px bg-[var(--border-subtle)]" />
+            <div
+              style={{
+                left: `${50 + Math.min(0, now.gazeBalance) * 50}%`,
+                width: `${Math.abs(now.gazeBalance) * 50}%`,
+              }}
+              className={`absolute inset-y-0 transition-all duration-75 ${
+                now.gazeBalance >= 0 ? 'bg-amber-500' : 'bg-blue-500'
+              }`}
+            />
+          </div>
+        </div>
+      )}
+
+      {mode === 'blink' && (
+        <div className="flex items-center gap-2 text-[11px]">
+          <span className="w-10 text-[var(--text-muted)]">Blink</span>
+          <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+            <div
+              style={{ width: `${Math.round(now.blinkLevel * 100)}%` }}
+              className="h-full bg-emerald-500 transition-[width] duration-75"
+            />
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** What the microphone hears. Changes 20 times a second, so it draws on its own. */
+function MicMeters({
+  mode,
+  reading,
+  thresholdPct,
+}: {
+  mode: MicTriggerMode;
+  reading: Signal<MicReading>;
+  thresholdPct: number;
+}) {
+  const { level, match, label } = useSignal(reading);
+  return (
+    <>
+      <div className="flex items-center gap-2 text-[11px]">
+        <span className="w-12 text-[var(--text-muted)]">Mic</span>
+        <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+          <div
+            style={{ width: `${Math.min(100, Math.round(level * 100))}%` }}
+            className="h-full bg-emerald-500 transition-[width] duration-75"
+          />
+        </div>
+      </div>
+
+      {mode !== 'audio-peak' && (
+        <div className="flex items-center gap-2 text-[11px]">
+          <span className="w-12 text-[var(--text-muted)]">Match</span>
+          <div className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+            <div
+              style={{ width: `${Math.min(100, Math.round(match * 100))}%` }}
+              className="h-full bg-[var(--accent)] transition-[width] duration-75"
+            />
+            <div
+              title={`Trigger threshold (${thresholdPct}%)`}
+              style={{ left: `${thresholdPct}%` }}
+              className="absolute inset-y-0 w-0.5 bg-white/80"
+            />
+          </div>
+          <span className="w-9 text-right text-[10px] font-semibold tabular-nums text-[var(--text-muted)]">
+            {Math.round(match * 100)}%
+          </span>
+        </div>
+      )}
+
+      {label && mode !== 'audio-peak' && (
+        <p className="text-[10px] text-[var(--text-muted)]">
+          Closest match: <span className="font-semibold text-[var(--text-primary)]">{label}</span> (triggers at {thresholdPct}%)
+        </p>
+      )}
+    </>
+  );
+}
+
 export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
   open,
   currentPage,
@@ -92,9 +208,7 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
   micEnabled,
   micMode,
   micSensitivity,
-  micLevel,
-  micMatchScore,
-  micMatchedLabel,
+  micReading,
   passageTemplates,
   voiceTemplates,
   error,
@@ -340,61 +454,7 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
               </div>
 
               <div className="flex flex-1 flex-col gap-2">
-                {cameraMode === 'head-tilt' && (
-                  <>
-                    <div className="flex items-center gap-2 text-[11px]">
-                      <span className="w-10 text-[var(--text-muted)]">Prev</span>
-                      <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                        <div
-                          style={{ width: `${Math.round(cameraMetrics.leftEnergy * 100)}%` }}
-                          className="h-full bg-blue-500 transition-[width] duration-75"
-                        />
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 text-[11px]">
-                      <span className="w-10 text-[var(--text-muted)]">Next</span>
-                      <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                        <div
-                          style={{ width: `${Math.round(cameraMetrics.rightEnergy * 100)}%` }}
-                          className="h-full bg-amber-500 transition-[width] duration-75"
-                        />
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                {cameraMode === 'look-lr' && (
-                  <div className="flex flex-col gap-1 text-[11px]">
-                    <div className="flex justify-between text-[10px] text-[var(--text-muted)]">
-                      <span>◀ Look Left (Prev)</span>
-                      <span>Look Right (Next) ▶</span>
-                    </div>
-                    <div className="relative h-2.5 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                      <div className="absolute inset-y-0 left-1/2 w-px bg-[var(--border-subtle)]" />
-                      <div
-                        style={{
-                          left: `${50 + Math.min(0, cameraMetrics.gazeBalance) * 50}%`,
-                          width: `${Math.abs(cameraMetrics.gazeBalance) * 50}%`,
-                        }}
-                        className={`absolute inset-y-0 transition-all duration-75 ${
-                          cameraMetrics.gazeBalance >= 0 ? 'bg-amber-500' : 'bg-blue-500'
-                        }`}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {cameraMode === 'blink' && (
-                  <div className="flex items-center gap-2 text-[11px]">
-                    <span className="w-10 text-[var(--text-muted)]">Blink</span>
-                    <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                      <div
-                        style={{ width: `${Math.round(cameraMetrics.blinkLevel * 100)}%` }}
-                        className="h-full bg-emerald-500 transition-[width] duration-75"
-                      />
-                    </div>
-                  </div>
-                )}
+                {open && <CameraMeters mode={cameraMode} metrics={cameraMetrics} />}
 
                 <label className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
                   <span>Sensitivity</span>
@@ -699,42 +759,8 @@ export const HandsFreeModal: React.FC<HandsFreeModalProps> = ({
           {/* Live Mic Level, Match Meter & Sensitivity Slider */}
           {(micEnabled || micMode === 'audio-peak') && (
             <div className="flex flex-col gap-2">
-              {micEnabled && (
-                <div className="flex items-center gap-2 text-[11px]">
-                  <span className="w-12 text-[var(--text-muted)]">Mic</span>
-                  <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                    <div
-                      style={{ width: `${Math.min(100, Math.round(micLevel * 100))}%` }}
-                      className="h-full bg-emerald-500 transition-[width] duration-75"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {micEnabled && micMode !== 'audio-peak' && (
-                <div className="flex items-center gap-2 text-[11px]">
-                  <span className="w-12 text-[var(--text-muted)]">Match</span>
-                  <div className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                    <div
-                      style={{ width: `${Math.min(100, Math.round(micMatchScore * 100))}%` }}
-                      className="h-full bg-[var(--accent)] transition-[width] duration-75"
-                    />
-                    <div
-                      title={`Trigger threshold (${matchThresholdPct}%)`}
-                      style={{ left: `${matchThresholdPct}%` }}
-                      className="absolute inset-y-0 w-0.5 bg-white/80"
-                    />
-                  </div>
-                  <span className="w-9 text-right text-[10px] font-semibold tabular-nums text-[var(--text-muted)]">
-                    {Math.round(micMatchScore * 100)}%
-                  </span>
-                </div>
-              )}
-
-              {micEnabled && micMatchedLabel && micMode !== 'audio-peak' && (
-                <p className="text-[10px] text-[var(--text-muted)]">
-                  Closest match: <span className="font-semibold text-[var(--text-primary)]">{micMatchedLabel}</span> (triggers at {matchThresholdPct}%)
-                </p>
+              {micEnabled && open && (
+                <MicMeters mode={micMode} reading={micReading} thresholdPct={matchThresholdPct} />
               )}
 
               <label className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">

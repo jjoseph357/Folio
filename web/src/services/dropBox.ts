@@ -9,6 +9,29 @@ import { dismissSharedScore, fetchSharedScore, type SharedScoreMeta } from './so
  */
 
 const DROP_KEY = 'folio-drop-key-v1';
+const USED_KEY = 'folio-drop-used-v1';
+let used = false;
+
+/** The shortcut was set up here, or a file has come from it: worth looking for more now and then. */
+export function noteDropBoxUse(): void {
+  if (dropBoxInUse()) return;
+  used = true;
+  try {
+    localStorage.setItem(USED_KEY, '1');
+  } catch {
+    // Remembered until Folio closes
+  }
+}
+
+export function dropBoxInUse(): boolean {
+  if (used) return true;
+  try {
+    used = localStorage.getItem(USED_KEY) === '1';
+  } catch {
+    // Not remembered
+  }
+  return used;
+}
 
 function newKey(): string {
   const bytes = new Uint8Array(18);
