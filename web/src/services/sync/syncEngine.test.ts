@@ -472,6 +472,47 @@ describe('runSync between two devices', () => {
     expect(pc.scores.get('a')?.playlistIds).toEqual([]);
   });
 
+  it('a deleted tag stays deleted, and a new one goes across', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.tags = ['Jazz', 'Recital'];
+    pc.tags = ['Duets'];
+    await ipad.sync(cloud);
+    await pc.sync(cloud);
+    await ipad.sync(cloud);
+    expect([...ipad.tags].sort()).toEqual(['Duets', 'Jazz', 'Recital']);
+
+    ipad.removeTags(['Jazz']);
+    pc.tags.push('Wedding');
+    await ipad.sync(cloud);
+    const got = await pc.sync(cloud);
+    expect(got.changedHere).toBe(true);
+    await ipad.sync(cloud);
+    for (const d of [ipad, pc]) expect([...d.tags].sort()).toEqual(['Duets', 'Recital', 'Wedding']);
+    expect(cloud.manifest!.manifest.tags).toEqual(['Duets', 'Recital', 'Wedding']);
+
+    // Made again on purpose, it is a new tag.
+    pc.tags.push('jazz');
+    await pc.sync(cloud);
+    await ipad.sync(cloud);
+    expect(ipad.tags).toContain('jazz');
+  });
+
+  it('tags are kept when the cloud copy is gone or this device never kept a list', async () => {
+    const { cloud, ipad, pc } = setup();
+    ipad.tags = ['Jazz'];
+    await ipad.sync(cloud);
+    cloud.manifest = null;
+    await ipad.sync(cloud);
+    expect(ipad.tags).toEqual(['Jazz']);
+    expect(cloud.manifest!.manifest.tags).toEqual(['Jazz']);
+    // As an older Folio left it.
+    delete ipad.base.tags;
+    pc.tags = ['Duets'];
+    await pc.sync(cloud);
+    await ipad.sync(cloud);
+    expect([...ipad.tags].sort()).toEqual(['Duets', 'Jazz']);
+  });
+
   it('an interrupted first sync finishes later without losing or doubling anything', async () => {
     const { cloud, ipad, pc } = setup();
     for (let i = 0; i < 40; i++) ipad.add(`s${i}`, `Score ${i}`, [i]);

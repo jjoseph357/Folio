@@ -8,7 +8,7 @@ A sheet music reader that runs in the browser and installs as an app on iPad, ph
 - **Repeats.** A custom page order for repeats, plus tappable D.S., D.C. and Coda jump buttons on the page.
 - **Hands-free turning** with the camera (tilt your head, look left or right, or blink) or the microphone (a passage you play, a spoken phrase, or a loud sound). It all runs on the device.
 - **Markings.** Pen, highlighter and eraser with Apple Pencil pressure and palm rejection, stickers and text. Export to PDF with the markings.
-- **Library.** Favorites, playlists and tags (hold, right-click or tap the pencil to rename one; choose several tags to see the scores that have them all), composer grouping, sorting, accent-insensitive search, duplicate detection, and a metronome with practice notes.
+- **Library.** Favorites, playlists and tags (Edit, beside their rows, adds, renames and deletes them; so does holding or right-clicking one; choose several tags to see the scores that have them all), composer grouping, sorting, accent-insensitive search, duplicate detection, and a metronome with practice notes.
 - **Themes.** Plain light and dark colors, and more than 50 themes with a drawn picture behind the library: skies, seas, landscapes, cities, animals, music and old times. The last opened score, favorites and recent scores have a colored border, in the theme's colors or your own, and each can be switched off.
 - **IMSLP.** Search the public-domain library and import a score in a few taps. On iPad and iPhone, the Share sheet can also send downloads straight to Folio.
 - **Friends.** Share scores with markings intact, and see what friends are playing.

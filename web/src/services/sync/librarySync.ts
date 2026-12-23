@@ -23,7 +23,7 @@ import {
   updateScoreMeta,
 } from '../../storage/db';
 import { openDB, type IDBPDatabase } from 'idb';
-import { getUserTagLibrary, rememberUserTags } from '../../storage/tagLibrary';
+import { getUserTagLibrary, rememberUserTags, removeSavedTag } from '../../storage/tagLibrary';
 import { isCloudConnected, type CloudProvider } from '../cloudStorage';
 import { whenCalm } from '../calm';
 import { inUse } from '../checkIn';
@@ -235,6 +235,7 @@ export const deviceLibrary: LocalStore = {
   addTags: (tags) => {
     rememberUserTags(tags);
   },
+  removeTags: (tags) => tags.forEach(removeSavedTag),
   hash: cachedScoreHash,
 };
 

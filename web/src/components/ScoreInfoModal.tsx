@@ -9,7 +9,7 @@ import {
   METRONOME_MARK_MAX,
   METRONOME_MARK_MIN,
 } from '../services/scoreDetails';
-import { rememberUserTags, removeSavedTag } from '../storage/tagLibrary';
+import { rememberUserTags } from '../storage/tagLibrary';
 import {
   formatFileSize,
   formatPageSize,
@@ -455,30 +455,14 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
                   </span>
                   <div className="flex flex-wrap gap-1.5">
                     {reusable.map((st) => (
-                      <span
+                      <button
                         key={st}
-                        className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] text-[var(--text-muted)]"
+                        type="button"
+                        onClick={() => addTag(st)}
+                        className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                       >
-                        <button
-                          type="button"
-                          onClick={() => addTag(st)}
-                          className="py-0.5 pr-1 pl-2.5 hover:text-[var(--text-primary)]"
-                        >
-                          + {st}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            removeSavedTag(st);
-                            onTagsChanged?.();
-                          }}
-                          title={`Remove "${st}" from tag suggestions`}
-                          aria-label={`Remove ${st} from tag suggestions`}
-                          className="py-0.5 pr-1.5 pl-0.5 opacity-55 hover:text-red-500 hover:opacity-100"
-                        >
-                          <X className="h-2.5 w-2.5" />
-                        </button>
-                      </span>
+                        + {st}
+                      </button>
                     ))}
                   </div>
                 </div>

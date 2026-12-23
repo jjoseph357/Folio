@@ -50,6 +50,7 @@ import { coloringMarks, lastOpenedScoreId, marksOf, openedMarks, shelfMarks } fr
 import { SyncPausedDot } from './LibrarySyncCard';
 import { AnnotatedThumbnail } from './AnnotatedThumbnail';
 import { LabelModal, type LibraryLabel } from './LabelModal';
+import { LabelsModal } from './LabelsModal';
 import { InstallAppBanner } from './InstallAppBanner';
 import { LibraryOverview, type OverviewItem, type OverviewRecent } from './LibraryOverview';
 import { LibraryCoveredContext } from './libraryCover';
@@ -151,6 +152,8 @@ interface LibraryViewProps {
   availableTags: string[];
   onCreatePlaylist: (name: string) => Promise<string>;
   onDeletePlaylist: (id: string) => Promise<void>;
+  /** Keeps a tag no score has yet. */
+  onCreateTag: (name: string) => void;
   /** Returns the playlist's id: another one's when it joined that one. */
   onRenamePlaylist: (id: string, name: string) => string;
   /** Without a new name the tag goes. Returns the name it has now. */
@@ -1053,6 +1056,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   availableTags,
   onCreatePlaylist,
   onDeletePlaylist,
+  onCreateTag,
   onRenamePlaylist,
   onRenameTag,
   onToggleScoreInPlaylist,
@@ -2095,6 +2099,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   // The playlist or tag being renamed. Its chip opens it by its pencil, a right-click or a hold.
   const [editingLabel, setEditingLabel] = useState<LibraryLabel | null>(null);
+  // The window with all of them: which list it shows, and the one its bin was pressed for.
+  const [managing, setManaging] = useState<LibraryLabel['kind'] | null>(null);
+  const [labelToDelete, setLabelToDelete] = useState<LibraryLabel | null>(null);
+  const [managedTags, managedPlaylists] = useMemo((): [LibraryLabel[], LibraryLabel[]] => {
+    if (!managing) return [[], []];
+    const onScores = new Map(allTags.map((t) => [tagKey(t.tag), t.count]));
+    const inPlaylist = new Map<string, number>();
+    for (const s of scores) for (const id of s.playlistIds) inPlaylist.set(id, (inPlaylist.get(id) ?? 0) + 1);
+    return [
+      availableTags.map((name) => ({ kind: 'tag', id: tagKey(name), name, count: onScores.get(tagKey(name)) ?? 0 })),
+      playlists.map(({ id, name }) => ({ kind: 'playlist', id, name, count: inPlaylist.get(id) ?? 0 })),
+    ];
+  }, [managing, allTags, availableTags, playlists, scores]);
   const chipProps = (label: LibraryLabel, choose: () => void) => ({
     ...longPressProps({
       onLongPress: () => setEditingLabel(label),
@@ -2132,6 +2149,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       onRenameTag(label.name, null);
     }
   };
+
+  /** Beside the tags, never scrolled away with them. */
+  const editTags = (
+    <button
+      type="button"
+      onClick={() => setManaging('tag')}
+      title="Add, rename or delete tags and playlists"
+      aria-label="Edit tags and playlists"
+      className={`${LABEL_BUTTON} shrink-0 rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]`}
+    >
+      <Pencil className="h-3 w-3" aria-hidden /> Edit
+    </button>
+  );
 
   const handleAddPlaylist = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2591,8 +2621,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 : { top: 0 }
             }
           >
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
             {/* As tall as the bar, so a finger has all of it to hit a chip (LABEL_BUTTON). */}
-            <div className="-my-2 flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-2 [scrollbar-width:none]">
+            <div className="-my-2 flex min-w-0 items-center gap-1.5 overflow-x-auto py-2 [scrollbar-width:none]">
               <button
                 type="button"
                 onClick={() => setCollection('all')}
@@ -2636,7 +2667,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       type="button"
                       {...chipProps(label, () => setCollection(pl.id))}
                       aria-pressed={active}
-                      title={`Show ${pl.name}. Hold or right-click to rename it.`}
+                      title={`Show ${pl.name}. Hold or right-click to rename or delete it.`}
                       className={`${LABEL_BUTTON} py-1.5 pl-3 ${active ? 'pr-1' : 'pr-3'}`}
                     >
                       <ListMusic className="h-3 w-3" />
@@ -2696,6 +2727,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <Plus className="h-3.5 w-3.5" /> Playlist
                 </button>
               )}
+            </div>
+              {/* After the chips and never scrolled away with them. */}
+              <button
+                type="button"
+                onClick={() => setManaging('playlist')}
+                title="Add, rename or delete playlists and tags"
+                aria-label="Edit playlists and tags"
+                className={`${LABEL_BUTTON} h-8 min-w-9 shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs font-medium hover:bg-[var(--bg-elevated)] sm:px-3 pointer-coarse:after:-inset-x-1`}
+              >
+                <Pencil className="h-3.5 w-3.5" aria-hidden />
+                <span className="hidden sm:inline">Edit</span>
+              </button>
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
@@ -2773,10 +2816,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           />
 
           {allTags.length > 0 ? (
+            <div className="library-part on-scene -mt-4 flex items-center gap-1.5 pointer-coarse:-mt-6 pointer-coarse:-mb-2 pointer-coarse:py-2">
             <div
               role="group"
               aria-label="Filter by tag"
-              className="library-part on-scene -mt-4 flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin] pointer-coarse:-mt-6 pointer-coarse:-mb-2 pointer-coarse:py-2"
+              className="flex min-w-0 items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:thin] pointer-coarse:-my-2 pointer-coarse:py-2"
             >
               <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden />
               {activeTags.map((tag) => (
@@ -2822,8 +2866,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   {...chipProps(tagLabel(tag), () => setSelectedTags((chosen) => [...renameChosen(chosen, tag, null), tag]))}
                   title={
                     activeTags.length > 0
-                      ? `Show only those also tagged ${tag}: ${count}. Hold or right-click to rename it.`
-                      : `Show the ${count} ${count === 1 ? 'score' : 'scores'} tagged ${tag}. Hold or right-click to rename it.`
+                      ? `Show only those also tagged ${tag}: ${count}. Hold or right-click to rename or delete it.`
+                      : `Show the ${count} ${count === 1 ? 'score' : 'scores'} tagged ${tag}. Hold or right-click to rename or delete it.`
                   }
                   className="relative inline-flex max-w-48 shrink-0 touch-manipulation items-center gap-1 rounded-full select-none after:absolute after:inset-x-0 after:-inset-y-3 bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]"
                 >
@@ -2835,13 +2879,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <span className="py-0.5 text-[11px] text-[var(--text-muted)]">No tags on these scores</span>
               )}
             </div>
+              {editTags}
+            </div>
           ) : (
             // No tags yet: say where tags come from instead of hiding the row (iPad and up;
-            // phones keep the room for scores).
+            // phones keep the room for scores, and have the playlists' Edit button).
             filtered.length > 0 && (
               <div className="library-part on-scene -mt-4 hidden items-center gap-1.5 text-[11px] text-[var(--text-muted)] sm:flex">
                 <Tag className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                <span>No tags yet.</span>
+                <span>{availableTags.length > 0 ? 'No score has a tag yet.' : 'No tags yet.'}</span>
                 <button
                   type="button"
                   onClick={() => startSelecting()}
@@ -2849,6 +2895,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 >
                   Select scores to tag them
                 </button>
+                {editTags}
               </div>
             )
           )}
@@ -3271,8 +3318,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         )}
       </dialog>
 
+      {/* Before LabelModal, which opens over it: Back closes the last one in the page. */}
+      <LabelsModal
+        kind={managing}
+        tags={managedTags}
+        playlists={managedPlaylists}
+        onKind={setManaging}
+        onCreate={async (kind, name) => {
+          if (kind === 'tag') onCreateTag(name);
+          else await onCreatePlaylist(name);
+        }}
+        onRename={setEditingLabel}
+        onDelete={setLabelToDelete}
+        onClose={() => setManaging(null)}
+      />
       <LabelModal
-        label={editingLabel}
+        label={editingLabel ?? labelToDelete}
+        toDelete={!editingLabel && labelToDelete !== null}
         all={
           editingLabel?.kind === 'playlist'
             ? playlists
@@ -3280,7 +3342,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         }
         onRename={renameLabel}
         onDelete={deleteLabel}
-        onClose={() => setEditingLabel(null)}
+        onClose={() => {
+          setEditingLabel(null);
+          setLabelToDelete(null);
+        }}
       />
 
       {/* Drag & drop overlay */}

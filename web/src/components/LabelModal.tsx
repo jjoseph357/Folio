@@ -11,6 +11,8 @@ export interface LibraryLabel {
 
 interface LabelModalProps {
   label: LibraryLabel | null;
+  /** Asks to delete it straight away, without the name to change first. */
+  toDelete?: boolean;
   /** Every label of the same kind: a name already in use joins the two. */
   all: readonly { id: string; name: string }[];
   onRename: (label: LibraryLabel, name: string) => void;
@@ -23,11 +25,11 @@ const BUTTON =
   'inline-flex min-h-10 items-center justify-center rounded-full px-4 text-xs font-semibold disabled:opacity-40 pointer-coarse:min-h-11';
 
 /** Renames or deletes one playlist or tag. */
-export const LabelModal: React.FC<LabelModalProps> = ({ label, all, onRename, onDelete, onClose }) => {
+export const LabelModal: React.FC<LabelModalProps> = ({ label, toDelete = false, all, onRename, onDelete, onClose }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [name, setName] = useState('');
-  const [deleting, setDeleting] = useState(false);
+  const [asked, setAsked] = useState(false);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -37,11 +39,12 @@ export const LabelModal: React.FC<LabelModalProps> = ({ label, all, onRename, on
       return;
     }
     setName(label.name);
-    setDeleting(false);
+    setAsked(false);
     if (!dialog.open) dialog.showModal();
     requestAnimationFrame(() => inputRef.current?.select());
   }, [label]);
 
+  const deleting = toDelete || asked;
   const typed = name.trim().replace(/\s+/g, ' ');
   const key = typed.toLowerCase();
   const joins = label ? all.find((o) => o.id !== label.id && o.name.trim().toLowerCase() === key) : undefined;
@@ -69,7 +72,7 @@ export const LabelModal: React.FC<LabelModalProps> = ({ label, all, onRename, on
           <div className="flex items-center gap-2">
             <Icon className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden />
             <h1 id="label-modal-title" className="min-w-0 flex-1 text-sm font-semibold">
-              Rename {kind === 'tag' ? 'Tag' : 'Playlist'}
+              {deleting ? 'Delete' : 'Rename or Delete'} {kind === 'tag' ? 'Tag' : 'Playlist'}
             </h1>
             <button
               type="button"
@@ -82,33 +85,43 @@ export const LabelModal: React.FC<LabelModalProps> = ({ label, all, onRename, on
             </button>
           </div>
 
-          <input
-            ref={inputRef}
-            type="text"
-            autoFocus
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            maxLength={kind === 'tag' ? 40 : 60}
-            aria-label={kind === 'tag' ? 'Tag name' : 'Playlist name'}
-            aria-describedby="label-modal-note"
-            enterKeyHint="done"
-            autoComplete="off"
-            className="min-h-11 rounded-xl bg-[var(--bg-elevated)] px-3 text-base outline-none focus:ring-2 focus:ring-[var(--accent)] sm:text-sm"
-          />
-          <p id="label-modal-note" aria-live="polite" className="text-xs text-[var(--text-muted)]">
-            {joins
-              ? `You already have “${joins.name}”. The two become one.`
-              : kind === 'tag'
-                ? `Changes on ${scoresIn(label.count)}.`
-                : `${scoresIn(label.count)} in it.`}
-          </p>
+          {!deleting && (
+            <>
+              <input
+                ref={inputRef}
+                type="text"
+                autoFocus
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                maxLength={kind === 'tag' ? 40 : 60}
+                aria-label={kind === 'tag' ? 'Tag name' : 'Playlist name'}
+                aria-describedby="label-modal-note"
+                enterKeyHint="done"
+                autoComplete="off"
+                className="min-h-11 rounded-xl bg-[var(--bg-elevated)] px-3 text-base outline-none focus:ring-2 focus:ring-[var(--accent)] sm:text-sm"
+              />
+              <p id="label-modal-note" aria-live="polite" className="text-xs text-[var(--text-muted)]">
+                {joins
+                  ? `You already have “${joins.name}”. The two become one.`
+                  : label.count === 0
+                    ? kind === 'tag'
+                      ? 'No score has it.'
+                      : 'No scores in it.'
+                    : kind === 'tag'
+                      ? `Changes on ${scoresIn(label.count)}.`
+                      : `${scoresIn(label.count)} in it.`}
+              </p>
+            </>
+          )}
 
           {deleting ? (
             <div role="group" aria-label="Delete?" className="flex flex-wrap items-center justify-end gap-2">
-              <p className="min-w-0 flex-1 basis-full text-xs">
-                Delete “{label.name}”? {label.count > 0 && 'The scores stay in your library.'}
+              <p className="min-w-0 flex-1 basis-full pb-1 text-sm">
+                Delete “{label.name}”?{' '}
+                {label.count > 0 &&
+                  `${kind === 'tag' ? `It comes off ${scoresIn(label.count)}.` : `It has ${scoresIn(label.count)}.`} The scores stay in your library.`}
               </p>
-              <button type="button" autoFocus onClick={() => setDeleting(false)} className={`${BUTTON} hover:bg-[var(--bg-elevated)]`}>
+              <button type="button" autoFocus onClick={toDelete ? onClose : () => setAsked(false)} className={`${BUTTON} hover:bg-[var(--bg-elevated)]`}>
                 Keep It
               </button>
               <button
@@ -126,7 +139,7 @@ export const LabelModal: React.FC<LabelModalProps> = ({ label, all, onRename, on
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setDeleting(true)}
+                onClick={() => setAsked(true)}
                 className={`${BUTTON} mr-auto -ml-2 px-3 text-[light-dark(#b91c1c,#f87171)] hover:bg-[var(--bg-elevated)]`}
               >
                 Delete…

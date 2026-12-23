@@ -71,6 +71,9 @@ export class Device implements LocalStore {
   addTags(tags: string[]) {
     this.tags.push(...tags);
   }
+  removeTags(tags: string[]) {
+    this.tags = this.tags.filter((t) => !tags.includes(t));
+  }
 
   /** Imports a score as the app would (stamped now). */
   add(id: string, title: string, pdf: number[], extra: Partial<ScoreRecord> = {}, at = 1000) {

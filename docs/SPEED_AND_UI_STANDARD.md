@@ -23,7 +23,7 @@ A frame is 16.7 ms on a 60 Hz screen and 8.3 ms on the iPad's 120 Hz screen. "Lo
 | First turn after opening a heavy score | the new page | ≤ 100 ms | 3–263 ms (still being improved) |
 | Typing in search, filters, sort | results, next frame | ≤ 50 ms | 100 scores: 5–35 ms; 1,500: 8–31 ms / 33–128 ms |
 | Tap a tag to filter by it, alone or with others | the scores that have them all, next frame | ≤ 50 ms | 9–21 ms / 48–75 ms (was 13–21 / 53–109) |
-| Opening a menu, window or panel | the window, next frame | ≤ 50 ms | Themes, the largest: 40 ms / 270–290 ms |
+| Opening a menu, window or panel | the window, next frame | ≤ 50 ms | Themes, the largest: 40 ms / 270–290 ms; Tags & Playlists with 40 tags: 17–19 ms / about 90 ms |
 | Anything that takes longer (an import, a first sharp draw of a score never opened, a sync) | feedback within 100 ms: the item, a placeholder or progress | progress shown if over 1 s | |
 
 When numbers are noisy, measure at least twice. If the runs still disagree, take turns between the old and the new build in one session: a difference between two separate runs is often just the computer being busier. When a measure gets worse, find out why before going on.
@@ -142,6 +142,8 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 
 **Easy to hit and to understand.**
 - Everything in a list can be reached by scrolling down. Don't hide items off to the side.
+- Nothing can be done only by holding or right-clicking: those are shortcuts to something with a visible button. Tags and playlists have **Edit** beside their rows (`LabelsModal.tsx`), which stays put while the chips scroll.
+- A window with several lists or a search keeps one height, so its buttons don't move under a finger.
 - Touch targets are at least 44 × 44 pt, with space between neighbours. Page-turn zones split the screen half and half.
 - Every icon-only button has an `aria-label` and a tooltip (`title`) that says what it does.
 - Feedback comes within 100 ms: a button looks pressed, the change shows, or progress appears.
@@ -196,7 +198,7 @@ Reader behaviour that can be tested in Chrome gets a Playwright test in `web/e2e
 
 Fix these when you are working nearby.
 
-- At 4× slower CPU, the Themes window takes 270–290 ms to open over a library of 100 scores (205 ms before it had pictures).
+- At 4× slower CPU, the Themes window takes 270–290 ms to open over a library of 100 scores (205 ms before it had pictures), and Tags & Playlists about 90 ms (worst 144).
 - New animations don't yet check `prefers-reduced-motion`.
 - The first turn after opening a heavy score that was never opened before can take up to about 260 ms while workers start.
 - A score opened before its first pages are saved is still drawn from scratch: when it is opened within moments of arriving, or in the first minutes after a restore or a big sync, before the library has been prepared. That takes 0.1–1.4 s, and 1–5 s for heavy scans, inside PDF.js's inline-image painting (`paintInlineImageXObject`).

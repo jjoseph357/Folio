@@ -38,6 +38,8 @@ export interface LocalStore {
   deletePlaylist(id: string): Promise<void>;
   getTags(): string[];
   addTags(tags: string[]): void;
+  /** Forgets these names. Scores that still carry one keep it. */
+  removeTags(tags: string[]): void;
   /** scoreHash, possibly remembered between syncs (optional). */
   hash?(score: ScoreRecord): string;
 }
@@ -186,7 +188,7 @@ export async function runSync(
     // Saved by a sync that didn't finish saving the base: not the version the base names.
     return doc && scoreHash(doc) === h ? doc : null;
   };
-  let tagsToSend: string[] | null = null;
+  let tagsToSend: { add: string[]; remove: Set<string> } | null = null;
   let manifestMissing = read === null;
 
   // One flush at a time, each on a snapshot: workers keep adding entries meanwhile, and
@@ -209,7 +211,7 @@ export async function runSync(
             v: MANIFEST_VERSION,
             scores: { ...manifest.scores, ...scoresNow },
             playlists: { ...manifest.playlists, ...playlistsNow },
-            tags: tagsNow ? unionTags(manifest.tags, tagsNow) : manifest.tags,
+            tags: tagsNow ? changeTags(manifest.tags, tagsNow) : manifest.tags,
           };
           try {
             rev = await transport.writeManifest(merged, rev);
@@ -219,7 +221,8 @@ export async function runSync(
             if (!(err instanceof SyncConflictError) || attempt >= 4) throw err;
             othersWrote = true;
             const fresh = await transport.readManifest();
-            manifest = fresh?.manifest ?? emptyManifest();
+            // With no copy there at all, every name goes up, not only the new ones.
+            manifest = fresh?.manifest ?? { ...emptyManifest(), tags: localTags };
             rev = fresh?.rev ?? null;
           }
         }
@@ -301,17 +304,23 @@ export async function runSync(
     }
   }
 
-  // ── Tags: everything from both sides. ──
+  // ── Tags: a name both sides had last time and one side lacks now was deleted there; any
+  // other is new. With no last time, or no cloud copy, everything from both sides is kept. ──
+  const keyOf = (t: string) => t.trim().toLowerCase();
   const localTags = store.getTags();
-  const localKeys = new Set(localTags.map((t) => t.toLowerCase()));
-  const remoteKeys = new Set(manifest.tags.map((t) => t.toLowerCase()));
-  const newHere = manifest.tags.filter((t) => !localKeys.has(t.toLowerCase()));
-  if (newHere.length > 0) {
-    store.addTags(newHere);
-    result.changedHere = true;
-  }
-  const newThere = localTags.filter((t) => !remoteKeys.has(t.toLowerCase()));
-  if (newThere.length > 0) tagsToSend = newThere;
+  const localKeys = new Set(localTags.map(keyOf));
+  const remoteKeys = new Set(manifest.tags.map(keyOf));
+  const hadBoth = new Set(read ? base.tags : []);
+  const newHere = manifest.tags.filter((t) => !localKeys.has(keyOf(t)) && !hadBoth.has(keyOf(t)));
+  const goneThere = localTags.filter((t) => !remoteKeys.has(keyOf(t)) && hadBoth.has(keyOf(t)));
+  if (newHere.length > 0) store.addTags(newHere);
+  if (goneThere.length > 0) store.removeTags(goneThere);
+  if (newHere.length > 0 || goneThere.length > 0) result.changedHere = true;
+  const add = localTags.filter((t) => !remoteKeys.has(keyOf(t)) && !hadBoth.has(keyOf(t)));
+  const remove = new Set([...remoteKeys].filter((k) => !localKeys.has(k) && hadBoth.has(k)));
+  if (add.length > 0 || remove.size > 0) tagsToSend = { add, remove };
+  const tagsBoth = [...new Set([...localTags.filter((t) => !goneThere.includes(t)), ...newHere].map(keyOf))];
+  pendingBase.push(() => (base.tags = tagsBoth));
 
   // ── Scores ──
   let scores = await store.listScores();
@@ -559,9 +568,9 @@ function rank(action: string): number {
   return action === 'pull' ? 0 : action === 'pull-delete' ? 1 : action === 'push-delete' ? 2 : 3;
 }
 
-function unionTags(a: string[], b: string[]): string[] {
+function changeTags(tags: string[], { add, remove }: { add: string[]; remove: Set<string> }): string[] {
   const seen = new Map<string, string>();
-  for (const t of [...a, ...b]) {
+  for (const t of [...tags.filter((t) => !remove.has(t.trim().toLowerCase())), ...add]) {
     const clean = t.trim();
     if (clean && !seen.has(clean.toLowerCase())) seen.set(clean.toLowerCase(), clean);
   }

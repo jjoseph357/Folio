@@ -60,6 +60,8 @@ export interface ScoreFile {
 export interface SyncBase {
   scores: Record<string, string>;
   playlists: Record<string, string>;
+  /** The tag names both sides had, in small letters. Missing until a sync has kept them. */
+  tags?: string[];
 }
 
 /**

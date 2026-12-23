@@ -523,7 +523,12 @@ export const App: React.FC = () => {
     setPlaylists(updatedPlaylists);
   }, []);
 
-  useStartLibrarySync(ready, refreshLibrary);
+  const refreshAfterSync = useCallback(() => {
+    // Tag names live outside the scores, so they may have changed alone.
+    bumpTags();
+    return refreshLibrary();
+  }, [bumpTags, refreshLibrary]);
+  useStartLibrarySync(ready, refreshAfterSync);
 
   // Background idle pre-warming of the top 2 most-recent scores' EXACT last-viewed pages
   useEffect(() => {
@@ -1118,6 +1123,14 @@ export const App: React.FC = () => {
     [handleDeletePlaylist, showToast, updateScores],
   );
 
+  const handleCreateTag = useCallback(
+    (name: string) => {
+      rememberUserTags([name]);
+      bumpTags();
+    },
+    [bumpTags],
+  );
+
   /** Renames a tag on every score, or takes it off them all (no new name). Returns its spelling. */
   const handleRenameTag = useCallback(
     (tag: string, newName: string | null): string | null => {
@@ -1680,6 +1693,7 @@ export const App: React.FC = () => {
           availableTags={availableTags}
           onCreatePlaylist={handleCreatePlaylist}
           onDeletePlaylist={handleDeletePlaylist}
+          onCreateTag={handleCreateTag}
           onRenamePlaylist={handleRenamePlaylist}
           onRenameTag={handleRenameTag}
           onToggleScoreInPlaylist={handleToggleScoreInPlaylist}

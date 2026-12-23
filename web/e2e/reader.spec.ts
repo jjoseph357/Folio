@@ -1343,7 +1343,7 @@ test.describe('playlists and tags', () => {
     await give('Playlist', 'Weddings', 3);
 
     const tags = page.getByRole('group', { name: 'Filter by tag' });
-    const dialog = page.getByRole('dialog', { name: /^Rename/ });
+    const dialog = page.getByRole('dialog', { name: /^(Rename or )?Delete/ });
     const rename = async (to: string) => {
       await dialog.getByRole('textbox').fill(to);
       await page.keyboard.press('Enter');
@@ -1448,6 +1448,71 @@ test.describe('playlists and tags', () => {
     await expect(tags).toContainText('No tags on these scores');
   });
 
+  test('one window adds, renames and deletes tags and playlists', async ({ page }) => {
+    await importAndOpen(page, 1);
+    await page.locator('[aria-label="Back to Library"]').click();
+    const cards = page.locator('article[data-score-id]');
+    const all = page.getByRole('dialog', { name: 'Tags & Playlists' });
+    const one = page.getByRole('dialog', { name: /^(Rename or )?Delete/ });
+    const add = async (kind: 'tag' | 'playlist', name: string) => {
+      await all.getByRole('textbox', { name: `New ${kind}` }).fill(name);
+      await page.keyboard.press('Enter');
+      await expect(all.getByRole('button', { name: `Rename the ${kind} ${name}, 0 scores` })).toBeVisible();
+    };
+
+    // Tags no score has yet: the row in the library doesn't offer them, the window does.
+    await page.getByRole('button', { name: 'Edit tags and playlists' }).click();
+    await expect(all.getByRole('button', { name: 'Tags (0)' })).toHaveAttribute('aria-pressed', 'true');
+    await add('tag', 'Recital');
+    await add('tag', 'Jazz');
+    await all.getByRole('textbox').fill('jazz');
+    await expect(all).toContainText('You already have “Jazz”.');
+    await expect(all.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
+    await all.getByRole('textbox').fill('');
+    await all.getByRole('button', { name: /^Rename the tag Jazz/ }).click();
+    await one.getByRole('textbox').fill('Swing');
+    await page.keyboard.press('Enter');
+    await expect(one).toBeHidden();
+    await expect(all.getByRole('button', { name: /^Rename the tag/ })).toHaveText(['RecitalNo scores', 'SwingNo scores']);
+
+    // The bin asks first. Esc closes only the question, and the keyboard is never lost.
+    await all.getByRole('button', { name: 'Delete the tag Swing' }).click();
+    await expect(one).toContainText('Delete “Swing”?');
+    await expect(one.getByRole('textbox')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(one).toBeHidden();
+    await expect(all.getByRole('button', { name: 'Delete the tag Swing' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await one.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(all.getByRole('button', { name: /^Rename the tag/ })).toHaveCount(1);
+    await expect(all.getByRole('button', { name: 'Tags (1)' })).toBeFocused();
+
+    await all.getByRole('button', { name: 'Playlists (0)' }).click();
+    await add('playlist', 'Sunday');
+    await page.keyboard.press('Escape');
+    await expect(all).toBeHidden();
+    await expect(page.getByRole('button', { name: /^Sunday \(0\)/ })).toBeVisible();
+
+    // Deleting a tag takes it off its scores, and they stay.
+    await page.getByRole('button', { name: 'Select scores', exact: true }).click();
+    await cards.first().getByRole('button', { name: /^Select / }).first().click();
+    await page.getByRole('button', { name: /^Tag/ }).last().click();
+    await page.getByRole('textbox', { name: 'Tag name' }).fill('Recital');
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: 'Done selecting' }).first().click();
+    await expect.poll(async () => (await saved(page)).tags).toEqual([['Recital']]);
+    await page.getByRole('button', { name: 'Edit playlists and tags' }).click();
+    await expect(all.getByRole('button', { name: 'Playlists (1)' })).toHaveAttribute('aria-pressed', 'true');
+    await all.getByRole('button', { name: 'Tags (1)' }).click();
+    await expect(all.getByRole('button', { name: 'Rename the tag Recital, 1 score' })).toBeVisible();
+    await all.getByRole('button', { name: 'Delete the tag Recital' }).click();
+    await expect(one).toContainText('It comes off 1 score. The scores stay in your library.');
+    await one.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect.poll(async () => (await saved(page)).tags).toEqual([[]]);
+    await page.keyboard.press('Escape');
+    await expect(cards).toHaveCount(1);
+  });
+
   test('holding a chip with a finger opens it, without choosing it', async ({ page }) => {
     await importAndOpen(page, 1);
     await page.locator('[aria-label="Back to Library"]').click();
@@ -1459,7 +1524,7 @@ test.describe('playlists and tags', () => {
     const cdp = await page.context().newCDPSession(page);
     const at = [{ x: box.x + 20, y: box.y + box.height / 2 }];
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at });
-    await expect(page.getByRole('dialog', { name: 'Rename Playlist' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Rename or Delete Playlist' })).toBeVisible();
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await page.keyboard.press('Escape');
     await expect(chip).toHaveAttribute('aria-pressed', 'false');
