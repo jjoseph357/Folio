@@ -179,9 +179,9 @@ export const THEMES: ThemeDefinition[] = [
       textMuted: '#8e93a0',
       accent: '#eab308',
       accentFg: '#09090b',
-      favorite: '#e08859',
-      recent: '#9f8237',
-      lastOpened: '#aac060',
+      favorite: '#f0657f',
+      recent: '#7c88a6',
+      lastOpened: '#7cc7f2',
     },
   },
   {
