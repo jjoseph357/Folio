@@ -41,7 +41,7 @@ These are the reasons for the numbers above. Don't undo one without measuring th
 - Pages are drawn in background workers (`engine/pageDrawPool.ts`, `engine/pageDrawWorker.ts`). There are up to min(4, cores − 1) of them, each with its own PDF.js reader, and they draw to an `OffscreenCanvas`. The main thread only places the finished bitmap. The main-thread path in `pdfRenderer.ts` is only a fallback for browsers without `OffscreenCanvas` (Safari before 16.4).
 - Encoding (saved pages, library thumbnails, exports) also happens in workers, never during a gesture. Pictures are saved as JPEG: on a scanned page it took 28 ms to write and 14 ms to read, against 338 and 45 ms as WebP, for a file 1.7 times as large. (Safari can't write WebP, so an iPad always had JPEG.)
 - Rust/WebAssembly (`crates/folio-core`) handles spreads, repeat order, ink smoothing and PDF building.
-- Avoid reading pixels back from the GPU (`getImageData`, `toBlob` on a GPU canvas). Workers use `isOffscreenCanvasSupported: false` in PDF.js for this reason.
+- Avoid reading pixels back from the GPU (`getImageData`, `toBlob` on a GPU canvas). The one exception is the look at kept pictures on returning (below). Workers use `isOffscreenCanvasSupported: false` in PDF.js for this reason.
 
 **Importing never freezes the app.**
 - A new score's page count, cover and first pages come from the drawing workers (`inspectInWorkers` in `pdfRenderer.ts`), and pictures that must be redrawn are redrawn there too.
@@ -50,6 +50,12 @@ These are the reasons for the numbers above. Don't undo one without measuring th
 **Every size and kind.**
 - Folio must work as well with 1,500 scores as with one, and with a 2,000-page book, a 600 dpi scan or a phone photo as with a one-page PDF. `web/perf/stress.mjs` checks this with made-up files from `web/perf/make-library.py`. Run it for changes to the library, importing or drawing.
 - Never let a page wait for a later event to be shown. A picture can arrive between a render and its effects: put it up when you find it (see the drawing effect in `PageCanvas.tsx`). A score that opens blank is the worst thing Folio can do.
+
+**A picture can empty itself.** While an iPad is off or another app is in front, iPadOS can empty every picture and canvas Folio holds on the graphics chip. They keep their size, draw nothing, and nobody is told. Pages came back white, and stayed white after a restart, because the empty pictures had been saved. `engine/pictureCheck.ts` deals with it, and `web/e2e/returning.spec.ts` checks it.
+- Whatever keeps a picture or a canvas for longer than a moment registers it with `watchPictures()`. On every return all of them are looked at in one small read (about 2 ms; the first time 13 ms, or 46 ms at 4× slower CPU), and the empty ones are drawn again.
+- Never save a picture without knowing that something is on it. The worker that encodes it says so (`empty`). An empty one is kept only if the page itself, drawn afresh, has nothing on it.
+- A saved picture without the `checked` mark is from an older version. If its file is too small to hold music, look at it before showing it.
+- When a page's picture is dropped, also drop whatever says the page is done (`diskCheckedPages`), or it is never drawn again.
 
 **Show something now, sharpen later.**
 - Every score keeps its opening pages saved (memory, then disk). Opening shows them in the first frame, and sharp pages replace them when they arrive. Never show a blank page when a saved picture exists.
@@ -224,4 +230,5 @@ Fix these when you are working nearby.
 - At 4× slower CPU, opening two pages side by side takes 110–129 ms, a little over the limit. It took 108–114 ms before the pages were drawn finer, which is within the spread between runs.
 - At 4× slower CPU, going back to the library has one main-thread task of about 80 ms, about 20 ms at full speed. It was there before the saving order changed.
 - Turning pages by sound was tested with made-up piano music, quiet, noisy, faster, slower and uneven, into a stand-in microphone. A real iPad and a real instrument haven't been tried. When a page's ending comes earlier on the same page, Folio says it may turn early.
+- Pictures emptied while an iPad is off are only imitated in the tests (Chrome keeps its own). A real iPad left off for hours hasn't been tried.
 - Apple Pencil, Safari and the feel on a real iPad can't be tested automatically. Check them by hand.

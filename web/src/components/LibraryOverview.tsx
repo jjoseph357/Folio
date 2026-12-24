@@ -1,5 +1,6 @@
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LibraryCoveredContext } from './libraryCover';
+import { watchPictures } from '../engine/pictureCheck';
 import { loadThumbnail } from '../storage/db';
 import { coloringMarks, MARK_LABEL, MARK_VAR, type ScoreMark } from '../services/scoreMarks';
 
@@ -306,6 +307,22 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     });
   }, []);
   useEffect(() => () => cancelAnimationFrame(pictureFrameRef.current), []);
+  // iPadOS can empty the map and its pictures while Folio is behind another app
+  // (engine/pictureCheck.ts). A few of the pictures speak for all of them.
+  useEffect(
+    () =>
+      watchPictures({
+        held: () => {
+          const some = [...tilePictures.values()].flatMap((p) => p?.image ?? []).slice(0, 8);
+          return canvasRef.current ? [canvasRef.current, ...some] : some;
+        },
+        lost: (empty) => {
+          if ([...tilePictures.values()].some((p) => p && empty.has(p.image))) tilePictures.clear();
+          pictureArrived();
+        },
+      }),
+    [pictureArrived],
+  );
 
   const gridTile = layout?.tiles.find((t) => !t.recent);
   const showThumbs = thumbsReady && !!gridTile && gridTile.h >= 12 && gridTile.w >= 9;

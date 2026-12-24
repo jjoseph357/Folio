@@ -5,6 +5,7 @@
  * frame, a tap or a page turn, and several workers draw pages side by side at once.
  * The finished picture goes back as an ImageBitmap, handed over without a copy.
  */
+import { isOneColor, isSmallForPicture } from './pictureCheck';
 import { computeFitCssWidth, readerPicture } from './pixelSize';
 
 type PdfjsModule = typeof import('pdfjs-dist');
@@ -21,6 +22,7 @@ export type ToDrawWorker =
   | { t: 'draw'; req: number; doc: string; page: number; size: DrawSize }
   | { t: 'encode'; req: number; bitmap: ImageBitmap; type: string; quality: number }
   | { t: 'picture'; req: number; file: Blob; maxPixels: number }
+  | { t: 'isEmpty'; req: number; doc: string; page: number }
   | { t: 'cancel'; req: number }
   | { t: 'close'; doc: string };
 
@@ -38,7 +40,9 @@ export type FromDrawWorker =
       drawnWidth: number;
       aspectRatio: number;
     }
-  | { t: 'encoded'; req: number; blob: Blob | null }
+  /** `empty`: nothing at all is on the picture. */
+  | { t: 'encoded'; req: number; blob: Blob | null; empty: boolean }
+  | { t: 'looked'; req: number; empty: boolean }
   | { t: 'failed'; req: number; cancelled: boolean; message: string };
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -210,12 +214,40 @@ async function encode(req: number, bitmap: ImageBitmap, type: string, quality: n
     ctx.drawImage(bitmap, 0, 0);
     bitmap.close();
     const blob = await canvas.convertToBlob({ type, quality });
+    // The file's size says it for nearly every page; only the few others are looked through.
+    const empty =
+      isSmallForPicture(blob.size, canvas.width * canvas.height) &&
+      isOneColor(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
     canvas.width = 0;
     canvas.height = 0;
-    post({ t: 'encoded', req, blob });
+    post({ t: 'encoded', req, blob, empty });
   } catch {
     bitmap.close();
-    post({ t: 'encoded', req, blob: null });
+    post({ t: 'encoded', req, blob: null, empty: false });
+  }
+}
+
+/**
+ * Whether a page really has nothing on it, for when its picture hasn't. Drawn small and in
+ * ordinary memory, which can't be emptied like the graphics chip's.
+ */
+async function isPageEmpty(docId: string, pageNumber: number): Promise<boolean> {
+  const page = await (await docs.get(docId))!.getPage(pageNumber);
+  try {
+    const base = page.getViewport({ scale: 1 });
+    const vp = page.getViewport({ scale: Math.min(400 / base.width, 2000 / base.height) });
+    const canvas = new OffscreenCanvas(Math.max(1, Math.round(vp.width)), Math.max(1, Math.round(vp.height)));
+    const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })!;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({
+      canvas: canvas as unknown as HTMLCanvasElement,
+      canvasContext: ctx as unknown as CanvasRenderingContext2D,
+      viewport: vp,
+    }).promise;
+    return isOneColor(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
+  } finally {
+    page.cleanup();
   }
 }
 
@@ -235,9 +267,9 @@ async function pictureToJpeg(req: number, file: Blob, maxPixels: number): Promis
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(picture, 0, 0, canvas.width, canvas.height);
     picture.close();
-    post({ t: 'encoded', req, blob: await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.92 }) });
+    post({ t: 'encoded', req, blob: await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.92 }), empty: false });
   } catch {
-    post({ t: 'encoded', req, blob: null });
+    post({ t: 'encoded', req, blob: null, empty: false });
   }
 }
 
@@ -291,6 +323,11 @@ scope.onmessage = (event: MessageEvent<ToDrawWorker>) => {
       return;
     case 'picture':
       void pictureToJpeg(msg.req, msg.file, msg.maxPixels);
+      return;
+    case 'isEmpty':
+      isPageEmpty(msg.doc, msg.page)
+        .catch(() => false)
+        .then((empty) => post({ t: 'looked', req: msg.req, empty }));
       return;
     case 'cancel':
       if (!live.has(msg.req)) return;

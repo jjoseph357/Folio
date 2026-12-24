@@ -11,15 +11,26 @@ import {
   configurePageDrawing,
   drawInWorker,
   encodeInWorker,
+  isPageEmpty,
   maxDrawWorkers,
   openInWorkers,
   pageDrawingInWorkers,
+  replaceDrawWorkers,
   warmDrawWorkers,
   type DrawHandle,
   type DrawnPicture,
   type DrawPriority,
+  type EncodedPicture,
 } from './pageDrawPool';
 import { loadPdfjs } from './pdfjs';
+import {
+  checkPictures,
+  findEmpty,
+  isSmallForPicture,
+  returnCount,
+  watchPictures,
+  type Picture,
+} from './pictureCheck';
 import {
   computeClampedPixelSize,
   computeFitCssWidth,
@@ -65,7 +76,9 @@ function renderCancelled(): Error {
   return err;
 }
 
+/** Null for a canvas with nothing on it: what was drawn there may be lost (pictureCheck.ts). */
 function canvasToBlobAsync(canvas: HTMLCanvasElement, quality = 0.88): Promise<Blob | null> {
+  if (findEmpty([canvas])?.has(canvas)) return Promise.resolve(null);
   return new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob), PICTURE_TYPE, quality);
   });
@@ -156,10 +169,11 @@ async function inspectInWorkers(
       encodeInWorker(page.bitmap, type, 0.95),
       encodeInWorker(small, type, 0.88),
     ]);
-    const about = { key: `${scoreId}:${pageNumber}`, scoreId, pageNumber, updatedAt: Date.now() };
-    if (full) putCachedPageRecord({ ...about, width, height, aspectRatio, blob: full }).catch(() => undefined);
-    if (thumb) putThumbRecord({ ...about, pxWidth, blob: thumb }).catch(() => undefined);
-    return thumb;
+    if ((full?.empty || thumb?.empty) && !(await isPageEmpty(doc, pageNumber))) throw new Error('Picture lost');
+    const about = { key: `${scoreId}:${pageNumber}`, scoreId, pageNumber, updatedAt: Date.now(), checked: true };
+    if (full) putCachedPageRecord({ ...about, width, height, aspectRatio, blob: full.blob }).catch(() => undefined);
+    if (thumb) putThumbRecord({ ...about, pxWidth, blob: thumb.blob }).catch(() => undefined);
+    return thumb && thumb.blob;
   };
   try {
     const pageCount = await openInWorkers(doc, pdfBytes, 2);
@@ -235,6 +249,7 @@ export async function inspectAndThumbnailPdf(
             aspectRatio: aspect1,
             blob: page1Blob,
             updatedAt: Date.now(),
+            checked: true,
           }).catch(() => undefined);
         }
 
@@ -259,6 +274,7 @@ export async function inspectAndThumbnailPdf(
               pxWidth: tCanvas.width,
               blob: thumb1Blob,
               updatedAt: Date.now(),
+              checked: true,
             }).catch(() => undefined);
           }
           tCanvas.width = 0;
@@ -298,6 +314,7 @@ export async function inspectAndThumbnailPdf(
               aspectRatio: aspect2,
               blob: page2Blob,
               updatedAt: Date.now(),
+              checked: true,
             }).catch(() => undefined);
           }
           const t2 = document.createElement('canvas');
@@ -319,6 +336,7 @@ export async function inspectAndThumbnailPdf(
                 pxWidth: t2.width,
                 blob: thumb2Blob,
                 updatedAt: Date.now(),
+                checked: true,
               }).catch(() => undefined);
             }
             t2.width = 0;
@@ -336,6 +354,18 @@ export async function inspectAndThumbnailPdf(
     return { pageCount, thumbnailDataUrl };
   } finally {
     await doc.destroy();
+  }
+}
+
+/** Whether nothing is on a saved picture. */
+async function isEmptyFile(blob: Blob): Promise<boolean> {
+  try {
+    const bitmap = await createImageBitmap(blob);
+    const empty = findEmpty([bitmap])?.has(bitmap) ?? false;
+    bitmap.close();
+    return empty;
+  } catch {
+    return true;
   }
 }
 
@@ -404,9 +434,50 @@ export class PdfRenderEngine {
    * every page the reader wants.
    */
   background = false;
+  /** Pages of the file with nothing on them: their empty pictures are right. */
+  private emptyPages = new Set<number>();
+  /** Told when pictures in memory were lost, so the pages ahead are drawn again. */
+  onPicturesLost: (() => void) | null = null;
+  private stopWatching: () => void;
 
   constructor(scoreId: string | null = null) {
     this.scoreId = scoreId;
+    this.stopWatching = watchPictures({
+      held: () =>
+        [...this.cache.values()]
+          .filter((e) => !this.emptyPages.has(e.pageNumber) && !this.isClosedBitmap(e.rendered.bitmap))
+          .map((e) => e.rendered.bitmap),
+      lost: (empty) => this.dropLost(empty),
+    });
+  }
+
+  /** Lets go of pictures that have been emptied: their pages come from disk, or are drawn again. */
+  private dropLost(empty: ReadonlySet<Picture>): void {
+    for (const entry of [...this.cache.values()]) {
+      if (!empty.has(entry.rendered.bitmap)) continue;
+      this.cache.delete(entry.key);
+      this.disposeBitmap(entry.rendered.bitmap);
+      this.diskCheckedPages.delete(entry.pageNumber);
+    }
+    replaceDrawWorkers();
+    this.onPicturesLost?.();
+  }
+
+  /** Whether the page itself has nothing on it, so an empty picture of it is right. */
+  private async isPageEmpty(pageNumber: number): Promise<boolean> {
+    if (this.emptyPages.has(pageNumber)) return true;
+    if (this.destroyed || this.workerPages === 0) return false;
+    const empty = await isPageEmpty(this.docKey, pageNumber);
+    if (empty) this.emptyPages.add(pageNumber);
+    return empty;
+  }
+
+  /** An encoded picture's file, or null if it is empty and its page isn't: never keep those. */
+  private async realPicture(pageNumber: number, made: EncodedPicture | null): Promise<Blob | null> {
+    if (!made) return null;
+    if (!made.empty || (await this.isPageEmpty(pageNumber))) return made.blob;
+    checkPictures();
+    return null;
   }
 
   get isLoaded(): boolean {
@@ -588,7 +659,9 @@ export class PdfRenderEngine {
           }
         }
 
-        if (this.destroyed) {
+        // Saved white by an older version (see pictureCheck.ts): drawn and saved again.
+        const maybeEmpty = !rec.checked && isSmallForPicture(rec.blob.size, rec.width * rec.height);
+        if (this.destroyed || (maybeEmpty && (findEmpty([bitmap])?.has(bitmap) ?? true))) {
           this.disposeBitmap(bitmap);
           return null;
         }
@@ -814,9 +887,11 @@ export class PdfRenderEngine {
    */
   async hydrateThumbnailsFromDisk(): Promise<Record<number, string>> {
     if (!this.scoreId || this.destroyed) return this.getCachedThumbnails();
-    this.thumbsFromDisk ??= getScoreThumbnails(this.scoreId).then((records) => {
-      if (this.destroyed) return;
+    this.thumbsFromDisk ??= getScoreThumbnails(this.scoreId).then(async (records) => {
       for (const rec of records) {
+        const maybeEmpty = !rec.checked && isSmallForPicture(rec.blob.size, 1.3 * rec.pxWidth ** 2);
+        if (maybeEmpty && (await isEmptyFile(rec.blob))) continue;
+        if (this.destroyed) return;
         const existing = this.thumbCache.get(rec.pageNumber);
         if (!existing || existing.pxWidth < rec.pxWidth) {
           const url = URL.createObjectURL(rec.blob);
@@ -876,6 +951,7 @@ export class PdfRenderEngine {
               pxWidth,
               blob,
               updatedAt: Date.now(),
+              checked: true,
             }).catch(() => undefined);
           }
         } else if (canvas) {
@@ -904,7 +980,8 @@ export class PdfRenderEngine {
       if (bestCached && !this.isClosedBitmap(bestCached.bitmap) && pageDrawingInWorkers()) {
         const aspect = bestCached.aspectRatio || 612 / 792;
         const h = Math.max(1, Math.round(targetPxWidth / Math.max(0.2, aspect)));
-        const blob = await this.encodeScaled(bestCached.bitmap, targetPxWidth, h, 0.87);
+        const made = await this.encodeScaled(bestCached.bitmap, targetPxWidth, h, 0.87);
+        const blob = await this.realPicture(pageNumber, made);
         if (blob) return commitBlob(blob, targetPxWidth, null);
       }
       if (bestCached && !this.isClosedBitmap(bestCached.bitmap)) {
@@ -941,7 +1018,8 @@ export class PdfRenderEngine {
           drawn?.bitmap.close();
           return '';
         }
-        return commitBlob(await encodeInWorker(drawn.bitmap, PICTURE_TYPE, 0.87), drawn.width, null);
+        const made = await encodeInWorker(drawn.bitmap, PICTURE_TYPE, 0.87);
+        return commitBlob(await this.realPicture(pageNumber, made), drawn.width, null);
       }
 
       const page = await this.doc.getPage(pageNumber);
@@ -1013,13 +1091,16 @@ export class PdfRenderEngine {
           drawn?.bitmap.close();
           return '';
         }
-        return blobToDataUrl(await encodeInWorker(drawn.bitmap, PICTURE_TYPE, 0.88));
+        const made = await encodeInWorker(drawn.bitmap, PICTURE_TYPE, 0.88);
+        return blobToDataUrl(await this.realPicture(pageNumber, made));
       }
     }
     if (source && pageDrawingInWorkers()) {
       const h = Math.max(1, Math.round(pxWidth / Math.max(0.2, aspect)));
-      const blob = await this.encodeScaled(source, pxWidth, h, 0.88);
+      const made = await this.encodeScaled(source, pxWidth, h, 0.88);
+      const blob = await this.realPicture(pageNumber, made);
       if (blob) return blobToDataUrl(blob);
+      if (made) return '';
     }
     if (!source && !rendered && this.doc) {
       const page = await this.doc.getPage(pageNumber);
@@ -1185,6 +1266,7 @@ export class PdfRenderEngine {
 
   destroy(): void {
     this.destroyed = true;
+    this.stopWatching();
     if (this.landingTimer !== null) window.clearTimeout(this.landingTimer);
     this.landingTimer = null;
     this.destroyDocument();
@@ -1219,6 +1301,7 @@ export class PdfRenderEngine {
     this.thumbCache.clear();
     this.thumbsFromDisk = null;
     this.pageAspects.clear();
+    this.emptyPages.clear();
     if (this.doc) {
       this.doc.destroy().catch(() => undefined);
       this.doc = null;
@@ -1319,10 +1402,10 @@ export class PdfRenderEngine {
   }
 
   private async savePageToDisk(scoreId: string, rendered: RenderedPage): Promise<void> {
-    const fromWorker = await this.encodeScaled(rendered.bitmap, rendered.width, rendered.height, 0.92);
-    if (fromWorker) {
-      if (this.destroyed) return;
-      await this.keepOnDisk(scoreId, rendered, fromWorker);
+    const made = await this.encodeScaled(rendered.bitmap, rendered.width, rendered.height, 0.92);
+    if (made) {
+      const fromWorker = await this.realPicture(rendered.pageNumber, made);
+      if (fromWorker && !this.destroyed) await this.keepOnDisk(scoreId, rendered, fromWorker);
       return;
     }
     const canvas = document.createElement('canvas');
@@ -1356,6 +1439,7 @@ export class PdfRenderEngine {
       aspectRatio: rendered.aspectRatio,
       blob,
       updatedAt: Date.now(),
+      checked: true,
     });
   }
 
@@ -1385,7 +1469,8 @@ export class PdfRenderEngine {
     const thumbW = Math.min(380, rendered.width);
     const thumbH = Math.max(1, Math.round(thumbW / Math.max(0.2, rendered.aspectRatio)));
     if (pageDrawingInWorkers()) {
-      void this.encodeScaled(rendered.bitmap, thumbW, thumbH, 0.86).then((tBlob) => {
+      void this.encodeScaled(rendered.bitmap, thumbW, thumbH, 0.86).then(async (made) => {
+        const tBlob = await this.realPicture(rendered.pageNumber, made);
         if (tBlob) this.keepThumbnail(scoreId, rendered.pageNumber, thumbW, tBlob);
       });
       return;
@@ -1406,15 +1491,11 @@ export class PdfRenderEngine {
       tc.height = 0;
       return;
     }
-    tc.toBlob(
-      (tBlob) => {
-        tc.width = 0;
-        tc.height = 0;
-        if (tBlob) this.keepThumbnail(scoreId, rendered.pageNumber, thumbW, tBlob);
-      },
-      PICTURE_TYPE,
-      0.86,
-    );
+    void canvasToBlobAsync(tc, 0.86).then((tBlob) => {
+      tc.width = 0;
+      tc.height = 0;
+      if (tBlob) this.keepThumbnail(scoreId, rendered.pageNumber, thumbW, tBlob);
+    });
   }
 
   private keepThumbnail(scoreId: string, pageNumber: number, pxWidth: number, blob: Blob): void {
@@ -1429,6 +1510,7 @@ export class PdfRenderEngine {
       pxWidth,
       blob,
       updatedAt: Date.now(),
+      checked: true,
     }).catch(() => undefined);
   }
 
@@ -1549,7 +1631,9 @@ export class PdfRenderEngine {
     pageNumber: number,
     room: PageRoom,
     key: string,
+    again = false,
   ): Promise<RenderedPage> {
+    const returnsBefore = returnCount();
     const priority: DrawPriority = this.background ? 2 : this.prefetchTaskKeys.has(key) ? 1 : 0;
     const handle: DrawHandle = drawInWorker(
       this.docKey,
@@ -1570,6 +1654,12 @@ export class PdfRenderEngine {
       if (this.activeRenderTasks.get(key) === handle) this.activeRenderTasks.delete(key);
     }
     this.pageAspects.set(pageNumber, picture.aspectRatio);
+    // Folio was away while it was drawn: it may have been emptied half way.
+    if (!again && returnCount() !== returnsBefore && findEmpty([picture.bitmap])?.size) {
+      picture.bitmap.close();
+      replaceDrawWorkers();
+      return this.rasterizeInWorker(pageNumber, room, key, true);
+    }
     return this.keepRendered(
       {
         pageNumber,
@@ -1604,7 +1694,7 @@ export class PdfRenderEngine {
     width: number,
     height: number,
     quality: number,
-  ): Promise<Blob | null> {
+  ): Promise<EncodedPicture | null> {
     if (!pageDrawingInWorkers()) return null;
     try {
       const same = source.width === width && source.height === height;

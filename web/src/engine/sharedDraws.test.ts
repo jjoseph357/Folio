@@ -67,14 +67,16 @@ const live = () => draws.filter((d) => !d.cancelled);
 beforeEach(() => {
   vi.resetModules();
   draws.length = 0;
+  const listeners = { addEventListener: () => undefined, removeEventListener: () => undefined };
   vi.stubGlobal('window', {
     devicePixelRatio: 2,
     innerWidth: 820,
     innerHeight: 1180,
     setTimeout: (f: () => void, ms: number) => setTimeout(f, ms),
     clearTimeout: (t: never) => clearTimeout(t),
+    ...listeners,
   });
-  vi.stubGlobal('document', { hidden: false });
+  vi.stubGlobal('document', { hidden: false, ...listeners });
   vi.stubGlobal('HTMLCanvasElement', class {});
 });
 

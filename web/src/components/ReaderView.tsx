@@ -830,6 +830,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     focusMode,
   );
 
+  // Pictures of the pages ahead were lost while Folio was away: they are drawn again.
+  const [picturesLost, setPicturesLost] = useState(0);
+  useEffect(() => {
+    engine.onPicturesLost = () => setPicturesLost((n) => n + 1);
+    return () => {
+      engine.onPicturesLost = null;
+    };
+  }, [engine]);
+
   // Rust-computed priority prefetch plan (35ms debounce: instant for small PDFs, coalesces rapid taps on huge PDFs!)
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -852,6 +861,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return () => window.clearTimeout(t);
   }, [
     engine,
+    picturesLost,
     docReady,
     score.pageCount,
     safeLayout,

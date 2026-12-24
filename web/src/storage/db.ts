@@ -23,6 +23,11 @@ export interface CachedPageRecord {
   aspectRatio: number;
   blob: Blob;
   updatedAt: number;
+  /**
+   * Its picture was looked at as it was saved. Without this it is from an older version, which
+   * could save a page as white (see engine/pictureCheck.ts).
+   */
+  checked?: boolean;
 }
 
 interface FolioDB extends DBSchema {
@@ -60,6 +65,11 @@ export interface CachedThumbRecord {
   pxWidth: number;
   blob: Blob;
   updatedAt: number;
+  /**
+   * Its picture was looked at as it was saved. Without this it is from an older version, which
+   * could save a page as white (see engine/pictureCheck.ts).
+   */
+  checked?: boolean;
 }
 
 interface PageCacheDB extends DBSchema {
@@ -115,6 +125,10 @@ async function openFolioDb(): Promise<IDBPDatabase<FolioDB>> {
         }
       },
       blocking,
+      // iPadOS can close it while Folio is behind another app: the next use opens it again.
+      terminated() {
+        dbPromise = null;
+      },
     });
   try {
     return await open(FOLIO_DB_VERSION);
@@ -174,6 +188,9 @@ function getPageCacheDb(): Promise<IDBPDatabase<PageCacheDB>> {
         (event.target as IDBDatabase | null)?.close();
         pageCacheDbPromise = null;
       },
+      terminated() {
+        pageCacheDbPromise = null;
+      },
     });
   }
   return pageCacheDbPromise;
@@ -191,6 +208,9 @@ function getThumbCacheDb(): Promise<IDBPDatabase<ThumbCacheDB>> {
       },
       blocking(_currentVersion, _blockedVersion, event) {
         (event.target as IDBDatabase | null)?.close();
+        thumbCacheDbPromise = null;
+      },
+      terminated() {
         thumbCacheDbPromise = null;
       },
     });

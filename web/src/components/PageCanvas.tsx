@@ -18,6 +18,7 @@ import {
   type InkChange,
   type InkRect,
 } from '../engine/inkRenderer';
+import { watchPictures, type Picture } from '../engine/pictureCheck';
 import { LiveInkStroke, releaseLiveInkBuffer } from '../engine/liveInk';
 import { simplifyStroke } from '../wasm/engine';
 import { safeUuid } from '../utils/uuid';
@@ -218,6 +219,35 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     cssHeight: fitHeight,
   } = readerPictureHere(baseFitWidth * zoomFactor, aspectRatio);
 
+  // What the page canvas shows now, so it isn't cleared for a picture that is on its way again.
+  const paintedPageRef = useRef<{ engine: PdfRenderEngine; page: number; w: number; h: number } | null>(null);
+  // While Folio is behind another app, iPadOS can empty the canvases and the page's picture
+  // (see pictureCheck.ts): on the way back, whatever is gone is painted again.
+  const [repaint, setRepaint] = useState(0);
+  const displayPageRef = useRef(displayPage);
+  displayPageRef.current = displayPage;
+  useEffect(
+    () =>
+      watchPictures({
+        held: () =>
+          [
+            pdfCanvasRef.current,
+            inkCanvasRef.current,
+            inkOverCanvasRef.current,
+            displayPageRef.current?.bitmap,
+          ].filter((p): p is Picture => !!p && p.width > 0),
+        lost: (empty) => {
+          if (pdfCanvasRef.current && empty.has(pdfCanvasRef.current)) {
+            paintedPageRef.current = null;
+            setRendered(null);
+          }
+          paintedInkRef.current = null;
+          setRepaint((n) => n + 1);
+        },
+      }),
+    [],
+  );
+
   const discardLiveStroke = () => {
     if (liveFrameRef.current !== null) {
       cancelAnimationFrame(liveFrameRef.current);
@@ -329,7 +359,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [engine, docReady, pageNumber, roomWidth, roomHeight]);
+  }, [engine, docReady, pageNumber, roomWidth, roomHeight, repaint]);
 
   // 2. Paint PDF bitmap BEFORE browser paint (useLayoutEffect = true 1-frame zero-flash page flip!)
   useLayoutEffect(() => {
@@ -355,15 +385,27 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       if (!isClosedBitmap) {
         try {
           ctx.drawImage(bmp, 0, 0, pxW, pxH);
+          paintedPageRef.current = { engine, page: pageNumber, w: pxW, h: pxH };
           return;
         } catch (err) {
           console.error('[Folio] drawImage failed:', err);
         }
       }
     }
+    // Its picture was lost, but it is still on the canvas: it stays until the new one is drawn.
+    const painted = paintedPageRef.current;
+    if (
+      painted?.engine === engine &&
+      painted.page === pageNumber &&
+      painted.w === pxW &&
+      painted.h === pxH
+    ) {
+      return;
+    }
+    paintedPageRef.current = null;
     ctx.fillStyle = '#fcfbf7';
     ctx.fillRect(0, 0, pxW, pxH);
-  }, [displayPage, pictureWidth, pictureHeight]);
+  }, [displayPage, pictureWidth, pictureHeight, repaint]);
 
   // While erasing, the page shows the drag's own copy of its strokes.
   const paintStrokes = eraseView ?? strokes;
@@ -504,7 +546,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       w: pxW,
       h: pxH,
     };
-  }, [paintStrokes, hasBehindStrokes, hasOverStrokes, fitWidth, fitHeight, settledZoom]);
+  }, [paintStrokes, hasBehindStrokes, hasOverStrokes, fitWidth, fitHeight, settledZoom, repaint]);
 
   // Keep live overlay canvas sized crisply ONLY when an annotation tool is actually active
   useLayoutEffect(() => {

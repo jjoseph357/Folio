@@ -136,6 +136,7 @@ function spawn(): DrawWorker {
       w.openDone.get(msg.doc)?.(msg.t === 'opened' ? msg.numPages : null);
       w.openDone.delete(msg.doc);
       if (msg.t === 'openFailed') w.opened.delete(msg.doc);
+      stopIfReplaced(w);
       return;
     }
     const job = byReq.get(msg.req);
@@ -146,6 +147,7 @@ function spawn(): DrawWorker {
     } else if (msg.t === 'drawn') {
       msg.bitmap.close();
     }
+    stopIfReplaced(w);
     pump();
   };
   worker.onerror = () => {
@@ -245,6 +247,22 @@ function stopIdleWorkers(keep: number): void {
     settleOpens(w);
   }
   if (workers.length) idleTimer = window.setTimeout(() => stopIdleWorkers(0), READER_STOP_MS);
+}
+
+/** A worker no longer in line for work goes once it has finished what it was doing. */
+function stopIfReplaced(w: DrawWorker): void {
+  if (!workers.includes(w) && !w.job && w.openDone.size === 0) w.worker.terminate();
+}
+
+/**
+ * The graphics chip has lost its pictures: what the workers keep there may be gone too, so
+ * the next pages are drawn by new ones.
+ */
+export function replaceDrawWorkers(): void {
+  const old = workers;
+  workers = [];
+  old.forEach(stopIfReplaced);
+  pump();
 }
 
 /**
@@ -360,28 +378,52 @@ export function drawInWorker(doc: string, page: number, size: DrawSize, priority
   };
 }
 
+export interface EncodedPicture {
+  blob: Blob;
+  /** Nothing is on it: an empty page, or a picture that was lost (see pictureCheck.ts). */
+  empty: boolean;
+}
+
 /**
  * Encodes a picture to a file in a drawing worker, so the main thread never waits for the
  * pixels to be read and compressed. Takes the bitmap (it is closed). Null if it failed.
  */
-export function encodeInWorker(bitmap: ImageBitmap, type: string, quality: number): Promise<Blob | null> {
+export function encodeInWorker(bitmap: ImageBitmap, type: string, quality: number): Promise<EncodedPicture | null> {
   if (!pageDrawingInWorkers()) {
     bitmap.close();
     return Promise.resolve(null);
   }
   const req = nextReq++;
-  return new Promise<Blob | null>((resolve) => {
+  return new Promise<EncodedPicture | null>((resolve) => {
     enqueue({
       req,
       doc: null,
       priority: 2,
       seq: nextSeq++,
       message: () => ({ msg: { t: 'encode', req, bitmap, type, quality }, transfer: [bitmap] }),
-      settle: (msg) => resolve(msg.t === 'encoded' ? msg.blob : null),
+      settle: (msg) => resolve(msg.t === 'encoded' && msg.blob ? { blob: msg.blob, empty: msg.empty } : null),
       reject: () => {
         bitmap.close();
         resolve(null);
       },
+      worker: null,
+    });
+  });
+}
+
+/** Whether nothing is on this page of the file itself (false if that can't be told). */
+export function isPageEmpty(doc: string, page: number): Promise<boolean> {
+  if (!pageDrawingInWorkers()) return Promise.resolve(false);
+  const req = nextReq++;
+  return new Promise<boolean>((resolve) => {
+    enqueue({
+      req,
+      doc,
+      priority: 2,
+      seq: nextSeq++,
+      message: () => ({ msg: { t: 'isEmpty', req, doc, page }, transfer: [] }),
+      settle: (msg) => resolve(msg.t === 'looked' && msg.empty),
+      reject: () => resolve(false),
       worker: null,
     });
   });

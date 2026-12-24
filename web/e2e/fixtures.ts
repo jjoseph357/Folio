@@ -4,9 +4,9 @@ import { expect, type CDPSession, type Page } from '@playwright/test';
 
 /**
  * A small PDF made here, so the tests never depend on a real score: `pages` US Letter pages,
- * each with five-line staves and its number in large type.
+ * each with five-line staves and its number in large type. `empty` pages have nothing on them.
  */
-export function makeScorePdf(pages: number): Buffer {
+export function makeScorePdf(pages: number, empty: number[] = []): Buffer {
   const objects: string[] = [];
   const add = (body: string) => {
     objects.push(body);
@@ -25,6 +25,7 @@ export function makeScorePdf(pages: number): Buffer {
         ops += `60 ${y} m 552 ${y} l S\n`;
       }
     }
+    if (empty.includes(n)) ops = '';
     const content = add(`<< /Length ${ops.length} >>\nstream\n${ops}endstream`);
     kids.push(
       add(
@@ -63,7 +64,7 @@ export async function blockOutside(page: Page): Promise<string[]> {
 }
 
 /** Imports a generated score into an empty library and opens it in the reader. */
-export async function importAndOpen(page: Page, pages = 8, title = 'Test Etude'): Promise<void> {
+export async function importAndOpen(page: Page, pages = 8, title = 'Test Etude', empty: number[] = []): Promise<void> {
   await page.goto('./');
   const dialog = page.getByRole('dialog', { name: 'Import Sheet Music' });
   // An empty library may open the Import window by itself.
@@ -72,7 +73,7 @@ export async function importAndOpen(page: Page, pages = 8, title = 'Test Etude')
   await dialog.locator('input[type=file]').setInputFiles({
     name: `${title}.pdf`,
     mimeType: 'application/pdf',
-    buffer: makeScorePdf(pages),
+    buffer: makeScorePdf(pages, empty),
   });
   await dialog.getByRole('button', { name: 'Add to Library' }).click();
   await page.locator('[data-score-id]').first().waitFor({ timeout: 30_000 });

@@ -1,4 +1,5 @@
 import { safeUuid } from '../utils/uuid';
+import { watchPictures } from './pictureCheck';
 import {
   getTextLabelFontCss,
   type InkPoint,
@@ -13,6 +14,7 @@ import {
 // Uniform micro-grain density (no blotches) drawn as a SINGLE continuous path so
 // live drawing and committed strokes look 100% identical with consistent opacity.
 const graphiteTileCache = new Map<string, HTMLCanvasElement>();
+let watchingTiles = false;
 
 function getGraphiteTile(color: string): HTMLCanvasElement {
   const existing = graphiteTileCache.get(color);
@@ -47,6 +49,10 @@ function getGraphiteTile(color: string): HTMLCanvasElement {
     }
   }
 
+  if (!watchingTiles) {
+    watchingTiles = true;
+    watchPictures({ held: () => [...graphiteTileCache.values()], lost: () => graphiteTileCache.clear() });
+  }
   graphiteTileCache.set(color, tile);
   return tile;
 }
