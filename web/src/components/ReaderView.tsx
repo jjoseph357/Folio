@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import {
   acquireScoreEngine,
+  clearOfExit,
   ensureScoreLoaded,
   getCachedPdfBytes,
   landingPagesFor,
@@ -823,11 +824,26 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setReaderPages(visibleCount);
     return () => setReaderPages(0);
   }, [visibleCount]);
+  // Judged by one page when the layout changes, not at every turn: the pages drawn ahead must be
+  // the size they are shown at.
+  const clearEdge = useMemo(
+    () =>
+      focusMode
+        ? clearOfExit(
+            stageSize,
+            visibleCount,
+            safeLayout.orientation,
+            engine.getCachedAspect(spread.slots[0]?.pageNumber ?? 1),
+          )
+        : undefined,
+    [focusMode, stageSize, visibleCount, safeLayout.orientation, engine],
+  );
   const { width: pageTargetW, maxHeight: pageMaxH } = pageRoom(
     stageSize,
     visibleCount,
     safeLayout.orientation,
     focusMode,
+    clearEdge,
   );
 
   // Pictures of the pages ahead were lost while Folio was away: they are drawn again.
@@ -2427,7 +2443,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       {focusMode && headerAccessory && (
         <div
           className="fixed right-14 z-30"
-          style={{ top: 'calc(0.75rem + var(--safe-top, 0px))' }}
+          style={{ top: 'calc(0.125rem + var(--safe-top, 0px))' }}
         >
           {headerAccessory}
         </div>
@@ -2443,6 +2459,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         onPointerMove={handleStagePointerMove}
         onPointerUp={handleStagePointerUp}
         onPointerCancel={handleStagePointerUp}
+        style={clearEdge?.top ? { paddingTop: clearEdge.top } : undefined}
         className={`relative flex flex-1 items-center justify-center overflow-hidden touch-none ${
           focusMode ? 'p-2' : 'px-4 pt-3 pb-32'
         } ${zoom > 1.01 && annotationMode === 'off' ? 'cursor-grab active:cursor-grabbing' : ''}`}
@@ -2791,7 +2808,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         )}
 
-        {/* Same button, same corner, both ways: crisp & full-contrast normally, subtly dimmed (yet always visible) in Focus Mode. */}
+        {/* Same button, same corner, both ways: crisp & full-contrast normally, subtly dimmed (yet
+            always visible) in Focus Mode, where the pages leave its corner free (clearEdge) and it
+            takes less of it than a finger can hit. */}
         <button
           type="button"
           onClick={(e) => {
@@ -2800,20 +2819,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           }}
           aria-label={focusMode ? 'Exit Focus Mode' : 'Enter Focus Mode'}
           title={focusMode ? 'Exit Focus Mode (F)' : 'Focus Mode: hide toolbars (F)'}
-          style={{
-            top: focusMode
-              ? 'calc(0.75rem + var(--safe-top, 0px))'
-              : zoom > 1.01
-                ? '6rem'
-                : '0.75rem',
-          }}
-          className={`absolute right-3 z-30 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] text-[var(--text-primary)] shadow-md transition-all active:scale-95 ${
+          style={focusMode ? undefined : { top: zoom > 1.01 ? '6rem' : '0.75rem' }}
+          className={`absolute z-30 flex items-center justify-center rounded-full text-[var(--text-primary)] active:scale-95 ${
             focusMode
-              ? 'bg-[var(--bg-surface)]/92 opacity-75 hover:opacity-100'
-              : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]'
+              ? '-top-1 -right-1 h-11 w-11 opacity-75 hover:opacity-100'
+              : 'right-3 h-9 w-9 border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-md transition-all hover:bg-[var(--bg-elevated)]'
           }`}
         >
-          {focusMode ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4 text-[var(--accent)]" />}
+          {focusMode ? (
+            <span className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 shadow-sm">
+              <Minimize2 className="h-4 w-4" />
+            </span>
+          ) : (
+            <Maximize2 className="h-4 w-4 text-[var(--accent)]" />
+          )}
         </button>
 
         {!focusMode && annotationMode === 'jump' && (

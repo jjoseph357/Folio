@@ -165,6 +165,7 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 - **A window's X is always in view.** Every window starts with `WindowHeader.tsx`, and only the part under it scrolls (`.folio-window-body`). A window is never taller than `--window-height`, the part of the screen that can be seen: use that or `dvh`, never `vh`, which on a phone counts the space behind the browser's own bars. When the on-screen keyboard comes up, `services/windowFit.ts` keeps the window above it. `e2e/windows.spec.ts` checks every window on a phone, upright and on its side.
 - A window with several lists or a search keeps one height, so its buttons don't move under a finger.
 - Touch targets are at least 44 × 44 pt, with space between neighbours. Page-turn zones split the screen half and half.
+- In full screen nothing that stays on screen lies over a page. The pages leave a corner free for the button that ends it, at the side or the top, whichever keeps them larger (`clearOfExit` in `engine/enginePool.ts`). That is worked out for the layout, never at a page turn, so pages drawn ahead keep their size. The reader is already below the status bar there: don't add `--safe-top` again inside it.
 - Every icon-only button has an `aria-label` and a tooltip (`title`) that says what it does.
 - Feedback comes within 100 ms: a button looks pressed, the change shows, or progress appears.
 - Keep things where people expect them: Back is top left in the reader, and an action's name matches what it does.

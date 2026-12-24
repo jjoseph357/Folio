@@ -2,7 +2,7 @@ import { getScorePdf, savedPageKeys } from '../storage/db';
 import { whenCalm } from '../services/calm';
 import { clampFlipStep, type LayoutConfig, type ScoreRecord } from '../types/score';
 import { stepForward, visibleSpread } from '../wasm/engine';
-import { PdfRenderEngine, type PageRoom } from './pdfRenderer';
+import { computeFitCssWidth, PdfRenderEngine, type PageRoom } from './pdfRenderer';
 
 interface PoolEntry {
   scoreId: string;
@@ -155,6 +155,13 @@ export function readerStage(): { width: number; height: number } {
   return stage;
 }
 
+/** Space kept free of pages, at the top of the stage and at both its sides. */
+export interface ClearEdge {
+  top: number;
+  side: number;
+}
+const NO_CLEAR_EDGE: ClearEdge = { top: 0, side: 0 };
+
 /**
  * The space each page gets on the reader's stage. The reader lays its pages out by this, and
  * pages drawn before it opens are drawn by it, so they are the right size to the pixel.
@@ -164,16 +171,40 @@ export function pageRoom(
   pagesOnScreen: number,
   orientation: LayoutConfig['orientation'],
   fullScreen: boolean,
+  clear: ClearEdge = NO_CLEAR_EDGE,
 ): PageRoom {
   const count = Math.max(1, pagesOnScreen);
-  const padX = fullScreen ? 8 : count > 1 ? 16 : 24;
-  const padY = fullScreen ? 12 : 132;
+  const padX = fullScreen ? Math.max(8, clear.side) : count > 1 ? 16 : 24;
+  const padY = fullScreen ? (clear.top > 0 ? clear.top + 8 : 12) : 132;
   const width = Math.max(240, stageSize.width - padX * 2);
   const height = Math.max(240, stageSize.height - padY);
   return {
     width: orientation === 'horizontal' ? Math.floor(width / count) : width,
     maxHeight: orientation === 'vertical' ? Math.floor(height / count) : height,
   };
+}
+
+/** The corner the button that ends full screen takes, with a little space around it. */
+const EXIT_CORNER = 36;
+
+/**
+ * What the pages leave free in full screen, so the button that ends it never covers a note:
+ * the top of the stage or its sides, whichever keeps the pages larger. Often that costs
+ * nothing, as there is room left over anyway. `aspect` is the shape of one page.
+ */
+export function clearOfExit(
+  stageSize: { width: number; height: number },
+  pagesOnScreen: number,
+  orientation: LayoutConfig['orientation'],
+  aspect: number,
+): ClearEdge {
+  const pageWidth = (clear: ClearEdge) => {
+    const room = pageRoom(stageSize, pagesOnScreen, orientation, true, clear);
+    return computeFitCssWidth(room.width, room.maxHeight, aspect);
+  };
+  const side = { top: 0, side: EXIT_CORNER };
+  const top = { top: EXIT_CORNER, side: 0 };
+  return pageWidth(side) >= pageWidth(top) ? side : top;
 }
 
 /**

@@ -236,6 +236,61 @@ test.describe('touch (iPad-sized, touch screen emulated)', () => {
   });
 });
 
+test.describe('full screen', () => {
+  const screens = {
+    'iPad on its side': [1180, 820],
+    'iPad upright': [820, 1180],
+    'iPad mini on its side': [1133, 744],
+    'large iPad on its side': [1366, 1024],
+    computer: [1920, 1080],
+    phone: [390, 844],
+  } as const;
+  for (const [name, [width, height]] of Object.entries(screens)) {
+    test(`the button that ends it never covers a page: ${name}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await importAndOpen(page, PAGES);
+      // Installed on an iPad, Folio keeps clear of the status bar.
+      const installed = name.includes('iPad');
+      if (installed) await page.addStyleTag({ content: ':root:root { --safe-top: 50px !important; }' });
+      for (const pages of name === 'phone' ? [1] : [1, 2, 3]) {
+        await setLayout(page, pages);
+        await page.getByRole('button', { name: 'Enter Focus Mode' }).click();
+        const exit = page.getByRole('button', { name: 'Exit Focus Mode' });
+        await expect(exit).toBeVisible();
+        for (const turned of [false, true]) {
+          if (turned) await key(page, 'ArrowRight');
+          await expect(page.locator('[data-page]')).toHaveCount(pages);
+          await page.waitForTimeout(150);
+          const seen = await page.evaluate(() => {
+            const rect = (el: Element) => {
+              const { left, top, right, bottom } = el.getBoundingClientRect();
+              return { left, top, right, bottom };
+            };
+            const button = document.querySelector('[aria-label="Exit Focus Mode"]')!;
+            return {
+              hit: rect(button),
+              disc: rect(button.firstElementChild!),
+              pages: [...document.querySelectorAll('[data-page]')].map(rect),
+            };
+          });
+          const { disc, hit } = seen;
+          expect(hit.right - hit.left).toBeGreaterThanOrEqual(44);
+          expect(disc.right).toBeLessThanOrEqual(width);
+          if (installed) expect(disc.top).toBeGreaterThanOrEqual(50);
+          for (const p of seen.pages) {
+            const covered = p.left < disc.right && p.right > disc.left && p.top < disc.bottom && p.bottom > disc.top;
+            expect(covered, `${pages} up: ${JSON.stringify({ disc, p })}`).toBe(false);
+            expect(p.bottom).toBeLessThanOrEqual(height);
+            expect(p.left).toBeGreaterThanOrEqual(0);
+          }
+        }
+        await exit.click();
+        await expect(page.getByRole('button', { name: 'Enter Focus Mode' })).toBeVisible();
+      }
+    });
+  }
+});
+
 test.describe('ink', () => {
   test('a pen stroke is drawn, saved, and still there after reloading', async ({ page }) => {
     await importAndOpen(page, PAGES);
