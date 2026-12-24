@@ -70,10 +70,6 @@ export function computePrefetchPlan(
   ) as PrefetchPlan;
 }
 
-export function simplifyStroke(points: InkPoint[], epsilon = 0.0012): InkPoint[] {
-  return wasm.simplify_stroke(points, epsilon) as InkPoint[];
-}
-
 export function smoothStroke(points: InkPoint[], subdivisions = 2): InkPoint[] {
   return wasm.smooth_stroke(points, subdivisions) as InkPoint[];
 }

@@ -6,6 +6,7 @@ import {
   tracePolyline,
   traceRibbon,
 } from './inkRenderer';
+import { PenPressure } from './penPressure';
 
 /**
  * Paints the stroke under the Pencil while it is being drawn, at a cost that does not grow with
@@ -67,6 +68,7 @@ function union(a: Box | null, b: Box | null): Box | null {
 export class LiveInkStroke {
   /** Every point the Pencil reported, normalized to the page. */
   readonly points: InkPoint[] = [];
+  private readonly pressure = new PenPressure();
 
   private readonly ctx: CanvasRenderingContext2D;
   private readonly back: HTMLCanvasElement;
@@ -111,8 +113,33 @@ export class LiveInkStroke {
     this.paint = inkPaint(this.ctx, tool, color);
   }
 
+  /** Adds a point, with the pressure as the pen reported it (0: none), if the pen has moved. */
   add(pt: InkPoint) {
-    this.points.push(pt);
+    const guessed = !this.pressure.measured;
+    const pressure = this.pressure.read(pt.pressure);
+    if (guessed && this.pressure.measured && this.points.length > 0) {
+      // It does measure pressure, but reported none as it landed: the start takes this one.
+      for (const p of this.points) p.pressure = pressure;
+      this.startAgain();
+    }
+    const prev = this.points[this.points.length - 1];
+    if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) <= 0.0014) return;
+    this.points.push({ x: pt.x, y: pt.y, pressure });
+  }
+
+  /** The stroke as drawn, now that the pen has lifted. */
+  finished(): InkPoint[] {
+    return this.points.length === 1 ? [{ ...this.points[0], pressure: this.pressure.ofDot }] : this.points;
+  }
+
+  /** Has the next render draw the whole stroke afresh. */
+  private startAgain() {
+    this.done.length = 0;
+    this.nextSegment = 0;
+    const t = this.touched;
+    if (!t) return;
+    this.bctx.clearRect(t.x0, t.y0, t.x1 - t.x0, t.y1 - t.y0);
+    this.tailBox = union(this.tailBox, t);
   }
 
   private radius(p: InkPoint) {

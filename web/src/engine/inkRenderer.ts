@@ -1,4 +1,5 @@
 import { safeUuid } from '../utils/uuid';
+import { measuredPart } from './penPressure';
 import { watchPictures } from './pictureCheck';
 import {
   getTextLabelFontCss,
@@ -132,7 +133,8 @@ export function strokeSamples(
   const n = points.length;
   const out: number[] = [];
   if (n === 0) return out;
-  const r = (i: number) => inkRadius(tool, width, w, points[i].pressure);
+  const [from, to] = measuredPart(points);
+  const r = (i: number) => inkRadius(tool, width, w, points[Math.max(from, Math.min(to, i))].pressure);
   out.push(points[0].x * w, points[0].y * h, r(0));
   for (let i = 0; i < n - 1; i++) {
     const a = points[i > 0 ? i - 1 : i];

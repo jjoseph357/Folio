@@ -265,6 +265,47 @@ test.describe('ink', () => {
     await expect.poll(() => inkPixels(page, 1)).toBeGreaterThan(200);
   });
 
+  test('a pen stroke keeps its thickness when the pen lifts', async ({ page }) => {
+    await importAndOpen(page, PAGES);
+    await setLayout(page, 1);
+    const cdp = await page.context().newCDPSession(page);
+    await page.getByRole('button', { name: 'Pen', exact: true }).click();
+    const box = await pageBox(page, 1);
+
+    /** How thick the ink is along a level stroke, in canvas pixels: at its start, on the way and at its end. */
+    const thickness = (live: boolean) =>
+      page.evaluate((live) => {
+        const all = [...document.querySelectorAll<HTMLCanvasElement>('[data-page="1"] canvas')].slice(1);
+        const c = all.find((c) => c.classList.contains('ink-surface') === live)!;
+        const { data } = c.getContext('2d')!.getImageData(0, 0, c.width, c.height);
+        return [0.205, 0.25, 0.4, 0.55, 0.595].map((x) => {
+          let sum = 0;
+          for (let y = 0; y < c.height; y++) sum += data[(y * c.width + Math.round(x * c.width)) * 4 + 3];
+          return sum / 255;
+        });
+      }, live);
+
+    // Light, then harder in the middle; the Pencil reports 0 as it lands and as it lifts.
+    const points = line([box.x + box.width * 0.2, box.y + box.height * 0.3], [box.x + box.width * 0.6, box.y + box.height * 0.3], 40);
+    const force = points.map((_, i) => 0.2 + 0.4 * Math.sin((i / (points.length - 1)) * Math.PI));
+    force[0] = 0;
+    force[force.length - 1] = 0;
+    let drawing: number[] = [];
+    await penStroke(cdp, points, force, async () => {
+      await page.waitForTimeout(100);
+      drawing = await thickness(true);
+    });
+    await expect.poll(() => inkPixels(page, 1)).toBeGreaterThan(200);
+    const kept = await thickness(false);
+
+    // What stays is what was under the pen, to a quarter of a pixel on each side.
+    for (const [i, t] of kept.entries()) expect(Math.abs(t - drawing[i]), `${kept} was ${drawing}`).toBeLessThan(0.5);
+    // Thickest where it was pressed hardest, and no thicker at the ends than next to them.
+    expect(kept[2]).toBeGreaterThan(kept[1] + 0.5);
+    expect(kept[0]).toBeLessThan(kept[1] + 0.1);
+    expect(kept[4]).toBeLessThan(kept[3] + 0.1);
+  });
+
   test('the eraser removes what it passes over and leaves the rest', async ({ page }) => {
     await importAndOpen(page, PAGES);
     await setLayout(page, 1);

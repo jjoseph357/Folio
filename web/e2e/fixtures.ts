@@ -151,14 +151,17 @@ export async function pageBox(page: Page, n?: number) {
 
 /**
  * Draws with a pen (as an Apple Pencil would arrive: pointerType "pen", with pressure),
- * through Chrome's input pipeline rather than synthetic DOM events.
+ * through Chrome's input pipeline rather than synthetic DOM events. `force` may be given for
+ * each point: an Apple Pencil often reports 0 as it lands and as it lifts.
  */
 export async function penStroke(
   cdp: CDPSession,
   points: Array<[number, number]>,
-  force = 0.6,
+  force: number | number[] = 0.6,
+  beforeLift?: () => Promise<void>,
 ): Promise<void> {
-  const send = (type: string, x: number, y: number) =>
+  const forceAt = (i: number) => (typeof force === 'number' ? force : force[Math.min(i, force.length - 1)]);
+  const send = (type: string, x: number, y: number, force: number) =>
     cdp.send('Input.dispatchMouseEvent', {
       type: type as 'mousePressed',
       x,
@@ -170,11 +173,12 @@ export async function penStroke(
       force,
     });
   const [first, ...rest] = points;
-  await send('mouseMoved', first[0], first[1]);
-  await send('mousePressed', first[0], first[1]);
-  for (const [x, y] of rest) await send('mouseMoved', x, y);
+  await send('mouseMoved', first[0], first[1], forceAt(0));
+  await send('mousePressed', first[0], first[1], forceAt(0));
+  for (const [i, [x, y]] of rest.entries()) await send('mouseMoved', x, y, forceAt(i + 1));
+  await beforeLift?.();
   const last = points[points.length - 1];
-  await send('mouseReleased', last[0], last[1]);
+  await send('mouseReleased', last[0], last[1], 0);
 }
 
 /** A one-finger drag (or tap, with one point) through Chrome's touch input. */

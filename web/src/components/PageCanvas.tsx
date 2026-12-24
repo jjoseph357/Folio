@@ -20,7 +20,7 @@ import {
 } from '../engine/inkRenderer';
 import { watchPictures, type Picture } from '../engine/pictureCheck';
 import { LiveInkStroke, releaseLiveInkBuffer } from '../engine/liveInk';
-import { simplifyStroke } from '../wasm/engine';
+import { NO_PRESSURE, simplifyInk } from '../engine/penPressure';
 import { safeUuid } from '../utils/uuid';
 import type { EraserMode } from './AnnotationDock';
 import { getJumpButtonVisuals } from './JumpMarkerModal';
@@ -610,9 +610,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     if (rect.width <= 0 || rect.height <= 0) return null;
     const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    const rawPressure = e.pointerType === 'pen' ? e.pressure : 0.52;
-    const pressure = rawPressure > 0 ? Math.min(1, Math.max(0.08, rawPressure)) : 0.52;
-    return { x, y, pressure };
+    return { x, y, pressure: e.pointerType === 'pen' ? e.pressure : NO_PRESSURE };
   }, []);
 
   const scheduleLivePaint = () => {
@@ -777,14 +775,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     const live = liveStrokeRef.current;
     if (isDrawingTool && live) {
       const rect = strokeRectRef.current;
-      const pts = live.points;
       for (const sample of samples) {
         const pt = toNormPoint(sample, rect);
-        if (!pt) continue;
-        const prev = pts[pts.length - 1];
-        if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 0.0014) {
-          live.add(pt);
-        }
+        if (pt) live.add(pt);
       }
       scheduleLivePaint();
     }
@@ -802,12 +795,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       resetErase();
     }
 
-    const points = liveStrokeRef.current?.points ?? [];
+    const points = liveStrokeRef.current?.finished() ?? [];
     discardLiveStroke();
 
     if (isDrawingTool && points.length > 0) {
-      const simplified = simplifyStroke(
+      const simplified = simplifyInk(
         points,
+        annotationMode,
+        strokeWidth,
         annotationMode === 'highlighter' ? 0.0018 : 0.0004,
       );
       onAddStroke({

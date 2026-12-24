@@ -135,6 +135,7 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 - After zooming in, draw the page again at the new size. A zoomed old bitmap may show only while the new one draws.
 - Icons are vectors (lucide-react or SVG), never bitmaps. Text is real text, never part of an image.
 - A saved low-resolution picture may show only until the sharp page arrives, never in its place.
+- Ink never changes as the pen lifts. A pen reports pressure 0 as it lands and lifts: that is its lightest touch, not a pen without pressure (`engine/penPressure.ts`). What is saved of a stroke keeps its thickness as well as its path (`simplifyInk`).
 - One pen stroke is one even layer, however often it crosses itself. Safari paints a line of more than 256 points in pieces (WebKit bug 223799), and see-through pieces darken where they overlap, so see-through ink goes on solid on a spare canvas and is laid down once (`drawStrokesOnCtx` in `engine/inkRenderer.ts`). What erasing leaves of a stroke keeps `partOf`, so it stays one layer.
 
 **Visible.**
