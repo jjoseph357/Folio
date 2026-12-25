@@ -1,5 +1,5 @@
 // Zoomed in: the pages are sharp however far in, and ink lands where the pen is.
-import { expect, test, type CDPSession, type Page } from '@playwright/test';
+import { expect, test, type CDPSession, type Page } from './base';
 import { blockOutside, expectPages, importAndOpen, line, pageBox, penStroke, savedStrokes, setLayout } from './fixtures';
 
 // An iPad held upright.

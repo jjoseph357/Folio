@@ -29,6 +29,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Rust core tests
+        run: cargo test -p folio-core
+
       # Pinned so a new wasm-pack release can't change the build unannounced.
       - name: Install wasm-pack
         uses: jetli/wasm-pack-action@v0.4.0
@@ -90,9 +93,10 @@ jobs:
           npm run build
           cp dist/index.html dist/404.html
 
-      # The reader in a real Chrome (the one on the runner; nothing downloaded): page turns,
-      # half-page turns, touch, Pencil ink and auto-scroll, against the build above.
-      - name: Reader tests
+      # The app in a real Chrome (the one on the runner; nothing downloaded), against the build
+      # above: every feature, then the time budgets of docs/SPEED_AND_UI_STANDARD.md. A failure
+      # here, or in the tests above, keeps the new version from going live.
+      - name: Browser and speed tests
         working-directory: web
         env:
           VITE_BASE_PATH: /Folio/

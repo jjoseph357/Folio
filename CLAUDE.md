@@ -26,7 +26,9 @@ npx playwright test
 
 Also, `dist/assets/index-*.js` must not contain `127.0.0.1:8787` (that would be a local API address built into the live app).
 
-Interface changes: look at iPad size (820 × 1180) and desktop size, in the light and the dark theme, and use them by touch, mouse and keyboard. Reader behaviour gets a Playwright test in `web/e2e/`.
+Interface changes: look at iPad size (820 × 1180) and desktop size, in the light and the dark theme, and use them by touch, mouse and keyboard.
+
+Every new feature and every fixed bug gets a test that fails without it (see section 5 of the standard for which file). `npx playwright test library.spec.ts --project app` runs one file; `--project speed --no-deps` runs only the time budgets, which must run alone. Changes in `worker/` also need `npx tsc --noEmit` there.
 
 ## Rules
 

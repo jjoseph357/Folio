@@ -9,6 +9,7 @@
     "preview": "vite preview --host",
     "test": "vitest run",
     "test:e2e": "vite build && playwright test",
+    "test:coverage": "node e2e/coverage.mjs",
     "bench": "node perf/bench.mjs"
   },
   "dependencies": {

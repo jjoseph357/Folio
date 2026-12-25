@@ -20,7 +20,7 @@ A sheet music reader that runs in the browser and installs as an app on iPad, ph
 - **Sync needs the app open.** It runs while Folio is on screen, not in the background. Dropbox stays signed in. Google Drive stays signed in through Folio's server, which swaps Google's sign-in codes using the app's client secret and stores nothing; if that server is down or not set up, Google sign-ins last an hour and Drive sync pauses until you sign in again.
 - **On iPad it is a web app, not an App Store app.** Use Safari's **Share → Add to Home Screen**. The Home Screen app keeps its own storage, apart from Safari, so back up before you delete it. iPadOS may also clear website data when the device runs low on space, so keep a recent backup.
 - **IMSLP.** Some files sit behind IMSLP's own checks. Folio opens those on IMSLP and doesn't get around them.
-- **Tests** cover the pure logic, sync included (against stand-ins for Dropbox and Drive): the TypeScript unit tests and the Rust core's tests. Reader tests drive page turns, half-page turns, ink and auto-scroll in desktop Chrome with simulated pen and touch input. That is not a real iPad: Apple Pencil, Safari and the feel on the device are still checked by hand, as is the rest of the interface.
+- **Tests** use every main feature in desktop Chrome, with simulated pen and touch input: reading, markings, the library, backup, friends, sync, IMSLP, practice and working offline. They also check the time budgets. Unit tests cover the rules underneath, including the server's. Other services are replaced by stand-ins. That is not a real iPad: Apple Pencil, Safari and the feel on the device are still checked by hand.
 
 ## How it is built
 
@@ -42,7 +42,7 @@ cargo test -p folio-core -p folio-server
 cd web
 npm install
 npm test
-npm run test:e2e   # reader tests, in your installed Chrome
+npm run test:e2e   # browser and speed tests, in your installed Chrome
 npm run dev
 ```
 
@@ -50,4 +50,4 @@ To work against the Cloudflare API locally, run `npx wrangler dev` in `worker/` 
 
 Every change keeps to the speed, battery and interface standard in [`docs/SPEED_AND_UI_STANDARD.md`](docs/SPEED_AND_UI_STANDARD.md). [`web/perf/`](web/perf/README.md) has the benchmark that measures it.
 
-Every push to `main` runs the unit tests, builds the app, runs the reader tests on that build and deploys it to GitHub Pages.
+Every push to `main` runs the Rust and unit tests, builds the app, runs the browser and speed tests on that build and, if all pass, deploys it to GitHub Pages.

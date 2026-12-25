@@ -1,6 +1,7 @@
 // Shared helpers for the reader tests: a generated score, a page that can't reach the
 // internet, and small readers of what is on screen and what is saved.
 import { expect, type CDPSession, type Page } from '@playwright/test';
+import type { ScoreRecord } from '../src/types/score';
 
 /**
  * A small PDF made here, so the tests never depend on a real score: `pages` US Letter pages,
@@ -78,6 +79,101 @@ export async function importAndOpen(page: Page, pages = 8, title = 'Test Etude',
   await dialog.getByRole('button', { name: 'Add to Library' }).click();
   await page.locator('[data-score-id]').first().waitFor({ timeout: 30_000 });
   await openFirstScore(page);
+}
+
+/** Adds generated scores (title and pages) to the library through the Import window, and stays there. */
+export async function importScores(page: Page, scores: Record<string, number>): Promise<void> {
+  await page.goto('./');
+  const dialog = page.getByRole('dialog', { name: 'Import Sheet Music' });
+  await page.getByRole('button', { name: 'Import PDFs or Images' }).or(dialog).first().waitFor();
+  if (!(await dialog.isVisible())) await page.getByRole('button', { name: 'Import PDFs or Images' }).click();
+  await dialog.locator('input[type=file]').setInputFiles(
+    Object.entries(scores).map(([title, pages]) => ({
+      name: `${title}.pdf`,
+      mimeType: 'application/pdf',
+      buffer: makeScorePdf(pages),
+    })),
+  );
+  await dialog.getByRole('button', { name: /^(Add to Library|Import \d+ Scores)$/ }).click();
+  await expect(page.locator('article')).toHaveCount(Object.keys(scores).length, { timeout: 30_000 });
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+}
+
+/** A library of many scores, all copies of one that was really imported. */
+export async function bigLibrary(page: Page, scores: number): Promise<void> {
+  await blockOutside(page);
+  await importScores(page, { 'Étude 1': 8 });
+  await page.evaluate(
+    (count) =>
+      new Promise<void>((resolve, reject) => {
+        const req = indexedDB.open('folio-sheet-music-v1');
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction(['scores', 'pdfs'], 'readwrite');
+          const scores = tx.objectStore('scores');
+          const pdfs = tx.objectStore('pdfs');
+          scores.getAll().onsuccess = (e) => {
+            const [first] = (e.target as IDBRequest).result;
+            pdfs.get(first.id).onsuccess = (p) => {
+              const kinds = ['Waltz', 'Nocturne', 'Prelude', 'Étude', 'Sonata'];
+              const people = ['Chopin', 'Bach', 'Brahms', 'Debussy'];
+              for (let i = 2; i <= count; i++) {
+                const id = `copy-${i}`;
+                scores.put({
+                  ...first,
+                  id,
+                  title: `${kinds[i % 5]} ${i}`,
+                  composer: people[i % 4],
+                  tags: [`Tag ${i % 7}`],
+                  addedAt: first.addedAt - i * 1000,
+                  lastOpenedAt: 0,
+                });
+                pdfs.put((p.target as IDBRequest).result, id);
+              }
+            };
+          };
+          tx.oncomplete = () => (db.close(), resolve());
+          tx.onerror = () => reject(tx.error);
+        };
+      }),
+    scores,
+  );
+  await page.reload();
+  // The live library, not the still picture shown while it starts.
+  await expect(page.locator('[data-start-score]')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: `All (${scores})` })).toBeVisible();
+}
+
+/** The titles of the cards in the library, in order. */
+export const cardTitles = (page: Page): Promise<string[]> => page.locator('article h2').allTextContents();
+
+/** Opens the score with this title and waits for its pages. */
+export async function openScore(page: Page, title: string): Promise<void> {
+  const card = page.locator('article h2').getByText(title, { exact: true });
+  await card.scrollIntoViewIfNeeded();
+  // Cards take no presses for 150 ms after a scroll, so one that ends it opens nothing.
+  await page.waitForTimeout(200);
+  await card.click();
+  await page.locator('[data-page]').first().waitFor({ timeout: 30_000 });
+}
+
+/** Every saved score, straight from the app's database. */
+export function savedScores(page: Page): Promise<ScoreRecord[]> {
+  return page.evaluate(
+    () =>
+      new Promise<ScoreRecord[]>((resolve, reject) => {
+        const req = indexedDB.open('folio-sheet-music-v1');
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const get = req.result.transaction('scores').objectStore('scores').getAll();
+          get.onsuccess = () => {
+            req.result.close();
+            resolve(get.result);
+          };
+          get.onerror = () => reject(get.error);
+        };
+      }),
+  );
 }
 
 /** From the library, opens the first score and waits for its pages. */

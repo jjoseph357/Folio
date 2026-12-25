@@ -2,7 +2,7 @@
 // Touch and pen input go through Chrome's own input pipeline (DevTools protocol), so the app
 // sees real pointer events with pointerType "touch" or "pen". This is emulation on a desktop
 // Chrome, not an iPad: Safari's own quirks are not covered here.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './base';
 import {
   closeLayout,
   blockOutside,

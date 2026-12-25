@@ -435,6 +435,7 @@ export const TextLabelModal: React.FC<TextLabelModalProps> = ({
                 >
                   <input
                     type="color"
+                    aria-label="Custom font color"
                     value={textColor}
                     onChange={(e) => setTextColor(e.target.value)}
                     className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
@@ -481,6 +482,7 @@ export const TextLabelModal: React.FC<TextLabelModalProps> = ({
                 >
                   <input
                     type="color"
+                    aria-label="Custom text outline color"
                     value={textOutlineColor ?? '#ffffff'}
                     onChange={(e) => setTextOutlineColor(e.target.value)}
                     className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
@@ -549,6 +551,7 @@ export const TextLabelModal: React.FC<TextLabelModalProps> = ({
                       >
                         <input
                           type="color"
+                          aria-label="Custom background color"
                           value={bgColor ?? '#fef08a'}
                           onChange={(e) => setBgColor(e.target.value)}
                           className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
@@ -614,6 +617,7 @@ export const TextLabelModal: React.FC<TextLabelModalProps> = ({
                     >
                       <input
                         type="color"
+                        aria-label="Custom shape outline color"
                         value={borderColor ?? '#1e293b'}
                         onChange={(e) => {
                           setBorderColor(e.target.value);

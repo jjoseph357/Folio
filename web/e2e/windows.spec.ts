@@ -1,7 +1,7 @@
 // Every window can be closed on a phone in its browser, where the address bar and toolbar take
 // part of the screen: its X is in view, big enough for a finger, and stays there however far the
 // window is scrolled.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './base';
 import { blockOutside, importAndOpen } from './fixtures';
 
 /**
@@ -32,6 +32,22 @@ function closeButton(page: Page) {
   });
 }
 
+/** Buttons and fields a screen reader could only call "button" or "text field". */
+const nameless = (page: Page, inside: string) =>
+  page.evaluate((inside) => {
+    const words = (e: Element | null) => (e?.textContent ?? '').trim();
+    const root = [...document.querySelectorAll(inside)].at(-1);
+    return [...(root?.querySelectorAll<HTMLElement>('button, a[href], input:not([type=hidden]), select, textarea') ?? [])]
+      .filter((e) => e.checkVisibility() && !e.closest('[aria-hidden=true]'))
+      .filter((e) => {
+        const labels = [...((e as HTMLInputElement).labels ?? [])].map(words).join('');
+        const by = (e.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => words(document.getElementById(id))).join('');
+        const own = e.matches('button, a') ? words(e) : '';
+        return !(e.getAttribute('aria-label') || by || labels || own || e.title || (e as HTMLInputElement).placeholder);
+      })
+      .map((e) => e.outerHTML.slice(0, 160));
+  }, inside);
+
 const REACHABLE = { inView: true, onTop: true, size: 44 };
 
 /** Checks the window just opened, at the top and scrolled to its end, then closes it by its X. */
@@ -39,6 +55,7 @@ async function checkWindow(page: Page, name: string): Promise<void> {
   const open = page.locator('dialog[open], aside[aria-label^="Metronome"]');
   await expect(open, name).toHaveCount(1);
   await expect.soft.poll(() => closeButton(page), { message: `${name}: opened`, timeout: 2000 }).toEqual(REACHABLE);
+  expect.soft(await nameless(page, 'dialog[open], aside[aria-label^="Metronome"]'), `${name}: controls without a name`).toEqual([]);
   await open.evaluate((dialog) => {
     for (const el of [dialog, ...dialog.querySelectorAll('*')]) el.scrollTop = el.scrollHeight;
   });

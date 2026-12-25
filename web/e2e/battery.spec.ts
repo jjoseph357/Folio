@@ -1,5 +1,5 @@
 // Nothing stays on that isn't needed: the sound, the camera and the microphone.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './base';
 import { blockOutside, importAndOpen } from './fixtures';
 
 test.use({

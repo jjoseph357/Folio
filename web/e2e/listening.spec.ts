@@ -1,6 +1,6 @@
 // Turning pages by sound, with a microphone that follows Safari's rules: it is ended when
 // Folio is set to "playback", and a second one silences the first.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './base';
 import { blockOutside, expectPages, importAndOpen, setLayout } from './fixtures';
 
 declare global {

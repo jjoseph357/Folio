@@ -9,6 +9,8 @@ import { defineConfig } from '@playwright/test';
 const PORT = 4179;
 const BASE = process.env.VITE_BASE_PATH || '/';
 
+const LOCAL_ONLY = ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.0.0.1'];
+
 export default defineConfig({
   testDir: 'e2e',
   timeout: 60_000,
@@ -25,9 +27,17 @@ export default defineConfig({
     // The app's offline cache would answer instead of the server under test.
     serviceWorkers: 'block',
     trace: 'retain-on-failure',
+    // No name but this machine's can be looked up, so a test that forgets to block or stand in
+    // for a service fails instead of reaching the real one.
+    launchOptions: { args: LOCAL_ONLY },
   },
+  // The speed tests run by themselves once the others are done: a busy computer is a slow one.
+  projects: [
+    { name: 'app', testIgnore: 'speed.spec.ts' },
+    { name: 'speed', testMatch: 'speed.spec.ts', dependencies: ['app'], fullyParallel: false, workers: 1 },
+  ],
   webServer: {
-    command: `npx vite preview --port ${PORT} --strictPort`,
+    command: `npx vite preview --port ${PORT} --strictPort${process.env.COVERAGE_DIST ? ` --outDir "${process.env.COVERAGE_DIST}"` : ''}`,
     url: `http://localhost:${PORT}${BASE}`,
     reuseExistingServer: false,
     timeout: 60_000,

@@ -1,7 +1,7 @@
 // iPadOS can empty every picture an app holds on the graphics chip while the iPad is off or
 // Folio is behind other apps, and it doesn't say so. The music must be there again on return,
 // and an empty picture must never be kept as a page's saved one.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './base';
 import { blockOutside, importAndOpen, line, openFirstScore, pageBox, penStroke, setLayout } from './fixtures';
 
 /**

@@ -195,8 +195,30 @@ Run these in `web/` before every commit:
 npx tsc -b
 npx vitest run
 npx vite build
-npx playwright test   # reader tests on the built app
+npx playwright test   # every feature, then the time budgets, on the built app (about 4 minutes)
 ```
+
+GitHub runs the same tests, and the Rust core's, on every push to `main`. If one fails, the new version does not go live.
+
+**The tests are the standard.** What no test checks will break one day without anyone noticing, so:
+
+- **Every feature has a test** that uses it as a person would: press, type, draw, then look at what is on screen *and* at what was saved, also after a restart. `npm run test:coverage` lists the code no browser test runs.
+- **Every fixed bug gets a test** that fails without the fix. Run it against the old code once to see it fail.
+- **Every time budget above that can be tested is tested**, in `e2e/speed.spec.ts`: turning pages, opening, going back, search, windows, scrolling, starting, and doing nothing at rest. A new budget gets a line there. Don't widen a limit to make a test pass: find out what became slow.
+- **A new test has to be able to fail.** Break the feature on purpose, see the test fail, and put it back.
+- A gap found while writing a test, and not fixed at once, is written as `test.fail` with the reason, and listed under Known gaps.
+- Tests reach no real service. The browser in them can't look up any address but this computer's. IMSLP's answers are made up, Dropbox is `services/sync/fakeClouds.ts`, and friends and sharing talk to the server's real code with its database in memory (`web/server/memoryServer.ts`).
+
+| What | Where, in `web/` |
+|---|---|
+| Rules and calculations; the friends, sharing and IMSLP server code | `src/**/*.test.ts`, `server/*.test.ts` |
+| Reading: turns, touch, ink, auto-scroll, full screen, start | `e2e/reader.spec.ts`, `layouts`, `zoom`, `returning` |
+| Undo, stamps, text, jump buttons, hiding marks, PDF export | `e2e/marks.spec.ts` |
+| Library: search, sort, details, favorites, selecting, deleting | `e2e/library.spec.ts` (tags, playlists and themes: `reader`) |
+| Backup, friends, sync, IMSLP, no network | `e2e/friends.spec.ts`, `sync`, `imslp`, `offline` |
+| Metronome, practice notes, turning by sound, sound and camera off | `e2e/practice.spec.ts`, `listening`, `battery` |
+| Every window can be closed, and every control in it has a name | `e2e/windows.spec.ts` |
+| Time budgets | `e2e/speed.spec.ts` |
 
 Also check that the built app contains no local API address: `Select-String -Path dist/assets/index-*.js -Pattern '127.0.0.1:8787'` must find nothing.
 
@@ -221,6 +243,10 @@ Reader behaviour that can be tested in Chrome gets a Playwright test in `web/e2e
 ## 6. Known gaps
 
 Fix these when you are working nearby.
+
+- Text labels are not in a downloaded, shared or uploaded PDF, though the window counts them as marks. Ink and stamps are. `pdf_engine.rs` has to learn to draw them (`e2e/marks.spec.ts` has the test, marked `test.fail`).
+- Many buttons and fields inside windows are 24 to 38 pt high on a touch screen, under the 44 pt above: most in the metronome, layout, text label and jump button windows. The X of every window is 44 pt, and tested.
+- The tests check hands-free turning by camera only for switching the camera off, not that a tilt or blink turns the page. Google Drive sync is tested below the interface, not in the browser.
 
 - At 4× slower CPU, the Themes window takes 270–290 ms to open over a library of 100 scores (205 ms before it had pictures), and Tags & Playlists about 90 ms (worst 144).
 - A score's PDF is still unpacked from storage and copied for the drawing workers on the main thread, once after opening: two tasks of about 40 ms each for a large file at 4× slower CPU. The workers could read it from storage themselves.
