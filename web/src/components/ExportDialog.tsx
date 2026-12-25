@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { CloudUpload, Download, Share2 } from 'lucide-react';
 import { WindowHeader } from './WindowHeader';
 import { exportAnnotatedPdf } from '../wasm/engine';
+import { countPdfMarks } from '../services/duplicates';
+import { afterPaint } from '../utils/afterPaint';
 import {
   isCloudConnected,
   uploadCloudPdf,
@@ -32,10 +34,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
   const hasCustomOrder = Boolean(
     score.layout.flipOrder && score.layout.flipOrder.length > 0,
   );
-  const annotationCount =
-    score.annotations.strokes.length +
-    score.annotations.stickers.length +
-    (score.annotations.textLabels?.length ?? 0);
+  const annotationCount = countPdfMarks(score);
   const gdriveConnected = isCloudConnected('google-drive');
   const dropboxConnected = isCloudConnected('dropbox');
 
@@ -93,6 +92,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
     setExporting(true);
     setError(null);
     try {
+      await afterPaint();
       const { bytes, filename } = buildExportBytes();
       const url = URL.createObjectURL(toBlob(bytes));
       const a = document.createElement('a');
@@ -115,6 +115,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
     setError(null);
     setStatus(null);
     try {
+      await afterPaint();
       const { bytes, filename } = buildExportBytes();
       await uploadCloudPdf(provider, filename, bytes);
       setStatus(
@@ -133,6 +134,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
     setExporting(true);
     setError(null);
     try {
+      await afterPaint();
       const { bytes, filename } = buildExportBytes();
       const file = new File([toBlob(bytes)], filename, { type: 'application/pdf' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -176,7 +178,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
                 <span className="text-xs text-[var(--text-muted)]">
                   {annotationCount === 0
                     ? 'No markings on this score yet'
-                    : `${annotationCount} vector mark${annotationCount === 1 ? '' : 's'} embedded`}
+                    : `${annotationCount} mark${annotationCount === 1 ? '' : 's'} on the pages`}
                 </span>
               </span>
               <input

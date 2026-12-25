@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { ImportStatus } from '../services/duplicates';
+import { countPdfMarks, type ImportStatus } from '../services/duplicates';
 import {
   Check,
   ChevronRight,
@@ -305,9 +305,7 @@ export const CloudModal: React.FC<CloudModalProps> = ({
     const rawPdf = await getScorePdf(score.id);
     if (!rawPdf) throw new Error(`PDF missing for "${score.title}"`);
     const filename = safePdfFilename(score);
-    const hasMarks =
-      score.annotations.strokes.length + score.annotations.stickers.length > 0;
-    if (!includeAnnotations || !hasMarks) {
+    if (!includeAnnotations || countPdfMarks(score) === 0) {
       return { bytes: rawPdf, filename };
     }
     try {

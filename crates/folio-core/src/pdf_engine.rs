@@ -1,7 +1,9 @@
 use crate::ink::{InkStroke, PageAnnotations, StickerItem, StrokeTool, smooth_points};
+use flate2::{Compression, write::ZlibEncoder};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Write;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +37,36 @@ impl Default for ExportOptions {
     }
 }
 
+/// Pictures to put on the pages above ink and stickers: the text labels, drawn by the app because
+/// only it has the device's fonts. One picture can be put in several places.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagePictures {
+    pub pictures: Vec<PictureSize>,
+    pub places: Vec<PicturePlace>,
+}
+
+/// Size in pixels. The pixels themselves (RGBA, one picture after the other) come separately.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PictureSize {
+    pub width: usize,
+    pub height: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PicturePlace {
+    pub picture: usize,
+    /// 1-indexed page.
+    pub page: usize,
+    /// The picture's centre, 0..1 across and down the page as it is shown.
+    pub x: f32,
+    pub y: f32,
+    /// The picture's width as a share of the page's width as it is shown.
+    pub width: f32,
+}
+
 /// Inspects a PDF in memory and extracts exact page count and page dimensions (in PDF points).
 pub fn inspect_pdf(pdf_bytes: &[u8]) -> Result<PdfInfo, String> {
     let doc = Document::load_mem(pdf_bytes).map_err(|e| format!("Failed to parse PDF: {e}"))?;
@@ -62,10 +94,13 @@ pub fn inspect_pdf(pdf_bytes: &[u8]) -> Result<PdfInfo, String> {
 }
 
 /// Exports a PDF with vector annotations (highlighter multiply blend, smooth pen/pencil strokes,
-/// and music stickers) baked directly onto the pages, with optional custom flip-order flattening.
+/// and music stickers) and pictures of text labels baked directly onto the pages, with optional
+/// custom flip-order flattening.
 pub fn export_annotated_pdf(
     pdf_bytes: &[u8],
     annotations: &PageAnnotations,
+    pictures: &PagePictures,
+    picture_pixels: &[u8],
     options: &ExportOptions,
 ) -> Result<Vec<u8>, String> {
     let mut doc = Document::load_mem(pdf_bytes).map_err(|e| format!("Failed to parse PDF: {e}"))?;
@@ -97,11 +132,18 @@ pub fn export_annotated_pdf(
             None
         };
 
+        let picture_ids = add_pictures(&mut doc, &pictures.pictures, picture_pixels)?;
+        let mut places_by_page: BTreeMap<usize, Vec<&PicturePlace>> = BTreeMap::new();
+        for place in &pictures.places {
+            places_by_page.entry(place.page).or_default().push(place);
+        }
+
         for (&page_num_u32, &page_id) in &pages_map {
             let page_num = page_num_u32 as usize;
             let page_strokes = strokes_by_page.get(&page_num);
             let page_stickers = stickers_by_page.get(&page_num);
-            if page_strokes.is_none() && page_stickers.is_none() {
+            let page_places = places_by_page.get(&page_num);
+            if page_strokes.is_none() && page_stickers.is_none() && page_places.is_none() {
                 continue;
             }
 
@@ -198,10 +240,41 @@ pub fn export_annotated_pdf(
                 }
             }
 
+            let mut xobjects: Vec<(String, ObjectId)> = Vec::new();
+            for place in page_places.into_iter().flatten() {
+                let (Some(size), Some(&id)) =
+                    (pictures.pictures.get(place.picture), picture_ids.get(place.picture))
+                else {
+                    continue;
+                };
+                let name = format!("FolioLabel{}", place.picture);
+                let (shown_w, shown_h) = if rotation == 90 || rotation == 270 {
+                    (box_h, box_w)
+                } else {
+                    (box_w, box_h)
+                };
+                let half_w = place.width / 2.0;
+                let half_h = half_w * size.height as f32 / size.width as f32 * shown_w / shown_h;
+                // Three corners as shown, so the picture stands upright on turned pages too.
+                let corner =
+                    |nx: f32, ny: f32| map_norm_to_pdf(nx, ny, x0, y0, box_w, box_h, rotation);
+                let (ox, oy) = corner(place.x - half_w, place.y + half_h);
+                let (rx, ry) = corner(place.x + half_w, place.y + half_h);
+                let (tx, ty) = corner(place.x - half_w, place.y - half_h);
+                ops.push_str(&format!(
+                    "q {:.3} {:.3} {:.3} {:.3} {ox:.3} {oy:.3} cm /{name} Do Q\n",
+                    rx - ox,
+                    ry - oy,
+                    tx - ox,
+                    ty - oy,
+                ));
+                xobjects.push((name, id));
+            }
+
             ops.push_str("Q\n");
 
-            // Attach ExtGState & Font resources cleanly to this page's Resources dict
-            attach_page_resources(&mut doc, page_id, &ext_gstates, font_id)?;
+            // Attach ExtGState, XObject & Font resources cleanly to this page's Resources dict
+            attach_page_resources(&mut doc, page_id, &ext_gstates, &xobjects, font_id)?;
             append_page_content_stream(&mut doc, page_id, ops.into_bytes())?;
         }
     }
@@ -537,53 +610,96 @@ fn map_norm_to_pdf(
     }
 }
 
+/// Adds each picture once, as an image with its transparency beside it.
+fn add_pictures(
+    doc: &mut Document,
+    sizes: &[PictureSize],
+    pixels: &[u8],
+) -> Result<Vec<ObjectId>, String> {
+    let mut rest = pixels;
+    let mut ids = Vec::with_capacity(sizes.len());
+    for size in sizes {
+        let count = size.width * size.height;
+        if count == 0 || rest.len() < count * 4 {
+            return Err("A text label's picture is incomplete".to_string());
+        }
+        let (rgba, after) = rest.split_at(count * 4);
+        rest = after;
+        let mut colors = Vec::with_capacity(count * 3);
+        let mut alphas = Vec::with_capacity(count);
+        for px in rgba.chunks_exact(4) {
+            colors.extend_from_slice(&px[..3]);
+            alphas.push(px[3]);
+        }
+        // Fast compression: flat colors get small anyway, and someone is waiting.
+        let mut add = |space: &str, data: Vec<u8>, mask: Option<ObjectId>| -> Result<ObjectId, String> {
+            let mut packed = ZlibEncoder::new(Vec::new(), Compression::fast());
+            let data = packed
+                .write_all(&data)
+                .and_then(|()| packed.finish())
+                .map_err(|e| format!("Failed to compress a text label: {e}"))?;
+            let mut dict = dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => size.width as i64,
+                "Height" => size.height as i64,
+                "ColorSpace" => space,
+                "BitsPerComponent" => 8,
+                "Filter" => "FlateDecode",
+            };
+            if let Some(mask) = mask {
+                dict.set("SMask", Object::Reference(mask));
+            }
+            Ok(doc.add_object(Stream::new(dict, data)))
+        };
+        let mask = add("DeviceGray", alphas, None)?;
+        ids.push(add("DeviceRGB", colors, Some(mask))?);
+    }
+    Ok(ids)
+}
+
+/// The page's resources. Many PDFs keep them on a parent, for all pages together.
+fn inherited_resources(doc: &Document, mut id: ObjectId) -> Dictionary {
+    for _ in 0..16 {
+        let Ok(dict) = doc.get_dictionary(id) else { break };
+        if let Ok(found) = dict.get(b"Resources") {
+            return doc
+                .dereference(found)
+                .and_then(|(_, o)| o.as_dict())
+                .cloned()
+                .unwrap_or_default();
+        }
+        let Ok(parent) = dict.get(b"Parent").and_then(Object::as_reference) else { break };
+        id = parent;
+    }
+    Dictionary::new()
+}
+
 fn attach_page_resources(
     doc: &mut Document,
     page_id: ObjectId,
     ext_gstates: &[(String, ObjectId)],
+    xobjects: &[(String, ObjectId)],
     font_id: Option<ObjectId>,
 ) -> Result<(), String> {
-    // Resolve or clone existing Resources dictionary onto the page directly
-    let mut resources = {
-        let page_dict = doc
-            .get_dictionary(page_id)
-            .map_err(|e| format!("Page dictionary missing: {e}"))?;
-        match page_dict.get(b"Resources") {
-            Ok(Object::Dictionary(d)) => d.clone(),
-            Ok(Object::Reference(r)) => doc
-                .get_dictionary(*r)
-                .map(|d| d.clone())
-                .unwrap_or_else(|_| Dictionary::new()),
-            _ => Dictionary::new(),
+    // The page gets its own copy, with the additions
+    let mut resources = inherited_resources(doc, page_id);
+    let fonts: Vec<(String, ObjectId)> =
+        font_id.map(|id| ("FolioFont".to_string(), id)).into_iter().collect();
+    for (kind, added) in [("ExtGState", ext_gstates), ("XObject", xobjects), ("Font", &fonts)] {
+        if added.is_empty() {
+            continue;
         }
-    };
-
-    if !ext_gstates.is_empty() {
-        let mut gs_dict = match resources.get(b"ExtGState") {
-            Ok(Object::Dictionary(d)) => d.clone(),
-            Ok(Object::Reference(r)) => doc
-                .get_dictionary(*r)
-                .map(|d| d.clone())
-                .unwrap_or_else(|_| Dictionary::new()),
-            _ => Dictionary::new(),
-        };
-        for (name, id) in ext_gstates {
-            gs_dict.set(name.as_bytes(), Object::Reference(*id));
+        let mut dict = resources
+            .get(kind.as_bytes())
+            .and_then(|o| doc.dereference(o))
+            .and_then(|(_, o)| o.as_dict())
+            .cloned()
+            .unwrap_or_default();
+        for (name, id) in added {
+            dict.set(name.as_bytes(), Object::Reference(*id));
         }
-        resources.set("ExtGState", Object::Dictionary(gs_dict));
-    }
-
-    if let Some(fid) = font_id {
-        let mut font_dict = match resources.get(b"Font") {
-            Ok(Object::Dictionary(d)) => d.clone(),
-            Ok(Object::Reference(r)) => doc
-                .get_dictionary(*r)
-                .map(|d| d.clone())
-                .unwrap_or_else(|_| Dictionary::new()),
-            _ => Dictionary::new(),
-        };
-        font_dict.set("FolioFont", Object::Reference(fid));
-        resources.set("Font", Object::Dictionary(font_dict));
+        resources.set(kind, Object::Dictionary(dict));
     }
 
     let page_dict = doc
@@ -610,7 +726,11 @@ fn append_page_content_stream(
         .get_dictionary(page_id)
         .ok()
         .and_then(|d| d.get(b"Contents").ok())
-        .cloned();
+        // The list of streams can be an object of its own; a list inside a list is not allowed.
+        .map(|o| match doc.dereference(o) {
+            Ok((_, Object::Array(streams))) => Object::Array(streams.clone()),
+            _ => o.clone(),
+        });
 
     let new_contents = match existing_contents {
         Some(Object::Reference(r)) => Object::Array(vec![
@@ -734,6 +854,114 @@ mod tests {
     use super::*;
     use crate::ink::InkPoint;
 
+    fn page_content(doc: &Document, page: u32) -> String {
+        let content = doc.get_page_content(doc.get_pages()[&page]).unwrap();
+        String::from_utf8_lossy(&content).into_owned()
+    }
+
+    /// The six numbers that place a label on the page.
+    fn placed(content: &str) -> Vec<f32> {
+        let end = content.find(" cm /FolioLabel0 Do").expect("a label on the page");
+        let start = content[..end].rfind("q ").unwrap() + 2;
+        content[start..end].split(' ').map(|n| n.parse().unwrap()).collect()
+    }
+
+    const KEEP_ORDER: ExportOptions =
+        ExportOptions { include_annotations: true, custom_page_order: None };
+
+    /// A label of 4 x 2 pixels, a quarter of the page wide, on pages 1 and 2.
+    fn one_label() -> (PagePictures, Vec<u8>) {
+        let place = |page| PicturePlace { picture: 0, page, x: 0.5, y: 0.25, width: 0.25 };
+        let pictures = PagePictures {
+            pictures: vec![PictureSize { width: 4, height: 2 }],
+            places: vec![place(1), place(2)],
+        };
+        (pictures, [[220, 38, 38, 128]; 8].concat())
+    }
+
+    #[test]
+    fn labels_are_put_where_they_are_shown_and_stored_once() {
+        let (pictures, pixels) = one_label();
+        let pdf = generate_demo_score_pdf().unwrap();
+        let exported =
+            export_annotated_pdf(&pdf, &PageAnnotations::default(), &pictures, &pixels, &KEEP_ORDER)
+                .unwrap();
+        let doc = Document::load_mem(&exported).unwrap();
+        // 612 x 792 points: a quarter wide is 153, half as high, centred on (306, 594).
+        assert_eq!(placed(&page_content(&doc, 1)), [153.0, 0.0, 0.0, 76.5, 229.5, 555.75]);
+        assert_eq!(placed(&page_content(&doc, 2)), [153.0, 0.0, 0.0, 76.5, 229.5, 555.75]);
+        assert!(!page_content(&doc, 3).contains("FolioLabel"));
+        let images: Vec<&Stream> = doc
+            .objects
+            .values()
+            .filter_map(|o| o.as_stream().ok())
+            .filter(|s| s.dict.get(b"Subtype").and_then(Object::as_name).is_ok_and(|n| n == b"Image"))
+            .collect();
+        assert_eq!(images.len(), 2, "one picture and its transparency");
+        let picture = images.iter().find(|s| s.dict.has(b"SMask")).unwrap();
+        let mask = picture.dict.get(b"SMask").and_then(Object::as_reference).unwrap();
+        let data = |s: &Stream| s.decompressed_content().unwrap();
+        assert_eq!(data(picture), [[220, 38, 38]; 8].concat());
+        assert_eq!(data(doc.get_object(mask).unwrap().as_stream().unwrap()), [128; 8]);
+    }
+
+    #[test]
+    fn labels_stand_upright_on_turned_pages() {
+        let (pictures, pixels) = one_label();
+        let mut doc = Document::load_mem(&generate_demo_score_pdf().unwrap()).unwrap();
+        let page = doc.get_pages()[&1];
+        doc.get_dictionary_mut(page).unwrap().set("Rotate", 90);
+        let mut pdf = Vec::new();
+        doc.save_to(&mut pdf).unwrap();
+        let exported =
+            export_annotated_pdf(&pdf, &PageAnnotations::default(), &pictures, &pixels, &KEEP_ORDER)
+                .unwrap();
+        // Shown 792 wide: 198 x 99, its width running up the page before the turn.
+        assert_eq!(
+            placed(&page_content(&Document::load_mem(&exported).unwrap(), 1)),
+            [0.0, 198.0, -99.0, 0.0, 202.5, 297.0]
+        );
+    }
+
+    #[test]
+    fn a_page_keeps_its_music_when_resources_and_contents_are_kept_elsewhere() {
+        let (pictures, pixels) = one_label();
+        let mut doc = Document::load_mem(&generate_demo_score_pdf().unwrap()).unwrap();
+        let page = doc.get_pages()[&1];
+        // Resources on the parent, and the list of contents as an object of its own.
+        let dict = doc.get_dictionary_mut(page).unwrap();
+        let resources = dict.remove(b"Resources").unwrap();
+        let contents = dict.remove(b"Contents").unwrap();
+        let parent = dict.get(b"Parent").and_then(Object::as_reference).unwrap();
+        doc.get_dictionary_mut(parent).unwrap().set("Resources", resources);
+        let list = doc.add_object(Object::Array(vec![contents]));
+        doc.get_dictionary_mut(page).unwrap().set("Contents", Object::Reference(list));
+        let mut pdf = Vec::new();
+        doc.save_to(&mut pdf).unwrap();
+
+        let exported =
+            export_annotated_pdf(&pdf, &PageAnnotations::default(), &pictures, &pixels, &KEEP_ORDER)
+                .unwrap();
+        let doc = Document::load_mem(&exported).unwrap();
+        let page = doc.get_dictionary(doc.get_pages()[&1]).unwrap();
+        let resources = page.get(b"Resources").and_then(Object::as_dict).unwrap();
+        assert!(resources.get(b"Font").and_then(Object::as_dict).unwrap().has(b"F2"));
+        assert!(resources.get(b"XObject").and_then(Object::as_dict).unwrap().has(b"FolioLabel0"));
+        let parts = page.get(b"Contents").and_then(Object::as_array).unwrap();
+        assert!(parts.iter().all(|p| {
+            doc.get_object(p.as_reference().unwrap()).unwrap().as_stream().is_ok()
+        }));
+        assert_eq!(parts.len(), 3);
+    }
+
+    #[test]
+    fn a_label_without_all_its_pixels_is_an_error() {
+        let (pictures, pixels) = one_label();
+        let pdf = generate_demo_score_pdf().unwrap();
+        let none = PageAnnotations::default();
+        assert!(export_annotated_pdf(&pdf, &none, &pictures, &pixels[1..], &KEEP_ORDER).is_err());
+    }
+
     #[test]
     fn demo_score_generates_six_valid_pages() {
         let pdf = generate_demo_score_pdf().expect("demo score should build");
@@ -777,6 +1005,8 @@ mod tests {
         let exported = export_annotated_pdf(
             &pdf,
             &annotations,
+            &PagePictures::default(),
+            &[],
             &ExportOptions {
                 include_annotations: true,
                 custom_page_order: Some(vec![1, 2, 3, 2, 5, 6]),
@@ -814,11 +1044,11 @@ mod tests {
             stickers: vec![],
         };
         let options = ExportOptions { include_annotations: true, custom_page_order: None };
+        let pdf = generate_demo_score_pdf().unwrap();
         let exported =
-            export_annotated_pdf(&generate_demo_score_pdf().unwrap(), &annotations, &options).unwrap();
+            export_annotated_pdf(&pdf, &annotations, &PagePictures::default(), &[], &options).unwrap();
         let doc = Document::load_mem(&exported).unwrap();
-        let content = doc.get_page_content(doc.get_pages()[&1]).unwrap();
-        let content = String::from_utf8_lossy(&content);
+        let content = page_content(&doc, 1);
         let ink = &content[content.find("/FolioGS0 gs").expect("ink on the page")..];
         assert_eq!(ink.matches(" gs ").count(), 4);
         assert_eq!(ink.matches("\nS\n").count(), 4);

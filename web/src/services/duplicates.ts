@@ -27,15 +27,15 @@ function toHex(bytes: Uint8Array): string {
   return out;
 }
 
+/** How many marks a PDF of the score can show: ink, stickers and text. */
+export function countPdfMarks(score: Pick<ScoreRecord, 'annotations'>): number {
+  const a = score.annotations;
+  return (a?.strokes?.length ?? 0) + (a?.stickers?.length ?? 0) + (a?.textLabels?.length ?? 0);
+}
+
 /** Ink, stickers, text or jump buttons someone added to the score. */
 export function hasMarks(score: Pick<ScoreRecord, 'annotations' | 'jumpMarkers'>): boolean {
-  const a = score.annotations;
-  return (
-    (a?.strokes?.length ?? 0) > 0 ||
-    (a?.stickers?.length ?? 0) > 0 ||
-    (a?.textLabels?.length ?? 0) > 0 ||
-    (score.jumpMarkers?.length ?? 0) > 0
-  );
+  return countPdfMarks(score) > 0 || (score.jumpMarkers?.length ?? 0) > 0;
 }
 
 /**

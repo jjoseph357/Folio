@@ -1,4 +1,5 @@
 import initWasm, * as wasm from '../wasm-pkg/folio_wasm';
+import { drawLabelPictures } from '../engine/labelPictures';
 import type {
   ExportOptions,
   InkPoint,
@@ -89,12 +90,16 @@ export function inspectPdf(pdfBytes: Uint8Array): PdfInfo {
   return wasm.inspect_pdf(pdfBytes) as PdfInfo;
 }
 
+/** A copy of the PDF with ink, stamps and text labels on its pages. */
 export function exportAnnotatedPdf(
   pdfBytes: Uint8Array,
   annotations: PageAnnotations,
   options: ExportOptions,
 ): Uint8Array {
-  return wasm.export_annotated_pdf(pdfBytes, annotations, options);
+  const { pixels, ...labels } = drawLabelPictures(
+    options.includeAnnotations ? (annotations.textLabels ?? []) : [],
+  );
+  return wasm.export_annotated_pdf(pdfBytes, annotations, labels, pixels, options);
 }
 
 export function generateDemoScorePdf(): Uint8Array {

@@ -1,5 +1,5 @@
 use folio_core::{
-    ExportOptions, InkPoint, InkStroke, JumpMarker, LayoutConfig, PageAnnotations,
+    ExportOptions, InkPoint, InkStroke, JumpMarker, LayoutConfig, PageAnnotations, PagePictures,
     ink, navigation, pdf_engine, prefetch,
 };
 use js_sys::Uint8Array;
@@ -107,12 +107,21 @@ pub fn inspect_pdf(pdf_bytes: &[u8]) -> Result<JsValue, JsValue> {
 pub fn export_annotated_pdf(
     pdf_bytes: &[u8],
     annotations_js: JsValue,
+    pictures_js: JsValue,
+    picture_pixels: &[u8],
     options_js: JsValue,
 ) -> Result<Uint8Array, JsValue> {
     let annotations: PageAnnotations = serde_wasm_bindgen::from_value(annotations_js)?;
+    let pictures: PagePictures = serde_wasm_bindgen::from_value(pictures_js)?;
     let options: ExportOptions = serde_wasm_bindgen::from_value(options_js)?;
-    let out = pdf_engine::export_annotated_pdf(pdf_bytes, &annotations, &options)
-        .map_err(|e| JsValue::from_str(&e))?;
+    let out = pdf_engine::export_annotated_pdf(
+        pdf_bytes,
+        &annotations,
+        &pictures,
+        picture_pixels,
+        &options,
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
     Ok(Uint8Array::from(out.as_slice()))
 }
 

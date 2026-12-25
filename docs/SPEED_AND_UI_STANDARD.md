@@ -244,7 +244,6 @@ Reader behaviour that can be tested in Chrome gets a Playwright test in `web/e2e
 
 Fix these when you are working nearby.
 
-- Text labels are not in a downloaded, shared or uploaded PDF, though the window counts them as marks. Ink and stamps are. `pdf_engine.rs` has to learn to draw them (`e2e/marks.spec.ts` has the test, marked `test.fail`).
 - Many buttons and fields inside windows are 24 to 38 pt high on a touch screen, under the 44 pt above: most in the metronome, layout, text label and jump button windows. The X of every window is 44 pt, and tested.
 - The tests check hands-free turning by camera only for switching the camera off, not that a tilt or blink turns the page. Google Drive sync is tested below the interface, not in the browser.
 

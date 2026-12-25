@@ -7,7 +7,7 @@ vi.mock('../storage/db', () => ({
 
 import { getScorePdf, setScorePdfHash } from '../storage/db';
 import type { ScoreRecord } from '../types/score';
-import { findSamePdf, fingerprintPdf, hasMarks, sameTitle, uniqueTitle } from './duplicates';
+import { countPdfMarks, findSamePdf, fingerprintPdf, hasMarks, sameTitle, uniqueTitle } from './duplicates';
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 
@@ -182,5 +182,13 @@ describe('findSamePdf', () => {
         pdfHash: hash,
       }),
     ).toBeNull();
+  });
+});
+
+describe('countPdfMarks', () => {
+  it('counts ink, stickers and text, but not jump buttons, which no PDF shows', () => {
+    const annotations = { strokes: [{}, {}], stickers: [{}], textLabels: [{}] } as never;
+    expect(countPdfMarks({ annotations })).toBe(4);
+    expect(countPdfMarks(score({ jumpMarkers: [{}] as never }))).toBe(0);
   });
 });

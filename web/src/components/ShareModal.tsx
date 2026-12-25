@@ -26,6 +26,8 @@ import {
 } from '../services/socialClient';
 import { FriendListFooter, FriendSearchBox, friendRowStyle, useFriendList } from './FriendList';
 import { exportAnnotatedPdf } from '../wasm/engine';
+import { countPdfMarks } from '../services/duplicates';
+import { afterPaint } from '../utils/afterPaint';
 import type { ScoreRecord } from '../types/score';
 import { canShareFileType, shareLabel } from '../utils/shareSupport';
 
@@ -204,11 +206,9 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     setBusy(true);
     setError(null);
     try {
+      await afterPaint();
       let outBytes = pdfBytes;
-      const hasMarks =
-        score.annotationsVisible &&
-        (score.annotations.strokes.length > 0 || score.annotations.stickers.length > 0);
-      if (hasMarks) {
+      if (score.annotationsVisible && countPdfMarks(score) > 0) {
         try {
           outBytes = exportAnnotatedPdf(pdfBytes, score.annotations, {
             includeAnnotations: true,

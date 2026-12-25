@@ -430,6 +430,122 @@ export function drawStickersOnCtx(
   }
 }
 
+interface TextLabelLayout {
+  lines: string[];
+  fontPx: number;
+  /** Width of the outline around the letters, on each side. */
+  outline: number;
+  border: number;
+  radius: number;
+  boxW: number;
+  boxH: number;
+}
+
+/** Where a line may break, as in the browser: after spaces and hyphens, and between CJK letters. */
+const LINE_PIECES =
+  /\s+|[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]|[^\s\-\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]+-*|-+/gu;
+
+function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
+  const paragraphs = text.split('\n').map((line) => line.match(LINE_PIECES) ?? []);
+  // A word is never broken, so the longest one sets the least width.
+  let max = maxWidth;
+  for (const piece of paragraphs.flat()) max = Math.max(max, ctx.measureText(piece.trim()).width);
+  const lines: string[] = [];
+  for (const pieces of paragraphs) {
+    let line = '';
+    for (const piece of pieces) {
+      if (line.trim() && ctx.measureText((line + piece).trimEnd()).width > max + 0.5) {
+        lines.push(line.trimEnd());
+        line = piece.trimStart();
+      } else {
+        line += piece;
+      }
+    }
+    lines.push(line.trimEnd());
+  }
+  return lines;
+}
+
+/**
+ * The size and lines of a text label on a page `w` wide, the same as the label's button in
+ * PageCanvas. Leaves the label's font set on `ctx`.
+ */
+export function layoutTextLabel(
+  ctx: CanvasRenderingContext2D,
+  lb: TextLabelItem,
+  w: number,
+): TextLabelLayout {
+  const scale = w / 640;
+  const fontPx = Math.max(7, lb.fontSize * scale);
+  ctx.font = `${lb.fontStyle} ${lb.fontWeight} ${fontPx.toFixed(1)}px ${getTextLabelFontCss(lb.fontFamily)}`;
+  const shaped = lb.bgShape !== 'none';
+  const border = shaped && lb.borderColor && lb.borderWidth > 0 ? Math.max(0.5, lb.borderWidth * scale) : 0;
+  const edgeX = (shaped ? (lb.bgShape === 'pill' ? 13 : 9) : 4) * scale + border;
+  const edgeY = (shaped ? 4 : 2) * scale + border;
+  // On the page a label takes at most 80 %, and no more than there is to the right of its middle.
+  const lines = wrapText(ctx, lb.text, Math.min(0.8, 1 - lb.x) * w - edgeX * 2);
+  const boxW = Math.max(...lines.map((line) => ctx.measureText(line).width)) + edgeX * 2;
+  const boxH = lines.length * fontPx * 1.2 + edgeY * 2;
+  const radius =
+    lb.bgShape === 'pill' ? boxH / 2 : lb.bgShape === 'rounded' ? 9 * scale : lb.bgShape === 'square' ? 2 * scale : 0;
+  return {
+    lines,
+    fontPx,
+    outline: lb.textOutlineColor ? Math.max(0.75, scale) : 0,
+    border,
+    radius: Math.min(radius, boxW / 2, boxH / 2),
+    boxW,
+    boxH,
+  };
+}
+
+/** Draws a label with its middle at (cx, cy). Call right after its `layoutTextLabel`. */
+export function drawTextLabel(
+  ctx: CanvasRenderingContext2D,
+  lb: TextLabelItem,
+  layout: TextLabelLayout,
+  cx: number,
+  cy: number,
+) {
+  const { lines, fontPx, outline, border, radius, boxW, boxH } = layout;
+  const box = (inset: number) => {
+    const rect = [cx - boxW / 2 + inset, cy - boxH / 2 + inset, boxW - inset * 2, boxH - inset * 2] as const;
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') ctx.roundRect(...rect, Math.max(0, radius - inset));
+    else ctx.rect(...rect);
+  };
+  ctx.save();
+  if (lb.bgShape !== 'none' && lb.bgColor) {
+    box(0);
+    ctx.globalAlpha = lb.bgOpacity;
+    ctx.fillStyle = lb.bgColor;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  if (border > 0 && lb.borderColor) {
+    box(border / 2);
+    ctx.strokeStyle = lb.borderColor;
+    ctx.lineWidth = border;
+    ctx.stroke();
+  }
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  // The font's own height is centred in each line, as the browser does.
+  const { fontBoundingBoxAscent: up, fontBoundingBoxDescent: down } = ctx.measureText('x');
+  const lineH = fontPx * 1.2;
+  const firstY = cy - ((lines.length - 1) * lineH) / 2 + (up - down) / 2;
+  if (outline > 0 && lb.textOutlineColor) {
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = lb.textOutlineColor;
+    ctx.lineWidth = outline * 2;
+    lines.forEach((line, i) => ctx.strokeText(line, cx, firstY + i * lineH));
+  }
+  ctx.fillStyle = lb.textColor;
+  lines.forEach((line, i) => ctx.fillText(line, cx, firstY + i * lineH));
+  ctx.restore();
+}
+
 export function drawTextLabelsOnCtx(
   ctx: CanvasRenderingContext2D,
   labels: TextLabelItem[],
@@ -437,67 +553,8 @@ export function drawTextLabelsOnCtx(
   h: number,
 ) {
   for (const lb of labels) {
-    const scale = w / 640;
-    const fontPx = Math.max(7, lb.fontSize * scale);
-    const lines = lb.text.split('\n');
     ctx.save();
-    ctx.font = `${lb.fontStyle} ${lb.fontWeight} ${fontPx.toFixed(1)}px ${getTextLabelFontCss(lb.fontFamily)}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    const lineH = fontPx * 1.2;
-    let maxLineW = 0;
-    for (const line of lines) {
-      maxLineW = Math.max(maxLineW, ctx.measureText(line).width);
-    }
-    const cx = lb.x * w;
-    const cy = lb.y * h;
-    const padX = lb.bgShape === 'none' ? 2 * scale : (lb.bgShape === 'pill' ? 12 : 8) * scale;
-    const padY = lb.bgShape === 'none' ? 1 * scale : 4 * scale;
-    const boxW = maxLineW + padX * 2;
-    const boxH = lines.length * lineH + padY * 2;
-    const bx = cx - boxW / 2;
-    const by = cy - boxH / 2;
-
-    if (lb.bgShape !== 'none' && (lb.bgColor || (lb.borderColor && lb.borderWidth > 0))) {
-      const r =
-        lb.bgShape === 'pill'
-          ? boxH / 2
-          : lb.bgShape === 'rounded'
-            ? Math.min(8 * scale, boxH / 2)
-            : 1.5 * scale;
-      ctx.beginPath();
-      if (typeof ctx.roundRect === 'function') {
-        ctx.roundRect(bx, by, boxW, boxH, r);
-      } else {
-        ctx.rect(bx, by, boxW, boxH);
-      }
-      if (lb.bgColor) {
-        ctx.save();
-        ctx.globalAlpha = lb.bgOpacity;
-        ctx.fillStyle = lb.bgColor;
-        ctx.fill();
-        ctx.restore();
-      }
-      if (lb.borderColor && lb.borderWidth > 0) {
-        ctx.strokeStyle = lb.borderColor;
-        ctx.lineWidth = Math.max(0.5, lb.borderWidth * scale);
-        ctx.stroke();
-      }
-    }
-
-    const startY = cy - ((lines.length - 1) * lineH) / 2;
-    for (let i = 0; i < lines.length; i++) {
-      const ly = startY + i * lineH;
-      if (lb.textOutlineColor) {
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = lb.textOutlineColor;
-        ctx.lineWidth = Math.max(1.5, fontPx * 0.16);
-        ctx.strokeText(lines[i], cx, ly);
-      }
-      ctx.fillStyle = lb.textColor;
-      ctx.fillText(lines[i], cx, ly);
-    }
+    drawTextLabel(ctx, lb, layoutTextLabel(ctx, lb, w), lb.x * w, lb.y * h);
     ctx.restore();
   }
 }
