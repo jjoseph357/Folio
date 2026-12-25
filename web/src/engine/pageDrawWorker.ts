@@ -14,7 +14,9 @@ type PdfDoc = Awaited<ReturnType<PdfjsModule['getDocument']>['promise']>;
 export type DrawSize =
   /** As wide as fits `cssWidth` × `maxCssHeight`: the page's shape is only known here. */
   | { kind: 'reader'; cssWidth: number; maxCssHeight: number; dpr: number }
-  | { kind: 'exact'; pxWidth: number };
+  | { kind: 'exact'; pxWidth: number }
+  /** Only this part of a page that is `pageWidth` wide (see pagePart.ts). */
+  | { kind: 'part'; pageWidth: number; x: number; y: number; width: number; height: number };
 
 export type ToDrawWorker =
   | { t: 'init'; options: Record<string, unknown>; workerSrc: string }
@@ -149,7 +151,12 @@ async function draw(req: number, docId: string, pageNumber: number, size: DrawSi
     let drawnWidth: number;
     let shrink = 1;
     let height: number;
-    if (size.kind === 'exact') {
+    let partWidth: number | null = null;
+    if (size.kind === 'part') {
+      drawnWidth = size.pageWidth;
+      partWidth = size.width;
+      height = size.height;
+    } else if (size.kind === 'exact') {
       // A very long page narrower, so its picture stays one an iPad can hold.
       drawnWidth = Math.min(size.pxWidth, Math.floor(Math.sqrt(12_000_000 * aspectRatio)));
       height = Math.max(1, Math.round(drawnWidth / aspectRatio));
@@ -160,8 +167,11 @@ async function draw(req: number, docId: string, pageNumber: number, size: DrawSi
       shrink = picture.drawnWidth / picture.width;
       height = picture.height;
     }
-    const vp = page.getViewport({ scale: drawnWidth / Math.max(1, base.width) });
-    const width = Math.max(1, Math.round(drawnWidth / shrink));
+    const vp = page.getViewport({
+      scale: drawnWidth / Math.max(1, base.width),
+      ...(size.kind === 'part' ? { offsetX: -size.x, offsetY: -size.y } : {}),
+    });
+    const width = partWidth ?? Math.max(1, Math.round(drawnWidth / shrink));
     const canvas = new OffscreenCanvas(width * shrink, height * shrink);
     // Drawn on the graphics chip, like a page canvas: scans are shrunk there, and the
     // finished picture stays there, ready for the screen with no copy.

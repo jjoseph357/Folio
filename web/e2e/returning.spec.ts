@@ -2,7 +2,7 @@
 // Folio is behind other apps, and it doesn't say so. The music must be there again on return,
 // and an empty picture must never be kept as a page's saved one.
 import { expect, test, type Page } from '@playwright/test';
-import { blockOutside, importAndOpen, openFirstScore } from './fixtures';
+import { blockOutside, importAndOpen, line, openFirstScore, pageBox, penStroke, setLayout } from './fixtures';
 
 /**
  * Adds `window.sleep()`: hides Folio, empties its canvases and every picture in memory (they
@@ -122,6 +122,40 @@ test.describe('coming back after the iPad was off', () => {
     await page.setViewportSize({ width: 820, height: 1180 });
     await blockOutside(page);
     await canLosePictures(page);
+  });
+
+  test('a page zoomed in far has its music and its ink again', async ({ page }) => {
+    await importAndOpen(page, 4);
+    await setLayout(page, 1);
+    await expectMusic(page, 1);
+    await page.getByRole('button', { name: 'Highlighter', exact: true }).click();
+    const box = await pageBox(page, 1);
+    const y = box.y + box.height * ((792 - 287) / 792);
+    const cdp = await page.context().newCDPSession(page);
+    await penStroke(cdp, line([box.x + 60, y], [box.x + 300, y]));
+    await page.mouse.move(box.x + 180, y);
+    await page.keyboard.down('Control');
+    for (let i = 0; i < 9; i++) {
+      await page.mouse.wheel(0, -50);
+      await page.waitForTimeout(30);
+    }
+    await page.keyboard.up('Control');
+    /** The part on the screen: how dark its notes are, and how much of it is highlighted. */
+    const part = () =>
+      page.evaluate(() => {
+        const [notes, ink] = ['canvas[data-picture]', 'canvas[data-picture] ~ canvas[data-ink]'].map((sel) => {
+          const c = document.querySelector<HTMLCanvasElement>(sel);
+          if (!c) return 0;
+          const { data } = c.getContext('2d')!.getImageData(0, 0, c.width, c.height);
+          let n = 0;
+          for (let i = 0; i < data.length; i += 4) if (sel.endsWith('[data-picture]') ? data[i] < 100 : data[i + 3] > 40) n++;
+          return n === data.length / 4 ? 0 : n;
+        });
+        return notes > 2000 && ink > 2000;
+      });
+    await expect.poll(part).toBe(true);
+    await sleep(page);
+    await expect.poll(part, { timeout: 5000 }).toBe(true);
   });
 
   test('the page on screen has its music again, and so do the pages turned to', async ({ page }) => {

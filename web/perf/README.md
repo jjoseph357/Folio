@@ -76,6 +76,10 @@ node perf/battery.mjs D:\path\to\score.pdf
 
 `SECS` is how long each line is measured (60), and `ONLY` measures just the lines with that in their name (`ONLY=metronome`, `ONLY=everyday`). The camera and microphone are Chrome's pretend ones. The hidden page is only told it is hidden, so it shows what Folio stops by itself, not what the browser stops for it. Animations cost more on a computer with a faster screen, so compare builds on the same one.
 
+## Zooming in
+
+`node perf/zoom.mjs <file.pdf>` zooms in with one and two pages up, moves the page about, and says how sharp the picture on the screen is (picture pixels for each pixel of the screen: 1 is sharp, less is stretched), how soon it is finished, the longest frame and the long tasks, and how many megapixels the reader's canvases hold. It needs the same build as `battery.mjs`. Settings: `APP`, `THROTTLE`, `ZOOMS` (`3.5,8`) and `PAGES` (`1,2`).
+
 ## Libraries of every size, scores of every kind
 
 `make-library.py` makes test files out of made-up music (it needs Python with `pymupdf` and `pillow`), and `stress.mjs` puts them through everyday use in a new, empty Chrome profile each time. Write the files outside the repository; the largest are over a gigabyte.

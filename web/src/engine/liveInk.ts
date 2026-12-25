@@ -6,6 +6,7 @@ import {
   tracePolyline,
   traceRibbon,
 } from './inkRenderer';
+import type { PagePart } from './pagePart';
 import { PenPressure } from './penPressure';
 
 /**
@@ -17,6 +18,9 @@ import { PenPressure } from './penPressure';
  * provisional tail is copied back from it and the new tail drawn on top. Everything is drawn
  * opaque, and the canvas's CSS opacity makes the ink translucent, so overlapping pieces never
  * darken. Pencil ink is drawn as a solid shape and its graphite grain filled into that shape.
+ *
+ * The canvas may cover only a part of a zoomed page (pagePart.ts): everything is worked out in
+ * the page's own pixels, and both canvases are shifted to where the part lies on it.
  */
 
 interface Box {
@@ -74,8 +78,11 @@ export class LiveInkStroke {
   private readonly back: HTMLCanvasElement;
   private readonly bctx: CanvasRenderingContext2D;
   private readonly ownsShared: boolean;
+  /** The page's size, and the part of it on the canvas. */
   private readonly w: number;
   private readonly h: number;
+  private readonly view: Box;
+  private readonly minStep: number;
   private readonly uniform: boolean;
   private readonly paint: string | CanvasPattern;
   /** Finished samples (x, y, r) already drawn into the backing canvas. */
@@ -91,9 +98,14 @@ export class LiveInkStroke {
     private readonly tool: StrokeTool,
     private readonly color: string,
     private readonly width: number,
+    part: PagePart,
+    /** How far the page is zoomed in: the pen is followed that much more finely. */
+    zoom = 1,
   ) {
-    this.w = canvas.width;
-    this.h = canvas.height;
+    this.w = part.pageWidth;
+    this.h = part.pageHeight;
+    this.view = { x0: part.x, y0: part.y, x1: part.x + canvas.width, y1: part.y + canvas.height };
+    this.minStep = 0.0014 / Math.max(1, zoom);
     // One backing canvas serves every page; a second stroke at the same time gets its own.
     this.ownsShared = !sharedInUse;
     if (this.ownsShared) {
@@ -103,12 +115,14 @@ export class LiveInkStroke {
     } else {
       this.back = document.createElement('canvas');
     }
-    if (this.back.width !== this.w || this.back.height !== this.h) {
-      this.back.width = this.w;
-      this.back.height = this.h;
+    if (this.back.width !== canvas.width || this.back.height !== canvas.height) {
+      this.back.width = canvas.width;
+      this.back.height = canvas.height;
     }
     this.ctx = canvas.getContext('2d')!;
     this.bctx = this.back.getContext('2d')!;
+    this.ctx.setTransform(1, 0, 0, 1, -part.x, -part.y);
+    this.bctx.setTransform(1, 0, 0, 1, -part.x, -part.y);
     this.uniform = tool === 'highlighter';
     this.paint = inkPaint(this.ctx, tool, color);
   }
@@ -123,7 +137,7 @@ export class LiveInkStroke {
       this.startAgain();
     }
     const prev = this.points[this.points.length - 1];
-    if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) <= 0.0014) return;
+    if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) <= this.minStep) return;
     this.points.push({ x: pt.x, y: pt.y, pressure });
   }
 
@@ -175,12 +189,17 @@ export class LiveInkStroke {
     }
   }
 
+  private get resized() {
+    const { canvas, view } = this;
+    return canvas.width !== view.x1 - view.x0 || canvas.height !== view.y1 - view.y0;
+  }
+
   /** Draws what changed since the last call. */
   render() {
     const pts = this.points;
     const n = pts.length;
     // The canvas was resized under us (it is cleared then): stop drawing; the points still commit.
-    if (this.disposed || n === 0 || this.canvas.width !== this.w || this.canvas.height !== this.h) return;
+    if (this.disposed || n === 0 || this.resized) return;
     const s = this.done;
 
     // 1. Finish every segment whose following point is now known.
@@ -212,15 +231,16 @@ export class LiveInkStroke {
     if (!dirty) return;
 
     // 3. Repaint only that area of the visible canvas.
-    const x = Math.max(0, Math.floor(dirty.x0 - 2));
-    const y = Math.max(0, Math.floor(dirty.y0 - 2));
-    const rw = Math.min(this.w, Math.ceil(dirty.x1 + 2)) - x;
-    const rh = Math.min(this.h, Math.ceil(dirty.y1 + 2)) - y;
+    const { view } = this;
+    const x = Math.max(view.x0, Math.floor(dirty.x0 - 2));
+    const y = Math.max(view.y0, Math.floor(dirty.y0 - 2));
+    const rw = Math.min(view.x1, Math.ceil(dirty.x1 + 2)) - x;
+    const rh = Math.min(view.y1, Math.ceil(dirty.y1 + 2)) - y;
     if (rw <= 0 || rh <= 0) return;
     this.touched = union(this.touched, { x0: x, y0: y, x1: x + rw, y1: y + rh });
     const ctx = this.ctx;
     ctx.clearRect(x, y, rw, rh);
-    ctx.drawImage(this.back, x, y, rw, rh, x, y, rw, rh);
+    ctx.drawImage(this.back, x - view.x0, y - view.y0, rw, rh, x, y, rw, rh);
     if (tailCount > 1) this.trace(ctx, tail, 1, tailCount);
     if (this.tool === 'pencil') {
       ctx.save();
@@ -241,11 +261,12 @@ export class LiveInkStroke {
     this.disposed = true;
     const t = this.touched;
     if (t) {
-      if (this.canvas.width === this.w && this.canvas.height === this.h) {
+      if (!this.resized) {
         this.ctx.clearRect(t.x0, t.y0, t.x1 - t.x0, t.y1 - t.y0);
       }
       if (this.ownsShared) this.bctx.clearRect(t.x0, t.y0, t.x1 - t.x0, t.y1 - t.y0);
     }
+    if (!this.resized) this.ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (this.ownsShared) {
       sharedInUse = false;
     } else {

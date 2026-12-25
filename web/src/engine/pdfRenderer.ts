@@ -22,6 +22,7 @@ import {
   type DrawPriority,
   type EncodedPicture,
 } from './pageDrawPool';
+import type { PagePart } from './pagePart';
 import { loadPdfjs } from './pdfjs';
 import {
   checkPictures,
@@ -1670,6 +1671,39 @@ export class PdfRenderEngine {
         bitmap: picture.bitmap,
       },
     );
+  }
+
+  /** Whether parts of zoomed pages can be drawn: only the drawing workers do that. */
+  get drawsParts(): boolean {
+    return pageDrawingInWorkers() && !this.doc;
+  }
+
+  /** The finest picture of a page in memory, to stand in while a part of it is drawn. */
+  finestPicture(pageNumber: number): ImageBitmap | HTMLCanvasElement | null {
+    let best: RenderedPage | null = null;
+    for (const { rendered } of this.cache.values()) {
+      if (rendered.pageNumber !== pageNumber || this.isClosedBitmap(rendered.bitmap)) continue;
+      if (!best || pictureWorth(rendered) > pictureWorth(best)) best = rendered;
+    }
+    return best?.bitmap ?? null;
+  }
+
+  /** A part of a zoomed page, in the screen's own pixels. The caller closes the picture. */
+  async drawPart(pageNumber: number, part: PagePart, signal: AbortSignal): Promise<ImageBitmap> {
+    if (!this.hasDocument()) await this.loadPromise;
+    if (!this.drawsParts || this.destroyed) throw new Error('Parts of pages cannot be drawn');
+    if (signal.aborted) throw renderCancelled();
+    const { pageWidth, x, y, width, height } = part;
+    const handle = drawInWorker(this.docKey, pageNumber, { kind: 'part', pageWidth, x, y, width, height }, 0);
+    signal.addEventListener('abort', handle.cancel, { once: true });
+    this.activeMainRenders++;
+    try {
+      return (await handle.promise).bitmap;
+    } finally {
+      signal.removeEventListener('abort', handle.cancel);
+      this.activeMainRenders = Math.max(0, this.activeMainRenders - 1);
+      if (this.activeMainRenders === 0) this.releaseShownPagesWaiters();
+    }
   }
 
   /** One page drawn `pxWidth` wide by a drawing worker (thumbnails, covers). */

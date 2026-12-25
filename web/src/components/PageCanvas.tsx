@@ -7,23 +7,27 @@ import {
   type RenderedPage,
 } from '../engine/pdfRenderer';
 import {
-  changedInkRect,
-  drawStrokesOnCtx,
   eraseAreaFromStrokes,
-  inkChangeRects,
   inkOpacity,
-  samePiece,
-  strokeInkRect,
   strokesTouchedBy,
   type InkChange,
-  type InkRect,
 } from '../engine/inkRenderer';
+import {
+  isDrawnInParts,
+  partStyle,
+  partToDraw,
+  pictureDensity,
+  zoomedPageSize,
+  type PagePart,
+} from '../engine/pagePart';
 import { watchPictures, type Picture } from '../engine/pictureCheck';
 import { LiveInkStroke, releaseLiveInkBuffer } from '../engine/liveInk';
 import { NO_PRESSURE, simplifyInk } from '../engine/penPressure';
 import { safeUuid } from '../utils/uuid';
 import type { EraserMode } from './AnnotationDock';
+import { InkLayers, type EraseHint } from './InkLayers';
 import { getJumpButtonVisuals } from './JumpMarkerModal';
+import { SharpPart } from './SharpPart';
 import { buildTextOutlineShadow, hexToRgba } from './TextLabelModal';
 import {
   getTextLabelFontCss,
@@ -44,6 +48,10 @@ interface PageCanvasProps {
   targetCssWidth: number;
   maxCssHeight: number;
   settledZoom: number;
+  /** How many pages are up at once. */
+  pagesShown: number;
+  /** Tells when the page has moved under a finger, between two renders. */
+  onViewMoved: (moved: () => void) => () => void;
   isPinching: boolean;
   annotationsVisible: boolean;
   jumpMarkersVisible: boolean;
@@ -83,14 +91,6 @@ interface PageCanvasProps {
   previewSrc?: string;
 }
 
-/** Whether two stroke lists hold the same strokes in the same order. */
-function sameStrokes(a: InkStroke[], b: InkStroke[]): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
-
 export const PageCanvas: React.FC<PageCanvasProps> = ({
   pageNumber,
   previewSrc,
@@ -99,6 +99,8 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   targetCssWidth,
   maxCssHeight,
   settledZoom,
+  pagesShown,
+  onViewMoved,
   isPinching,
   annotationsVisible,
   jumpMarkersVisible,
@@ -132,8 +134,6 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   onMoveJump,
 }) => {
   const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const inkCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const inkOverCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -157,9 +157,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   const eraseLastRef = useRef<{ x: number; y: number } | null>(null);
   const [eraseView, setEraseView] = useState<InkStroke[] | null>(null);
   // What erasing changed since the ink was last painted, so only those pixels are repainted.
-  const eraseHintRef = useRef<{ from: InkStroke[]; to: InkStroke[]; changes: InkChange[] } | null>(
-    null,
-  );
+  const eraseHintRef = useRef<EraseHint | null>(null);
   // The size ring under the eraser is moved directly: following the Pencil re-renders nothing.
   const eraserRingRef = useRef<HTMLDivElement | null>(null);
   const resetErase = () => {
@@ -196,8 +194,19 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     rendered && rendered.pageNumber === pageNumber
       ? rendered.aspectRatio
       : engine.getCachedAspect(pageNumber);
-  const roomWidth = targetCssWidth * zoomFactor;
-  const roomHeight = maxCssHeight * zoomFactor;
+  // Zoomed in far, the page keeps its ordinary picture (and ink), and what is on the screen of
+  // it is drawn over that in the screen's own pixels: see pagePart.ts.
+  const density = pictureDensity(window.devicePixelRatio || 1, window.innerWidth, window.innerHeight);
+  const zoomedSize = zoomedPageSize(
+    computeFitCssWidth(targetCssWidth, maxCssHeight, initialAspect) * zoomFactor,
+    initialAspect,
+    density,
+  );
+  const [partsFail, setPartsFail] = useState(false);
+  const inParts = !partsFail && engine.drawsParts && isDrawnInParts(zoomedSize, zoomFactor, pagesShown);
+  const pictureZoom = inParts ? 1 : zoomFactor;
+  const roomWidth = targetCssWidth * pictureZoom;
+  const roomHeight = maxCssHeight * pictureZoom;
   const room = { width: roomWidth, maxHeight: roomHeight };
   const syncCached = engine.getCachedPage(pageNumber, room);
 
@@ -211,13 +220,61 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
   const aspectRatio = displayPage?.aspectRatio ?? initialAspect;
   const baseFitWidth = computeFitCssWidth(targetCssWidth, maxCssHeight, aspectRatio);
+  const picture = readerPictureHere(baseFitWidth * pictureZoom, aspectRatio);
+  const { width: pictureWidth, height: pictureHeight } = picture;
   // Real layout CSS size scales by settledZoom so Safari/Chrome composite at 1:1 native Retina pixels (zero CSS-scale blur!)
-  const {
-    width: pictureWidth,
-    height: pictureHeight,
-    cssWidth: fitWidth,
-    cssHeight: fitHeight,
-  } = readerPictureHere(baseFitWidth * zoomFactor, aspectRatio);
+  const fitWidth = inParts ? zoomedSize.cssWidth : picture.cssWidth;
+  const fitHeight = inParts ? zoomedSize.cssHeight : picture.cssHeight;
+
+  // The part of the page on the screen, measured before the browser paints: after every render
+  // (the page may have moved), and every so often while it moves under a finger.
+  const [part, setPart] = useState<PagePart | null>(null);
+  const partRef = useRef<PagePart | null>(null);
+  const { width: zoomedWidth, height: zoomedHeight } = zoomedSize;
+  const lookAt = (moving: boolean) => {
+    const el = containerRef.current;
+    const stage = el?.closest('main');
+    if (!el || !stage || activePointerId.current !== null) return;
+    let next: PagePart | null = null;
+    if (inParts) {
+      const box = el.getBoundingClientRect();
+      const view = stage.getBoundingClientRect();
+      next = partToDraw(
+        {
+          x0: (view.left - box.left) / box.width,
+          y0: (view.top - box.top) / box.height,
+          x1: (view.right - box.left) / box.width,
+          y1: (view.bottom - box.top) / box.height,
+        },
+        { width: zoomedWidth, height: zoomedHeight },
+        density,
+        partRef.current,
+        moving,
+      );
+    }
+    if (next === partRef.current) return;
+    partRef.current = next;
+    setPart(next);
+  };
+  const lookAtRef = useRef(lookAt);
+  lookAtRef.current = lookAt;
+  useLayoutEffect(() => {
+    if (inParts || partRef.current) lookAtRef.current(false);
+  });
+  useEffect(() => {
+    if (!inParts) return;
+    let lookedAt = 0;
+    return onViewMoved(() => {
+      const now = performance.now();
+      if (now - lookedAt < 80) return;
+      lookedAt = now;
+      lookAtRef.current(true);
+    });
+  }, [inParts, onViewMoved]);
+  // One measured for another size waits for the look that follows this render.
+  const shownPart =
+    inParts && part && part.pageWidth === zoomedWidth && part.pageHeight === zoomedHeight ? part : null;
+  const shownPartStyle = shownPart ? partStyle(shownPart, zoomedSize) : undefined;
 
   // What the page canvas shows now, so it isn't cleared for a picture that is on its way again.
   const paintedPageRef = useRef<{ engine: PdfRenderEngine; page: number; w: number; h: number } | null>(null);
@@ -230,18 +287,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     () =>
       watchPictures({
         held: () =>
-          [
-            pdfCanvasRef.current,
-            inkCanvasRef.current,
-            inkOverCanvasRef.current,
-            displayPageRef.current?.bitmap,
-          ].filter((p): p is Picture => !!p && p.width > 0),
+          [pdfCanvasRef.current, displayPageRef.current?.bitmap].filter(
+            (p): p is Picture => !!p && p.width > 0,
+          ),
         lost: (empty) => {
           if (pdfCanvasRef.current && empty.has(pdfCanvasRef.current)) {
             paintedPageRef.current = null;
             setRendered(null);
           }
-          paintedInkRef.current = null;
           setRepaint((n) => n + 1);
         },
       }),
@@ -409,163 +462,47 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
   // While erasing, the page shows the drag's own copy of its strokes.
   const paintStrokes = eraseView ?? strokes;
-
-  const hasBehindStrokes =
-    annotationsVisible &&
-    paintStrokes.some((s) => s.tool === 'highlighter' || s.layer !== 'over');
-
-  const hasOverStrokes =
-    annotationsVisible &&
-    paintStrokes.some((s) => s.tool !== 'highlighter' && s.layer === 'over');
-
   const interactiveInk = annotationMode !== 'off';
 
-  const paintedInkRef = useRef<{
-    strokes: InkStroke[];
-    behind: HTMLCanvasElement | null;
-    over: HTMLCanvasElement | null;
-    w: number;
-    h: number;
-  } | null>(null);
-
-  // 3. Paint committed vector strokes BEFORE browser paint (only mounted on pages that actually have strokes!)
+  // The ink layers' canvases for the whole page. Supersampled to at least 2x for crisp
+  // anti-aliased curves on 1x PC monitors (already 2x on Retina iPads, so no extra work there;
+  // 0 bytes on unannotated pages!)
+  const inkDpr = Math.max(window.devicePixelRatio || 1, 2);
+  const { width: inkWidth, height: inkHeight } = computeClampedPixelSize(
+    inParts ? picture.cssWidth : fitWidth,
+    aspectRatio,
+    inkDpr,
+    3400,
+    10_000_000,
+  );
+  const wholePage: PagePart = {
+    pageWidth: inkWidth,
+    pageHeight: inkHeight,
+    x: 0,
+    y: 0,
+    width: inkWidth,
+    height: inkHeight,
+  };
+  // The ink layers have painted what was erased by now (children's effects come first).
   useLayoutEffect(() => {
-    const hint = eraseHintRef.current;
     eraseHintRef.current = null;
-    if (!hasBehindStrokes && !hasOverStrokes) return;
-    const behindCanvas = inkCanvasRef.current;
-    const overCanvas = inkOverCanvasRef.current;
-    // Supersample lazily-mounted ink canvases to at least 2x for crisp anti-aliased curves on 1x PC monitors
-    // (already 2x on Retina iPad Pro, so zero extra work there; 0 bytes on unannotated pages!)
-    const inkDpr = Math.max(window.devicePixelRatio || 1, 2);
-    const { width: pxW, height: pxH } = computeClampedPixelSize(
-      fitWidth,
-      aspectRatio,
-      inkDpr,
-      3400,
-      10_000_000,
-    );
+  }, [paintStrokes]);
 
-    // The reader hands over a freshly filtered list on every render. When the strokes already
-    // painted are still the first ones in it, draw only the ones added since (a new stroke draws
-    // one stroke, not the whole page) and nothing at all when the list is unchanged. When some
-    // went or changed (erasing, undo), repaint only the boxes they covered.
-    const next = paintStrokes;
-    const prev = paintedInkRef.current;
-    let alreadyPainted = -1;
-    let dirty: InkRect[] | null = null;
-    if (prev && prev.w === pxW && prev.h === pxH) {
-      if (next.length >= prev.strokes.length) {
-        alreadyPainted = prev.strokes.length;
-        for (let i = 0; i < prev.strokes.length; i++) {
-          if (next[i] !== prev.strokes[i]) {
-            alreadyPainted = -1;
-            break;
-          }
-        }
-        // A piece of the last stroke painted (an undone erase) goes into that stroke's layer.
-        if (samePiece(next[alreadyPainted - 1], next[alreadyPainted])) alreadyPainted = -1;
-      }
-      if (alreadyPainted < 0) {
-        if (hint && sameStrokes(hint.from, prev.strokes) && sameStrokes(hint.to, next)) {
-          dirty = inkChangeRects(hint.changes, pxW, pxH);
-        } else {
-          const box = changedInkRect(prev.strokes, next, pxW, pxH);
-          dirty = box && [box];
-        }
-        if (dirty) {
-          // Clamped to the canvas; a repaint of most of it is done whole instead
-          let area = 0;
-          dirty = dirty
-            .map((r) => ({
-              x0: Math.max(0, r.x0),
-              y0: Math.max(0, r.y0),
-              x1: Math.min(pxW, r.x1),
-              y1: Math.min(pxH, r.y1),
-            }))
-            .filter((r) => r.x1 > r.x0 && r.y1 > r.y0);
-          for (const r of dirty) area += (r.x1 - r.x0) * (r.y1 - r.y0);
-          if (area > pxW * pxH * 0.5) dirty = null;
-        }
-      }
-    }
-    const paintLayer = (
-      canvas: HTMLCanvasElement,
-      prevCanvas: HTMLCanvasElement | null | undefined,
-      inLayer: (stroke: InkStroke) => boolean,
-    ) => {
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      const reuse = canvas === prevCanvas && canvas.width === pxW && canvas.height === pxH;
-      if (reuse && alreadyPainted >= 0) {
-        drawStrokesOnCtx(ctx, next.slice(alreadyPainted).filter(inLayer), pxW, pxH);
-        return;
-      }
-      if (reuse && dirty) {
-        if (dirty.length === 0) return;
-        // Strokes only need painting inside the box around all the changes.
-        const around = dirty.reduce((a, d) => ({
-          x0: Math.min(a.x0, d.x0),
-          y0: Math.min(a.y0, d.y0),
-          x1: Math.max(a.x1, d.x1),
-          y1: Math.max(a.y1, d.y1),
-        }));
-        ctx.save();
-        ctx.beginPath();
-        for (const d of dirty) ctx.rect(d.x0, d.y0, d.x1 - d.x0, d.y1 - d.y0);
-        ctx.clip();
-        for (const d of dirty) ctx.clearRect(d.x0, d.y0, d.x1 - d.x0, d.y1 - d.y0);
-        const boxes = dirty;
-        const near = next.filter((stroke) => {
-          if (!inLayer(stroke)) return false;
-          const r = strokeInkRect(stroke, pxW, pxH);
-          return boxes.some((d) => r.x1 > d.x0 && r.x0 < d.x1 && r.y1 > d.y0 && r.y0 < d.y1);
-        });
-        drawStrokesOnCtx(ctx, near, pxW, pxH, around);
-        ctx.restore();
-        return;
-      }
-      if (canvas.width !== pxW || canvas.height !== pxH) {
-        canvas.width = pxW;
-        canvas.height = pxH;
-      }
-      ctx.clearRect(0, 0, pxW, pxH);
-      drawStrokesOnCtx(ctx, next.filter(inLayer), pxW, pxH);
-    };
-
-    if (behindCanvas && hasBehindStrokes) {
-      paintLayer(behindCanvas, prev?.behind, (s) => s.tool === 'highlighter' || s.layer !== 'over');
-    }
-    if (overCanvas && hasOverStrokes) {
-      paintLayer(overCanvas, prev?.over, (s) => s.tool !== 'highlighter' && s.layer === 'over');
-    }
-    paintedInkRef.current = {
-      strokes: next,
-      behind: hasBehindStrokes ? behindCanvas : null,
-      over: hasOverStrokes ? overCanvas : null,
-      w: pxW,
-      h: pxH,
-    };
-  }, [paintStrokes, hasBehindStrokes, hasOverStrokes, fitWidth, fitHeight, settledZoom, repaint]);
+  // Where the pen paints: the part on the screen, or the whole page.
+  const livePart = inParts ? shownPart : wholePage;
+  const liveWidth = livePart?.width ?? 0;
+  const liveHeight = livePart?.height ?? 0;
 
   // Keep live overlay canvas sized crisply ONLY when an annotation tool is actually active
   useLayoutEffect(() => {
-    if (!interactiveInk) return;
+    if (!interactiveInk || liveWidth === 0) return;
     const canvas = liveCanvasRef.current;
     if (!canvas) return;
-    const inkDpr = Math.max(window.devicePixelRatio || 1, 2);
-    const { width: pxW, height: pxH } = computeClampedPixelSize(
-      fitWidth,
-      aspectRatio,
-      inkDpr,
-      3400,
-      10_000_000,
-    );
-    if (canvas.width !== pxW || canvas.height !== pxH) {
-      canvas.width = pxW;
-      canvas.height = pxH;
+    if (canvas.width !== liveWidth || canvas.height !== liveHeight) {
+      canvas.width = liveWidth;
+      canvas.height = liveHeight;
     }
-  }, [interactiveInk, fitWidth, fitHeight, settledZoom]);
+  }, [interactiveInk, liveWidth, liveHeight]);
 
   // The live ink's backing canvas is a page of pixels: give the memory back when the tools close.
   useEffect(() => {
@@ -736,9 +673,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     if (isDrawingTool) {
       discardLiveStroke();
       const canvas = e.currentTarget;
-      if (canvas.width === 0 || canvas.height === 0) return;
+      if (canvas.width === 0 || canvas.height === 0 || !livePart) return;
       strokeRectRef.current = containerRef.current?.getBoundingClientRect() ?? null;
-      const live = new LiveInkStroke(canvas, annotationMode, strokeColor, strokeWidth);
+      const live = new LiveInkStroke(canvas, annotationMode, strokeColor, strokeWidth, livePart, zoomFactor);
       live.add(pt);
       liveStrokeRef.current = live;
       scheduleLivePaint();
@@ -804,6 +741,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         annotationMode,
         strokeWidth,
         annotationMode === 'highlighter' ? 0.0018 : 0.0004,
+        zoomFactor,
       );
       onAddStroke({
         id: safeUuid(),
@@ -883,6 +821,31 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         />
       )}
 
+      {/* Layer 2: The page's finished ink, behind and over the notes */}
+      {annotationsVisible && <InkLayers strokes={paintStrokes} part={wholePage} eraseHint={eraseHintRef} />}
+
+      {/* Zoomed in far: the part on the screen, sharp, over all of that, and its ink */}
+      {shownPart && shownPartStyle && (
+        <>
+          <SharpPart
+            key={pageNumber}
+            engine={engine}
+            pageNumber={pageNumber}
+            part={shownPart}
+            style={shownPartStyle}
+            onFailed={() => setPartsFail(true)}
+          />
+          {annotationsVisible && (
+            <InkLayers
+              strokes={paintStrokes}
+              part={shownPart}
+              style={shownPartStyle}
+              eraseHint={eraseHintRef}
+            />
+          )}
+        </>
+      )}
+
       {/* The line between two pages lies over the edge: as a border it would squeeze the picture. */}
       {(spreadPosition === 'middle' || spreadPosition === 'last') && (
         <div
@@ -890,23 +853,6 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           className={`pointer-events-none absolute top-0 left-0 bg-[#d4d4d8] ${
             spreadOrientation === 'vertical' ? 'h-px w-full' : 'h-full w-px'
           }`}
-        />
-      )}
-
-      {/* Layer 2a: Committed Vector Ink (Behind Notes — mounted ONLY on pages with behind-notes strokes) */}
-      {hasBehindStrokes && (
-        <canvas
-          ref={inkCanvasRef}
-          className="pointer-events-none absolute inset-0 h-full w-full"
-          style={{ mixBlendMode: 'multiply' }}
-        />
-      )}
-
-      {/* Layer 2b: Committed Vector Ink (Over Notes — mounted ONLY on pages with Over Notes strokes) */}
-      {hasOverStrokes && (
-        <canvas
-          ref={inkOverCanvasRef}
-          className="pointer-events-none absolute inset-0 h-full w-full"
         />
       )}
 
@@ -920,8 +866,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           onPointerCancel={finalizePointer}
           onClick={handleCanvasClick}
           onPointerLeave={() => placeEraserRing(null)}
-          className={`ink-surface pointer-events-auto absolute inset-0 h-full w-full ${cursorClass}`}
+          className={`ink-surface pointer-events-auto absolute ${shownPartStyle ? '' : 'inset-0 h-full w-full'} ${cursorClass}`}
           style={{
+            ...shownPartStyle,
             // Live ink is painted opaque; the stroke's opacity is applied here, once, so the
             // pieces painted frame by frame never darken where they overlap.
             opacity: isDrawingTool ? inkOpacity(annotationMode, strokeOpacity) : undefined,

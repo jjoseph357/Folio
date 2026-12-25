@@ -21,6 +21,7 @@ A frame is 16.7 ms on a 60 Hz screen and 8.3 ms on the iPad's 120 Hz screen. "Lo
 | Drag in the color picker of a highlight | the dots in the window, next frame; the library once the finger rests | no long task | – / 4 ms a frame, worst 25 (was about 100 a frame) |
 | Back to the library | the library, next frame | no long task | 8–16 ms / 41–80 ms |
 | First turn after opening a heavy score | the new page | ≤ 100 ms | 3–263 ms (still being improved) |
+| Zoom in, then move about | the pages follow the fingers; sharp once they rest | no long task; sharp ≤ 100 ms after moving | moving: longest frame 3–6 ms (33 once, in a scan), sharp again after 34–66 ms / 6–11 ms, 64–82 ms |
 | Typing in search, filters, sort | results, next frame | ≤ 50 ms | 100 scores: 5–35 ms; 1,500: 8–31 ms / 33–128 ms |
 | Tap a tag to filter by it, alone or with others | the scores that have them all, next frame | ≤ 50 ms | 9–21 ms / 48–75 ms (was 13–21 / 53–109) |
 | Opening a menu, window or panel | the window, next frame | ≤ 50 ms | Themes, the largest: 40 ms / 270–290 ms; Tags & Playlists with 40 tags: 17–19 ms / about 90 ms |
@@ -133,6 +134,8 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 - The size drawn ahead must be the size shown, to the pixel, or every page is drawn twice: both come from `pageRoom` in `engine/enginePool.ts`.
 - Keep within the 12-megapixel canvas limit on iPad (`computeClampedPixelSize`). Above that, Safari shows a blank canvas.
 - After zooming in, draw the page again at the new size. A zoomed old bitmap may show only while the new one draws.
+- **Zoomed in far, only what is on the screen is drawn** (`engine/pagePart.ts`). Past 10 megapixels for all pages up together, a page keeps its ordinary picture and ink, and the part on the screen, with a quarter of a screen around it, lies over them in the screen's own pixels (`SharpPart.tsx`, a second `InkLayers.tsx`, and the canvas under the pen). So notes and ink are sharp at any zoom, for no more memory. A new part starts from what is already drawn of it, never from blank, and never changes while the pen is down. Anything drawn on a page works in the page's own pixels, shifted to the part. `e2e/zoom.spec.ts` checks it.
+- The pages can be enlarged until one is eight times its width when it has the screen to itself, however many are up (`maxZoomFor`). The further in, the finer the pen is followed and saved.
 - Icons are vectors (lucide-react or SVG), never bitmaps. Text is real text, never part of an image.
 - A saved low-resolution picture may show only until the sharp page arrives, never in its place.
 - Ink never changes as the pen lifts. A pen reports pressure 0 as it lands and lifts: that is its lightest touch, not a pen without pressure (`engine/penPressure.ts`). What is saved of a stroke keeps its thickness as well as its path (`simplifyInk`).
@@ -233,4 +236,5 @@ Fix these when you are working nearby.
 - At 4× slower CPU, going back to the library has one main-thread task of about 80 ms, about 20 ms at full speed. It was there before the saving order changed.
 - Turning pages by sound was tested with made-up piano music, quiet, noisy, faster, slower and uneven, into a stand-in microphone. A real iPad and a real instrument haven't been tried. When a page's ending comes earlier on the same page, Folio says it may turn early.
 - Pictures emptied while an iPad is off are only imitated in the tests (Chrome keeps its own). A real iPad left off for hours hasn't been tried.
+- After zooming in to 350% or more on one page, the notes take 0.2–0.3 s to get sharp (they show softer until then), 80 ms of it waiting for the fingers to rest. A move of more than a quarter of a screen in one go shows softer notes at the edge for a moment.
 - Apple Pencil, Safari and the feel on a real iPad can't be tested automatically. Check them by hand.

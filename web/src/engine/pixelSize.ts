@@ -5,8 +5,8 @@
 
 /**
  * Computes crisp physical pixel dimensions for a page canvas while strictly staying below
- * iOS/iPadOS Safari's 16.7 MP single-canvas limit (12 MP ceiling = ~3000×4000px razor-sharp
- * Retina detail at 350% zoom with zero blank-canvas risk).
+ * iOS/iPadOS Safari's 16.7 MP single-canvas limit (12 MP ceiling = ~3000×4000px, about twice an
+ * iPad's screen). Pages zoomed in further than that are drawn in parts: see pagePart.ts.
  */
 export function computeClampedPixelSize(
   cssWidth: number,

@@ -44,7 +44,7 @@ export function measuredPart(points: InkPoint[]): [from: number, to: number] {
   return [from, to];
 }
 
-/** How far the edge of a saved stroke may be from where it was drawn, in page widths. */
+/** How far the edge of a saved stroke may be from where it was drawn, in page widths (zoomed in, less). */
 const EDGE_TOLERANCE = 0.00015;
 
 /** How much the ink's radius grows from no pressure to full, in page widths (see inkRadius). */
@@ -56,9 +56,16 @@ function pressureReach(tool: StrokeTool, width: number): number {
 /**
  * The points a stroke needs to look as it was drawn: its path within `tolerance` (page widths)
  * and its thickness too. By the path alone, a straight stroke keeps only its ends, and is as
- * thick as they are all the way: it would change under the hand as the pen lifts.
+ * thick as they are all the way: it would change under the hand as the pen lifts. Drawn on a page
+ * enlarged `zoom` times, it is kept that much finer.
  */
-export function simplifyInk(points: InkPoint[], tool: StrokeTool, width: number, tolerance: number): InkPoint[] {
+export function simplifyInk(
+  points: InkPoint[],
+  tool: StrokeTool,
+  width: number,
+  tolerance: number,
+  zoom = 1,
+): InkPoint[] {
   const n = points.length;
   if (n <= 2) return [...points];
   const reach = pressureReach(tool, width);
@@ -82,10 +89,10 @@ export function simplifyInk(points: InkPoint[], tool: StrokeTool, width: number,
     let at = -1;
     for (let i = from + 1; i < to; i++) {
       const p = points[i];
-      const t = lengthSq > 1e-10 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq)) : 0;
-      const off = Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy) / tolerance;
+      const t = lengthSq > 1e-14 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq)) : 0;
+      const off = Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy) / (tolerance / zoom);
       const s = run > 0 ? (along[i] - along[from]) / run : 0;
-      const thicker = (Math.abs(p.pressure - a.pressure - s * (b.pressure - a.pressure)) * reach) / EDGE_TOLERANCE;
+      const thicker = (Math.abs(p.pressure - a.pressure - s * (b.pressure - a.pressure)) * reach) / (EDGE_TOLERANCE / zoom);
       const d = Math.max(off, thicker);
       if (d > worst) {
         worst = d;

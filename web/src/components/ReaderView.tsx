@@ -36,6 +36,8 @@ import {
   releasePinnedScore,
 } from '../engine/enginePool';
 import { setReaderPages } from '../engine/pageDrawPool';
+import { maxZoomFor } from '../engine/pagePart';
+import { computeFitCssWidth } from '../engine/pixelSize';
 import {
   computePrefetchPlan,
   resolveJump,
@@ -232,6 +234,17 @@ function exitSystemFullscreen() {
   }
 }
 
+/** How much larger the pages get with each press of Zoom In. */
+const ZOOM_STEP = 1.35;
+
+/** Moves the pages (and scales them while a pinch lasts). At rest they lie on whole pixels of the screen. */
+function spreadTransform(scale: number, pan: { x: number; y: number }): string | undefined {
+  if (Math.abs(scale - 1) > 0.003) return `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})`;
+  if (pan.x === 0 && pan.y === 0) return undefined;
+  const dpr = window.devicePixelRatio || 1;
+  return `translate3d(${Math.round(pan.x * dpr) / dpr}px, ${Math.round(pan.y * dpr) / dpr}px, 0)`;
+}
+
 export const ReaderView: React.FC<ReaderViewProps> = ({
   score,
   playlists,
@@ -313,6 +326,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const longPressFiredRef = useRef(false);
   const lastPenEventAtRef = useRef(0);
   const zoomRef = useRef(1);
+  const maxZoomRef = useRef(1);
+  /** The pages side by side, as large as they are before zooming. */
+  const spreadSizeRef = useRef({ width: 0, height: 0 });
   const settledZoomRef = useRef(1);
   const pinchAnchorZoomRef = useRef(1);
   const pinchSettleTimerRef = useRef<number | null>(null);
@@ -356,16 +372,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     panRef.current = pan;
   }
 
+  // Pages zoomed in far draw only what is on the screen, so they follow the finger's moves.
+  const viewMovedRef = useRef(new Set<() => void>());
+  const onViewMoved = useCallback((moved: () => void) => {
+    viewMovedRef.current.add(moved);
+    return () => {
+      viewMovedRef.current.delete(moved);
+    };
+  }, []);
+
   const applySpreadTransformDom = useCallback((z: number, p: { x: number; y: number }) => {
     const el = spreadContainerRef.current;
     if (!el) return;
-    const liveScale = z / Math.max(1, settledZoomRef.current);
-    el.style.transform =
-      Math.abs(liveScale - 1) > 0.003
-        ? `translate3d(${p.x}px, ${p.y}px, 0) scale(${liveScale})`
-        : p.x !== 0 || p.y !== 0
-          ? `translate3d(${p.x}px, ${p.y}px, 0)`
-          : '';
+    el.style.transform = spreadTransform(z / Math.max(1, settledZoomRef.current), p) ?? '';
   }, []);
 
   const scheduleGpuTransformRaf = useCallback(() => {
@@ -373,6 +392,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     pinchRafRef.current = requestAnimationFrame(() => {
       pinchRafRef.current = null;
       applySpreadTransformDom(zoomRef.current, panRef.current);
+      for (const moved of viewMovedRef.current) moved();
     });
   }, [applySpreadTransformDom]);
 
@@ -845,6 +865,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     focusMode,
     clearEdge,
   );
+
+  // How far the pages can be enlarged: as far with two up as with one.
+  const slotAspect = engine.getCachedAspect(spread.slots[0]?.pageNumber ?? 1);
+  const slotWidth = computeFitCssWidth(pageTargetW, pageMaxH, slotAspect);
+  const alone = pageRoom(stageSize, 1, safeLayout.orientation, focusMode, clearEdge);
+  const maxZoom = maxZoomFor(slotWidth, computeFitCssWidth(alone.width, alone.maxHeight, slotAspect));
+  maxZoomRef.current = maxZoom;
+  const upright = safeLayout.orientation === 'vertical';
+  spreadSizeRef.current = {
+    width: slotWidth * (upright ? 1 : visibleCount),
+    height: (slotWidth / slotAspect) * (upright ? visibleCount : 1),
+  };
 
   // Pictures of the pages ahead were lost while Folio was away: they are drawn again.
   const [picturesLost, setPicturesLost] = useState(0);
@@ -1442,8 +1474,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const clampPan = useCallback(
     (nx: number, ny: number, z: number) => {
       if (z <= 1.01) return { x: 0, y: 0 };
-      const maxX = Math.max(120, stageSize.width * (z - 1) * 0.72 + 60);
-      const maxY = Math.max(120, stageSize.height * (z - 1) * 0.72 + 60);
+      // Far enough to bring any corner to the middle of the screen, never the pages off it.
+      const { width, height } = spreadSizeRef.current;
+      const maxX = Math.max(120, Math.min(stageSize.width * (z - 1) * 0.72 + 60, (width * z) / 2));
+      const maxY = Math.max(120, Math.min(stageSize.height * (z - 1) * 0.72 + 60, (height * z) / 2));
       return {
         x: Math.max(-maxX, Math.min(maxX, nx)),
         y: Math.max(-maxY, Math.min(maxY, ny)),
@@ -1471,13 +1505,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const applyZoom = useCallback(
     (nextZoomRaw: number, focusClientX?: number, focusClientY?: number) => {
-      const nextZoom = Math.max(1, Math.min(3.5, Math.round(nextZoomRaw * 100) / 100));
+      const nextZoom = Math.max(1, Math.min(maxZoomRef.current, Math.round(nextZoomRaw * 100) / 100));
       const curZoom = zoomRef.current;
       const curPan = panRef.current;
+      // Kept at once, too: several steps of a wheel or trackpad may come before the next render.
+      const go = (z: number, p: { x: number; y: number }) => {
+        zoomRef.current = z;
+        panRef.current = p;
+        setZoom(z);
+        setPan(p);
+      };
 
       if (nextZoom <= 1.01) {
-        setZoom(1);
-        setPan({ x: 0, y: 0 });
+        go(1, { x: 0, y: 0 });
         return;
       }
 
@@ -1489,12 +1529,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         const focalY = (cy - curPan.y) / curZoom;
         const nextPanX = cx - focalX * nextZoom;
         const nextPanY = cy - focalY * nextZoom;
-        setZoom(nextZoom);
-        setPan(clampPan(nextPanX, nextPanY, nextZoom));
+        go(nextZoom, clampPan(nextPanX, nextPanY, nextZoom));
       } else {
         const ratio = nextZoom / curZoom;
-        setZoom(nextZoom);
-        setPan(clampPan(curPan.x * ratio, curPan.y * ratio, nextZoom));
+        go(nextZoom, clampPan(curPan.x * ratio, curPan.y * ratio, nextZoom));
       }
     },
     [clampPan, getSpreadOriginCenter],
@@ -1524,7 +1562,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       if (zoomRef.current > 1.01) {
         e.preventDefault();
         const cur = panRef.current;
-        setPan(clampPan(cur.x - e.deltaX, cur.y - e.deltaY, zoomRef.current));
+        panRef.current = clampPan(cur.x - e.deltaX, cur.y - e.deltaY, zoomRef.current);
+        setPan(panRef.current);
         return;
       }
 
@@ -1651,10 +1690,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         cycleVisibility();
       } else if (e.key === '+' || e.key === '=') {
         e.preventDefault();
-        applyZoom(zoomRef.current + 0.35);
+        applyZoom(zoomRef.current * ZOOM_STEP);
       } else if (e.key === '-' || e.key === '_') {
         e.preventDefault();
-        applyZoom(zoomRef.current - 0.35);
+        applyZoom(zoomRef.current / ZOOM_STEP);
       } else if (e.key === '0') {
         e.preventDefault();
         resetZoom();
@@ -1795,7 +1834,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       const midX = (pts[0].x + pts[1].x) / 2;
       const midY = (pts[0].y + pts[1].y) / 2;
       const start = pinchStartRef.current;
-      const rawZoom = Math.max(1, Math.min(3.5, start.zoom * (dist / start.dist)));
+      const rawZoom = Math.max(1, Math.min(maxZoomRef.current, start.zoom * (dist / start.dist)));
       const curRelX = midX - start.originCenterX;
       const curRelY = midY - start.originCenterY;
       const rawPan =
@@ -2316,7 +2355,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <button
                 type="button"
                 disabled={zoom <= 1.01}
-                onClick={() => applyZoom(zoom - 0.35)}
+                onClick={() => applyZoom(zoom / ZOOM_STEP)}
                 title="Zoom Out (-)"
                 aria-label="Zoom Out"
                 className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--bg-surface)] disabled:opacity-30"
@@ -2334,8 +2373,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </button>
               <button
                 type="button"
-                disabled={zoom >= 3.49}
-                onClick={() => applyZoom(zoom + 0.35)}
+                disabled={zoom >= maxZoom - 0.01}
+                onClick={() => applyZoom(zoom * ZOOM_STEP)}
                 title="Zoom In (+)"
                 aria-label="Zoom In"
                 className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--bg-surface)] disabled:opacity-30"
@@ -2474,11 +2513,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           const renderPan = isGestureActive ? panRef.current : pan;
           const liveScale = renderZoom / Math.max(1, settledZoom);
           const hasLiveScale = Math.abs(liveScale - 1) > 0.003;
-          const transformStyle = hasLiveScale
-            ? `translate3d(${renderPan.x}px, ${renderPan.y}px, 0) scale(${liveScale})`
-            : renderPan.x !== 0 || renderPan.y !== 0
-              ? `translate3d(${renderPan.x}px, ${renderPan.y}px, 0)`
-              : undefined;
+          const transformStyle = spreadTransform(liveScale, renderPan);
           return (
           <div
             ref={spreadContainerRef}
@@ -2503,6 +2538,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 targetCssWidth={pageTargetW}
                 maxCssHeight={pageMaxH}
                 settledZoom={settledZoom}
+                pagesShown={visibleCount}
+                onViewMoved={onViewMoved}
                 isPinching={isPinching}
                 spreadPosition={spreadPosition}
                 spreadOrientation={safeLayout.orientation}
@@ -2776,7 +2813,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                applyZoom(zoom - 0.35);
+                applyZoom(zoom / ZOOM_STEP);
               }}
               aria-label="Zoom out"
               className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
@@ -2798,7 +2835,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                applyZoom(zoom + 0.35);
+                applyZoom(zoom * ZOOM_STEP);
               }}
               aria-label="Zoom in"
               className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)]"
