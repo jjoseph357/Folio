@@ -164,26 +164,46 @@ async function label(page: Page, at: [number, number], text: string, style: { fo
   await expect(window).toBeHidden();
 }
 
-/** How much two pictures of the same size differ, 0 (not at all) to 255. */
-function difference(page: Page, a: Buffer, b: Buffer): Promise<number> {
-  return page.evaluate(async (pngs) => {
-    const [one, two] = await Promise.all(
-      pngs.map(async (png) => {
-        const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
-        // At a quarter of the size: how the edges of letters are smoothed doesn't count.
-        const small = 4 * devicePixelRatio;
-        const [w, h] = [Math.round(image.width / small), Math.round(image.height / small)];
-        const ctx = new OffscreenCanvas(w, h).getContext('2d')!;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(image, 0, 0, w, h);
+/** Browsers put letters on whole pixels, each in its own way: how far apart they may be. */
+const MOST_SHIFT = 1.5;
+
+/**
+ * How much two pictures of the same size differ, 0 (not at all) to 255, with the second one moved
+ * to where it fits best, by at most `most` pixels.
+ */
+function difference(page: Page, a: Buffer, b: Buffer, most = 0): Promise<{ by: number; moved: string }> {
+  return page.evaluate(
+    async ([pngs, most]) => {
+      const [one, two] = await Promise.all(
+        pngs.map(async (png) => createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob())),
+      );
+      const best = { by: 255, moved: '' };
+      if (one.width !== two.width || one.height !== two.height) return best;
+      // At a quarter of the size: how the edges of letters are smoothed doesn't count.
+      const edge = Math.round(most * devicePixelRatio);
+      const [sw, sh] = [one.width - edge * 2, one.height - edge * 2];
+      const w = Math.round(sw / (4 * devicePixelRatio));
+      const h = Math.round(sh / (4 * devicePixelRatio));
+      const ctx = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true })!;
+      ctx.imageSmoothingQuality = 'high';
+      const pixels = (image: ImageBitmap, x: number, y: number) => {
+        ctx.drawImage(image, edge + x, edge + y, sw, sh, 0, 0, w, h);
         return ctx.getImageData(0, 0, w, h).data;
-      }),
-    );
-    if (one.length !== two.length) return 255;
-    let sum = 0;
-    for (let i = 0; i < one.length; i++) sum += Math.abs(one[i] - two[i]);
-    return sum / (one.length * 0.75);
-  }, [a.toString('base64'), b.toString('base64')]);
+      };
+      const still = pixels(one, 0, 0);
+      for (let y = -edge; y <= edge; y++) {
+        for (let x = -edge; x <= edge; x++) {
+          const moved = pixels(two, x, y);
+          let sum = 0;
+          for (let i = 0; i < still.length; i++) sum += Math.abs(still[i] - moved[i]);
+          const by = sum / (still.length * 0.75);
+          if (by < best.by) Object.assign(best, { by, moved: `${x / devicePixelRatio}, ${y / devicePixelRatio}` });
+        }
+      }
+      return best;
+    },
+    [[a.toString('base64'), b.toString('base64')], most] as const,
+  );
 }
 
 /**
@@ -233,10 +253,11 @@ async function expectSameInPdf(page: Page, spots: number[][], marks: number, mar
   await expectPages(page, [1]);
   const inPdf = await pictures();
   for (const [i, png] of inPdf.entries()) {
-    const seen = await difference(page, onPage[i], without[i]);
-    const wrong = await difference(page, onPage[i], png);
-    // The thinnest signs are little more than smoothed edges, so they get a least allowance.
-    expect.soft(wrong, `mark ${i + 1}, which changes the page by ${seen.toFixed(1)}`).toBeLessThan(Math.max(0.3 * seen, 0.9));
+    const seen = (await difference(page, onPage[i], without[i])).by;
+    const { by, moved } = await difference(page, onPage[i], png, MOST_SHIFT);
+    // The thinnest signs are little more than edges, which Windows sharpens: a least allowance.
+    const what = `mark ${i + 1}, which changes the page by ${seen.toFixed(2)}, moved by ${moved} px`;
+    expect.soft(by, what).toBeLessThan(Math.max(0.25 * seen, 0.7));
   }
 }
 
@@ -254,17 +275,18 @@ test('text labels look the same in the downloaded PDF as on the page', async ({ 
 });
 
 test.describe('on a screen like an iPad', () => {
-  // On a small or coarse page the browser fits such small signs to whole pixels, so they differ.
+  // On a small or coarse page the browser fits such small signs to its pixels, so they differ.
   test.use({ viewport: { width: 820, height: 1180 }, deviceScaleFactor: 2 });
 
   test('stamps look the same in the downloaded PDF as on the page', async ({ page }) => {
-    // One of every kind. "a tempo" is close to the edge, where it has to stay on one line.
+    // One of every kind, on the paper between the staves. "a tempo" is close to the edge, where it
+    // has to stay on one line.
     const stamps: Array<[symbol: string, x: number, y: number]> = [
-      ['𝄋', 0.2, 0.2], ['⌖', 0.4, 0.2], ['𝄐', 0.6, 0.2], ['∨', 0.8, 0.2],
-      ['∏', 0.2, 0.4], ['♯', 0.4, 0.4], ['♭', 0.6, 0.4], ['♮', 0.8, 0.4],
-      ['mf', 0.2, 0.6], ['sfz', 0.4, 0.6], ['4', 0.6, 0.6], ['a tempo', 0.94, 0.6],
+      ['𝄋', 0.2, 0.369], ['⌖', 0.4, 0.369], ['𝄐', 0.6, 0.369], ['∨', 0.8, 0.369],
+      ['∏', 0.2, 0.476], ['♯', 0.4, 0.476], ['♭', 0.6, 0.476], ['♮', 0.8, 0.476],
+      ['mf', 0.2, 0.583], ['sfz', 0.4, 0.583], ['4', 0.6, 0.583], ['a tempo', 0.94, 0.583],
     ];
-    const spots = stamps.map(([, x, y]) => [x - 0.05, y - 0.03, x + 0.05, y + 0.03]);
+    const spots = stamps.map(([, x, y]) => [x - 0.05, y - 0.025, x + 0.05, y + 0.025]);
     await expectSameInPdf(page, spots, stamps.length, async () => {
       await button(page, 'Music Stickers').click();
       for (const [symbol, x, y] of stamps) {
