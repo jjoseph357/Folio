@@ -1,5 +1,6 @@
 import { holdUpdates } from './appUpdate';
 import {
+  addScoreRecordings,
   getScorePdf,
   getThumbnails,
   listPlaylists,
@@ -47,12 +48,14 @@ export interface LibraryImportResult {
   importedScores: number;
   /** Of those, PDFs already here that came in as "Title (2)" to keep the backup's annotations. */
   copiedScores: number;
+  /** Scores already here that got recordings from the backup they didn't have. */
+  updatedScores: number;
   /** PDFs already here with nothing new to add. */
   skippedScores: number;
   importedPlaylists: number;
 }
 
-/** "12 added, 30 already on this device · 1 playlist" */
+/** "12 added, recordings added to 3 scores, 30 already on this device · 1 playlist" */
 export function describeLibraryImport(res: LibraryImportResult): string {
   const parts: string[] = [];
   if (res.importedScores > 0) {
@@ -64,9 +67,16 @@ export function describeLibraryImport(res: LibraryImportResult): string {
     }
     parts.push(added);
   }
+  if (res.updatedScores > 0) {
+    parts.push(
+      `${parts.length > 0 ? 'recordings' : 'Recordings'} added to ${res.updatedScores} score${
+        res.updatedScores === 1 ? '' : 's'
+      }`,
+    );
+  }
   if (res.skippedScores > 0) {
     parts.push(
-      res.importedScores > 0
+      parts.length > 0
         ? `${res.skippedScores} already on this device`
         : `Nothing new: ${res.skippedScores === 1 ? 'the score is' : `all ${res.skippedScores} are`} already on this device`,
     );
@@ -312,7 +322,8 @@ async function importFullLibraryNow(
 
   // 2. Stream each score slice from the backup file into IndexedDB. A PDF already in this
   // library (same bytes) is skipped, unless the backup's copy has annotations none of the
-  // copies here have: then it comes in as "Title (2)" so nothing is lost.
+  // copies here have: then it comes in as "Title (2)" so nothing is lost. A skipped score still
+  // gets the recordings it doesn't have: they are only links, and lie over nothing.
   const library = [...existingScores];
   const libraryIds = new Set(library.map((s) => s.id));
   // Fingerprints of scores here, worked out at most once each (older scores have none saved).
@@ -330,6 +341,7 @@ async function importFullLibraryNow(
   let offset = HEADER_PREFIX_LEN + headerLen;
   let importedScores = 0;
   let copiedScores = 0;
+  let updatedScores = 0;
   let skippedScores = 0;
 
   for (let i = 0; i < manifest.scores.length; i++) {
@@ -365,7 +377,10 @@ async function importFullLibraryNow(
       const marksHere = new Set(sameHere.flatMap(markIds));
       const hasNewMarks = hasMarks(record) && markIds(record).some((id) => !marksHere.has(id));
       if (!hasNewMarks) {
-        skippedScores++;
+        const here = sameHere.find((s) => s.id === record.id) ?? sameHere[0];
+        const gained = record.recordings ? await addScoreRecordings(here.id, record.recordings) : false;
+        if (gained) updatedScores++;
+        else skippedScores++;
         continue;
       }
       isCopy = true;
@@ -390,7 +405,7 @@ async function importFullLibraryNow(
     if (isCopy) copiedScores++;
   }
 
-  return { importedScores, copiedScores, skippedScores, importedPlaylists };
+  return { importedScores, copiedScores, updatedScores, skippedScores, importedPlaylists };
 }
 
 export function formatBackupBytes(bytes: number): string {

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_SETTINGS, type AppSettings, type PlaylistRecord, type ScoreRecord } from '../types/score';
+import { DEFAULT_SETTINGS, type AppSettings, type PlaylistRecord, type ScoreRecord, type ScoreRecording } from '../types/score';
+import { missingRecordings } from './youtube';
 
 // An in-memory stand-in for IndexedDB and localStorage.
 const store = vi.hoisted(() => ({
@@ -30,6 +31,12 @@ vi.mock('../storage/db', async (importOriginal) => {
       store.pdfs.set(s.id, bytes);
     }),
     setScorePdfHash: vi.fn(async () => undefined),
+    addScoreRecordings: vi.fn(async (id: string, more: ScoreRecording[]) => {
+      const s = store.scores.get(id)!;
+      const added = missingRecordings(s.recordings, more);
+      if (added.length > 0) store.scores.set(id, { ...s, recordings: [...(s.recordings ?? []), ...added] });
+      return added.length > 0;
+    }),
   };
 });
 vi.mock('../storage/tagLibrary', () => ({
@@ -115,32 +122,32 @@ beforeEach(clearLibrary);
 describe('describeLibraryImport', () => {
   it('summarises what was added, copied and skipped', () => {
     expect(
-      describeLibraryImport({ importedScores: 12, copiedScores: 0, skippedScores: 30, importedPlaylists: 1 }),
+      describeLibraryImport({ importedScores: 12, copiedScores: 0, updatedScores: 0, skippedScores: 30, importedPlaylists: 1 }),
     ).toBe('12 added, 30 already on this device · 1 playlist');
     expect(
-      describeLibraryImport({ importedScores: 3, copiedScores: 1, skippedScores: 0, importedPlaylists: 2 }),
+      describeLibraryImport({ importedScores: 3, copiedScores: 1, updatedScores: 0, skippedScores: 0, importedPlaylists: 2 }),
     ).toBe('3 added (1 as a numbered copy to keep its annotations) · 2 playlists');
   });
 
   // Bug: the plural reads "2 as a numbered copies"; the "a" should go.
   it('uses plain English for several copies', () => {
     expect(
-      describeLibraryImport({ importedScores: 2, copiedScores: 2, skippedScores: 0, importedPlaylists: 0 }),
+      describeLibraryImport({ importedScores: 2, copiedScores: 2, updatedScores: 0, skippedScores: 0, importedPlaylists: 0 }),
     ).toBe('2 added (2 as numbered copies to keep their annotations)');
   });
 
   it('says plainly when nothing was new', () => {
     expect(
-      describeLibraryImport({ importedScores: 0, copiedScores: 0, skippedScores: 1, importedPlaylists: 0 }),
+      describeLibraryImport({ importedScores: 0, copiedScores: 0, updatedScores: 0, skippedScores: 1, importedPlaylists: 0 }),
     ).toBe('Nothing new: the score is already on this device');
     expect(
-      describeLibraryImport({ importedScores: 0, copiedScores: 0, skippedScores: 4, importedPlaylists: 0 }),
+      describeLibraryImport({ importedScores: 0, copiedScores: 0, updatedScores: 0, skippedScores: 4, importedPlaylists: 0 }),
     ).toBe('Nothing new: all 4 are already on this device');
     expect(
-      describeLibraryImport({ importedScores: 0, copiedScores: 0, skippedScores: 0, importedPlaylists: 0 }),
+      describeLibraryImport({ importedScores: 0, copiedScores: 0, updatedScores: 0, skippedScores: 0, importedPlaylists: 0 }),
     ).toBe('This backup has no scores');
     expect(
-      describeLibraryImport({ importedScores: 0, copiedScores: 0, skippedScores: 0, importedPlaylists: 1 }),
+      describeLibraryImport({ importedScores: 0, copiedScores: 0, updatedScores: 0, skippedScores: 0, importedPlaylists: 1 }),
     ).toBe('1 playlist');
   });
 });
@@ -210,7 +217,7 @@ describe('export and import', () => {
 
     clearLibrary();
     const res = await importFullLibrary(asFile(backup.blob));
-    expect(res).toEqual({ importedScores: 2, copiedScores: 0, skippedScores: 0, importedPlaylists: 1 });
+    expect(res).toEqual({ importedScores: 2, copiedScores: 0, updatedScores: 0, skippedScores: 0, importedPlaylists: 1 });
     expect(store.pdfs.get('a')).toEqual(pdf('aaaa'));
     expect(store.pdfs.get('b')).toEqual(pdf('bb'));
     expect(store.scores.get('a')?.annotations.strokes).toEqual(strokes);
@@ -228,8 +235,38 @@ describe('export and import', () => {
     addToLibrary(score('a'), pdf('a'));
     const backup = await exportFullLibrary();
     const res = await importFullLibrary(asFile(backup.blob));
-    expect(res).toEqual({ importedScores: 0, copiedScores: 0, skippedScores: 1, importedPlaylists: 0 });
+    expect(res).toEqual({ importedScores: 0, copiedScores: 0, updatedScores: 0, skippedScores: 1, importedPlaylists: 0 });
     expect(store.scores.size).toBe(1);
+  });
+
+  it('gives a score already here the recordings it lacks, and changes nothing else on it', async () => {
+    const link = (id: string, youtubeId: string, title: string): ScoreRecording => ({ id, youtubeId, title, kind: 'reference', addedAt: 1 });
+    const theirs = [link('r1', 'aaaaaaaaaaa', 'Theirs'), link('r2', 'bbbbbbbbbbb', 'New')];
+    addToLibrary(score('a', { recordings: theirs }), pdf('a'));
+    addToLibrary(score('b', { recordings: theirs }), pdf('b'));
+    addToLibrary(score('c'), pdf('c'));
+    const backup = await exportFullLibrary();
+    clearLibrary();
+    // One known by its id and changed since; one imported by itself, so known by its PDF alone.
+    const mine = link('mine', 'aaaaaaaaaaa', 'My name for it');
+    const strokes = [{ id: 'ink1' }] as unknown as ScoreRecord['annotations']['strokes'];
+    const before = score('a', { title: 'Renamed', favorite: false, recordings: [mine], annotations: { strokes, stickers: [], textLabels: [] } });
+    addToLibrary(before, pdf('a'));
+    addToLibrary(score('local', { title: 'Score b' }), pdf('b'));
+    addToLibrary(score('c'), pdf('c'));
+
+    const res = await importFullLibrary(asFile(backup.blob));
+    expect(res).toMatchObject({ importedScores: 0, updatedScores: 2, skippedScores: 1 });
+    expect(describeLibraryImport({ ...res, importedPlaylists: 0 })).toBe('Recordings added to 2 scores, 1 already on this device');
+    expect(store.scores.get('a')).toEqual({ ...before, recordings: [mine, theirs[1]] });
+    expect(store.scores.get('local')?.recordings).toEqual(theirs);
+    expect(store.scores.size).toBe(3);
+
+    const again = await importFullLibrary(asFile(backup.blob));
+    expect(again).toMatchObject({ updatedScores: 0, skippedScores: 3 });
+    expect(
+      describeLibraryImport({ importedScores: 3, copiedScores: 0, updatedScores: 1, skippedScores: 2, importedPlaylists: 0 }),
+    ).toBe('3 added, recordings added to 1 score, 2 already on this device');
   });
 
   it('adds a numbered copy when the backup has annotations this device lacks', async () => {

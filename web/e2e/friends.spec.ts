@@ -2,7 +2,7 @@
 // code with its database in memory (server/memoryServer.ts): no live service is involved.
 import { expect, test, type Page } from './base';
 import { memoryServer, type MemoryServer } from '../server/memoryServer';
-import { addFirstRecording, fakeYouTube, recordings } from './fakeYouTube';
+import { addFirstRecording, fakeYouTube, player, recordings } from './fakeYouTube';
 import { blockOutside, cardTitles, importScores, line, openScore, pageBox, penStroke, savedScores } from './fixtures';
 
 let server: MemoryServer;
@@ -159,5 +159,70 @@ test('a backup file brings a whole library, marks and favorites included, to ano
   await device.locator('dialog[open] input[type=file]').setInputFiles(backup);
   await expect(device.locator('dialog[open]')).toContainText(/already|skipped|duplicate/i);
   expect(await savedScores(device)).toHaveLength(3);
+  await other.close();
+});
+
+test('importing a backup again brings the recordings added since to scores already there, and leaves the rest alone', async ({ page, browser }, info) => {
+  await blockOutside(page);
+  await fakeYouTube(page);
+  await importScores(page, { Nocturne: 3, Waltz: 2 });
+  const openBackup = (p: Page) => p.getByRole('button', { name: 'Transfer and Backup Library' }).click();
+  const closeWindows = (p: Page) =>
+    p.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => (d as HTMLDialogElement).close()));
+  const backUp = async (name: string) => {
+    await openBackup(page);
+    const [file] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: /^Download All/ }).click(),
+    ]);
+    await file.saveAs(info.outputPath(name));
+    await closeWindows(page);
+    return info.outputPath(name);
+  };
+  const first = await backUp('first.foliolib');
+  await openScore(page, 'Nocturne');
+  await addFirstRecording(page, 'https://youtu.be/dQw4w9WgXcQ');
+  await page.getByRole('button', { name: 'Back to Library' }).click();
+  const second = await backUp('second.foliolib');
+
+  const other = await browser.newContext({ serviceWorkers: 'block' });
+  const device = await other.newPage();
+  await blockOutside(device);
+  await fakeYouTube(device);
+  await device.goto('./');
+  const restore = async (file: string, says: RegExp) => {
+    await openBackup(device);
+    await device.locator('dialog[open] input[type=file]').setInputFiles(file);
+    await expect(device.locator('dialog[open]')).toContainText(says);
+    await closeWindows(device);
+  };
+  await restore(first, /2 added/);
+  await openScore(device, 'Nocturne');
+  await drawOn(device);
+  await device.getByRole('button', { name: 'Back to Library' }).click();
+  const nocturne = async () => (await savedScores(device)).find((s) => s.title === 'Nocturne')!;
+  await expect.poll(async () => (await nocturne()).annotations.strokes.length).toBe(1);
+  const before = await nocturne();
+
+  await restore(second, /Recordings added to 1 score, 1 already on this device/);
+  const { recordings: links, updatedAt, ...rest } = await nocturne();
+  const { recordings: none, updatedAt: earlier, ...restBefore } = before;
+  expect(none ?? []).toEqual([]);
+  expect(links?.map((r) => r.youtubeId)).toEqual(['dQw4w9WgXcQ']);
+  expect(rest).toEqual(restBefore);
+  // Sync sees a change by its time.
+  expect(updatedAt).toBeGreaterThan(earlier!);
+  expect(await savedScores(device)).toHaveLength(2);
+
+  // In the open library at once, and after a restart.
+  await openScore(device, 'Nocturne');
+  await device.getByRole('button', { name: 'Recordings', exact: true }).click();
+  await expect(player(device).getByRole('button', { name: 'Play' })).toBeVisible();
+  await device.goto('./');
+  await openScore(device, 'Nocturne');
+  await device.getByRole('button', { name: 'Recordings', exact: true }).click();
+  await expect(player(device).getByRole('button', { name: 'Play' })).toBeVisible();
+  await device.goto('./');
+  await restore(second, /Nothing new: all 2 are already on this device/);
   await other.close();
 });

@@ -100,6 +100,17 @@ export function parseTime(text: string): number | null {
 const seconds = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v * 10) / 10 : undefined;
 
+/** Those of `more` a score doesn't have yet, by video: its own names and repeats stay as they are. */
+export function missingRecordings(
+  have: readonly ScoreRecording[] = [],
+  more: readonly ScoreRecording[] = [],
+): ScoreRecording[] {
+  const known = new Set(have.flatMap((r) => [r.id, r.youtubeId]));
+  return more
+    .filter((r) => !known.has(r.id) && !known.has(r.youtubeId))
+    .slice(0, Math.max(0, RECORDINGS_MAX - have.length));
+}
+
 /** Only what a recording may hold, from anywhere: a backup, a friend, another device. */
 export function cleanRecordings(raw: unknown): ScoreRecording[] | undefined {
   if (!Array.isArray(raw)) return undefined;

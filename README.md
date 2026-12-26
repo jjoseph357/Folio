@@ -14,7 +14,7 @@ A sheet music reader that runs in the browser and installs as an app on iPad, ph
 - **IMSLP.** Search the public-domain library and import a score in a few taps. On iPad and iPhone, the Share sheet can also send downloads straight to Folio.
 - **Friends.** Share scores with markings intact, and see what friends are playing.
 - **Sync between devices** through your own Dropbox or Google Drive: scores, markings, playlists and tags. Folio keeps them in a "Folio Sync" folder there; its server stores none of it. Edits sync a few seconds after you make them and when the app comes back to the front. When two devices change the same score before syncing, the changes are merged: markings, jump buttons and practice entries from both are kept, and where both changed the same thing the later edit wins. An edit beats a delete.
-- **Import and backup.** PDFs and images, Google Drive and Dropbox, and backup files you can restore on another device.
+- **Import and backup.** PDFs and images, Google Drive and Dropbox, and backup files you can restore on another device. Importing one again adds only what is missing, such as new scores and new recordings.
 
 ## Limits
 

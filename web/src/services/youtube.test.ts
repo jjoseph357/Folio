@@ -3,9 +3,11 @@ import type { ScoreRecording } from '../types/score';
 import {
   cleanRecordings,
   formatTime,
+  missingRecordings,
   parseTime,
   parseYouTubeUrl,
   playerUrl,
+  RECORDINGS_MAX,
   recordingName,
   searchUrl,
   watchUrl,
@@ -123,4 +125,16 @@ describe('recordings from elsewhere', () => {
 it('numbers recordings without a name only when there are several of a kind', () => {
   const all = [rec(), rec({ id: 'r2', kind: 'backing' }), rec({ id: 'r3' }), rec({ id: 'r4', title: 'Live' })];
   expect(all.map((r) => recordingName(r, all))).toEqual(['Performance 1', 'Backing track', 'Performance 2', 'Live']);
+});
+
+describe('recordings a score lacks', () => {
+  it('leaves out videos it has, under any id, and stops at the most a score keeps', () => {
+    const other = rec({ id: 'r2', youtubeId: 'aaaaaaaaaaa' });
+    expect(missingRecordings([rec({ id: 'mine', title: 'Mine' })], [rec(), other])).toEqual([other]);
+    expect(missingRecordings([rec()], [rec({ youtubeId: 'bbbbbbbbbbb' })])).toEqual([]);
+    expect(missingRecordings(undefined, [other])).toEqual([other]);
+    expect(missingRecordings([rec()], undefined)).toEqual([]);
+    const full = Array.from({ length: RECORDINGS_MAX - 1 }, (_, i) => rec({ id: `f${i}`, youtubeId: `video-${10000 + i}` }));
+    expect(missingRecordings(full, [other, rec()])).toEqual([other]);
+  });
 });

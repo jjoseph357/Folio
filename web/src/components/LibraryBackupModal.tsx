@@ -242,8 +242,8 @@ export const LibraryBackupModal: React.FC<LibraryBackupModalProps> = ({
         <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
           <h3 className="text-xs font-semibold">2. Restore on New URL or Device</h3>
           <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-            Pick your <code className="font-mono">.foliolib</code> backup file. Existing files
-            are kept safely and duplicates are skipped automatically.
+            Pick your <code className="font-mono">.foliolib</code> backup file. Scores already
+            here stay as they are, and only gain recordings they don’t have.
           </p>
 
           {/* Omit `accept` so iOS/iPadOS Files app never grays out custom `.foliolib` files */}

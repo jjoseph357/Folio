@@ -162,6 +162,7 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 - A press on the player leaves the keyboard with it, and a pedal is a keyboard, so Folio takes it back as soon as the player has done what was asked.
 - Page turning by sound rests while a recording plays.
 - Only a video's id is kept, never the link. Whatever comes from a friend, a backup or another device goes through `cleanRecordings`.
+- Importing a backup again gives the scores already there the recordings they don't have yet, by video. Nothing else on them changes: not their names, notes, or the parts marked to repeat (`addScoreRecordings` in `storage/db.ts`).
 
 **Themes with a picture** (`themes/scenes.ts`, `themes/scenicThemes.ts`).
 - A picture must look like the real thing at a glance. If it can't (a violin, a grand piano), leave the theme out.

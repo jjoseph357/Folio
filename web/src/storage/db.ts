@@ -1,13 +1,14 @@
 import { openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction } from 'idb';
 import { whenCalm } from '../services/calm';
 import { cleanDetails } from '../services/scoreDetails';
-import { cleanRecordings } from '../services/youtube';
+import { cleanRecordings, missingRecordings } from '../services/youtube';
 import {
   clampFlipStep,
   DEFAULT_SETTINGS,
   type AppSettings,
   type PlaylistRecord,
   type ScoreRecord,
+  type ScoreRecording,
 } from '../types/score';
 import { fromLight, inStep, toLight, type LightRecord } from './lightRecord';
 import { ScoreList } from './scoreList';
@@ -643,6 +644,33 @@ async function writeScorePdfHash(id: string, pdfHash: string): Promise<void> {
   }
   await tx.done;
   if (record) wroteScore(id, forList([record])[0]);
+}
+
+/**
+ * Adds the recordings a score doesn't have yet, and changes nothing else in its record. Says
+ * whether there were any. Read and written in one go, so a save at the same moment isn't lost.
+ */
+export function addScoreRecordings(id: string, recordings: ScoreRecording[]): Promise<boolean> {
+  return scoreList.writing(writeScoreRecordings(id, recordings));
+}
+
+async function writeScoreRecordings(id: string, recordings: ScoreRecording[]): Promise<boolean> {
+  const db = await getDb();
+  const tx = db.transaction(['scores', 'light'], 'readwrite');
+  const current = await tx.objectStore('scores').get(id);
+  const have = cleanRecordings(current?.recordings) ?? [];
+  const added = current ? missingRecordings(have, recordings) : [];
+  const record =
+    current && added.length > 0 ? stamped({ ...current, recordings: [...have, ...added] }, false) : null;
+  if (record) {
+    await tx.objectStore('scores').put(record);
+    await putLight(tx.objectStore('light'), forList([record])[0]);
+  }
+  await tx.done;
+  if (!record) return false;
+  wroteScore(id, forList([record])[0]);
+  announceChange(false, { scoreIds: [id] });
+  return true;
 }
 
 async function removeScore(id: string, opts?: { fromSync?: boolean }): Promise<void> {
