@@ -175,6 +175,55 @@ test('page-turning keys and pedals still work after a press on the player', asyn
   await expect(player(page).getByRole('button', { name: 'Pause' })).toBeVisible();
 });
 
+test('minimized, the video pauses and gives the pages its room, and comes back where it was', async ({ page }) => {
+  await blockOutside(page);
+  const asked = await fakeYouTube(page);
+  await importAndOpen(page, 4);
+  await setLayout(page, 2, 2);
+  await addFirstRecording(page, `https://youtu.be/${ONE}?t=10`);
+  const video = page.frameLocator('iframe');
+  const at = async () => Number(await video.locator('output').textContent());
+  const pageWidth = () => page.locator('[data-page]').first().evaluate((el) => el.getBoundingClientRect().width);
+  await page.getByRole('button', { name: 'Enter Focus Mode' }).click();
+  await player(page).getByRole('button', { name: 'Play' }).click();
+  await expect.poll(at).toBeGreaterThan(10.5);
+  const beside = await pageWidth();
+
+  await recordings(page).getByRole('button', { name: 'Minimize Recordings' }).click();
+  await expect(recordings(page)).toHaveCount(0);
+  await expect.poll(pageWidth).toBeGreaterThan(beside);
+  await expect(video.locator('#play')).toHaveText('Play');
+  const left = await at();
+  await page.waitForTimeout(400);
+  expect(await at()).toBe(left);
+  // Nothing may play out of sight, also when the player only gets round to it now.
+  await video.locator('#play').evaluate((b) => (b as HTMLButtonElement).click());
+  await expect(video.locator('#play')).toHaveText('Play');
+  const stood = await at();
+  // The keys turn pages, as always.
+  await page.keyboard.press('PageDown');
+  await expectPages(page, [3, 4]);
+
+  await page.getByRole('button', { name: 'Show Recordings' }).click();
+  await expect(player(page).getByRole('button', { name: 'Play' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Show Recordings' })).toHaveCount(0);
+  await expect.poll(pageWidth).toBeCloseTo(beside, 0);
+  expect(await at()).toBe(stood);
+  // It is the same player, never loaded again.
+  expect(asked).toHaveLength(1);
+
+  // With the toolbar there, its own button brings it back.
+  await recordings(page).getByRole('button', { name: 'Minimize Recordings' }).click();
+  await page.getByRole('button', { name: 'Exit Focus Mode' }).click();
+  await expect(page.getByRole('button', { name: 'Show Recordings' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Recordings', exact: true }).click();
+  await expect(player(page).getByRole('button', { name: 'Play' })).toBeVisible();
+  expect(await at()).toBe(stood);
+  await recordings(page).getByRole('button', { name: 'Close Recordings' }).click();
+  await expect(page.locator('iframe')).toHaveCount(0);
+  expect(asked).toHaveLength(1);
+});
+
 test('without a connection it says so, and comes back by itself', async ({ page, context }) => {
   await blockOutside(page);
   await fakeYouTube(page);
@@ -217,7 +266,28 @@ for (const [name, viewport, touch] of [
             return all.filter((b) => b.getBoundingClientRect().right > card.right).map((b) => b.getAttribute('aria-label'));
           });
           expect(outside, what).toEqual([]);
-          if (fullScreen) await page.getByRole('button', { name: 'Exit Focus Mode' }).click();
+          if (!fullScreen) continue;
+          // Put away, its button is over no page either, and clear of the one beside it.
+          await panel.getByRole('button', { name: 'Minimize Recordings' }).click();
+          await expect(page.getByRole('button', { name: 'Show Recordings' })).toBeVisible();
+          await page.waitForTimeout(150);
+          const seen = await page.evaluate(() => {
+            const button = (name: string) => document.querySelector(`[aria-label="${name}"]`)!;
+            const over = (a: Element, b: Element) => {
+              const [p, q] = [a.getBoundingClientRect(), b.getBoundingClientRect()];
+              return Math.min(p.right, q.right) - Math.max(p.left, q.left) > 0.5 && Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > 0.5;
+            };
+            const show = button('Show Recordings');
+            const r = show.getBoundingClientRect();
+            return {
+              overPage: [...document.querySelectorAll('[data-page]')].some((p) => over(show.firstElementChild!, p)),
+              overExit: over(show, button('Exit Focus Mode')),
+              size: Math.min(r.width, r.height),
+            };
+          });
+          expect(seen, what).toEqual({ overPage: false, overExit: false, size: 44 });
+          await page.getByRole('button', { name: 'Show Recordings' }).click();
+          await page.getByRole('button', { name: 'Exit Focus Mode' }).click();
         }
       }
       if (!touch) return;

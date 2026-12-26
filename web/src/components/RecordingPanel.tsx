@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ExternalLink, Headphones, Plus, Repeat, WifiOff, X } from 'lucide-react';
+import { ExternalLink, Headphones, Minus, Plus, Repeat, WifiOff, X } from 'lucide-react';
 import type { ScoreRecord, ScoreRecording } from '../types/score';
 import { formatTime, parseTime, playerUrl, recordingName, watchUrl } from '../services/youtube';
 import { YouTubePlayer, type PlayerState } from '../services/youtubePlayer';
@@ -25,27 +25,33 @@ const isOnline = () => navigator.onLine !== false;
 interface RecordingPanelProps {
   score: ScoreRecord;
   dock: RecordingDock;
+  /** Out of sight and paused, but kept, so it comes back where it was. */
+  minimized: boolean;
   /** Pages are turned by sound: that rests while a recording plays. */
   micOn: boolean;
   onChange: (recordings: ScoreRecording[]) => void;
   onPlaying: (playing: boolean) => void;
   /** To name and remove recordings. */
   onOpenDetails: () => void;
+  onMinimize: () => void;
   onClose: () => void;
 }
 
 /**
  * A recording of the score, played beside the pages, never over them. It is only there while it
  * is open: until then nothing is asked of YouTube, and closing it ends the sound. YouTube asks
- * for a player of at least 200 × 200 with nothing over it.
+ * for a player of at least 200 × 200 with nothing over it, and none that plays out of sight:
+ * minimizing it pauses it.
  */
 export const RecordingPanel: React.FC<RecordingPanelProps> = ({
   score,
   dock,
+  minimized,
   micOn,
   onChange,
   onPlaying,
   onOpenDetails,
+  onMinimize,
   onClose,
 }) => {
   const recordings = useMemo(() => score.recordings ?? [], [score.recordings]);
@@ -75,6 +81,11 @@ export const RecordingPanel: React.FC<RecordingPanelProps> = ({
       setPlayer(SILENT);
     };
   }, [src, showPlayer]);
+
+  // Also when it only starts to play after it was put away: it may still have been loading.
+  useEffect(() => {
+    if (minimized) playerRef.current?.pause();
+  }, [minimized, playing]);
 
   const onPlayingRef = useRef(onPlaying);
   onPlayingRef.current = onPlaying;
@@ -166,7 +177,7 @@ export const RecordingPanel: React.FC<RecordingPanelProps> = ({
     <aside
       aria-label="Recordings"
       onClick={(e) => e.stopPropagation()}
-      className={`flex shrink-0 ${top ? 'w-full px-2 pt-2 sm:px-3' : 'w-[372px] self-stretch pt-3 pr-3 pb-3'}`}
+      className={`${minimized ? 'hidden' : 'flex'} shrink-0 ${top ? 'w-full px-2 pt-2 sm:px-3' : 'w-[372px] self-stretch pt-3 pr-3 pb-3'}`}
     >
       <div
         className={`grid w-full grid-cols-[minmax(0,1fr)] content-start overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] ${
@@ -218,6 +229,15 @@ export const RecordingPanel: React.FC<RecordingPanelProps> = ({
                 className={`${ICON_BUTTON} ${adding ? 'bg-[var(--bg-elevated)] ring-1 ring-[var(--accent)]' : ''}`}
               >
                 <Plus className="h-4 w-4" aria-hidden />
+              </button>
+              <button
+                type="button"
+                onClick={onMinimize}
+                aria-label="Minimize Recordings"
+                title="Minimize: pauses, and keeps your place"
+                className={ICON_BUTTON}
+              >
+                <Minus className="h-4 w-4" aria-hidden />
               </button>
             </>
           )}

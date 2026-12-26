@@ -437,8 +437,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [sessionId] = useState(() => safeUuid());
   const [metronomeOpen, setMetronomeOpen] = useState(false);
   const [metronomeRunning, setMetronomeRunning] = useState(false);
-  // A recording beside the pages. The player is there only while this is open.
-  const [recordingsOpen, setRecordingsOpen] = useState(false);
+  // A recording beside the pages. The player is there only until this is closed; minimized, it
+  // waits out of sight, paused, and the pages have the whole screen.
+  const [recordingsView, setRecordingsView] = useState<'closed' | 'open' | 'minimized'>('closed');
   const recordingPlaysRef = useRef(false);
   const handleRecordingPlays = useCallback((plays: boolean) => {
     recordingPlaysRef.current = plays;
@@ -883,7 +884,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const maxZoom = maxZoomFor(slotWidth, computeFitCssWidth(alone.width, alone.maxHeight, slotAspect));
   maxZoomRef.current = maxZoom;
   // Worked out from the window, not from the stage, which the player itself makes smaller.
-  const dock = recordingsOpen
+  const dock = recordingsView === 'open'
     ? recordingDock(
         { width: window.innerWidth, height: window.innerHeight - (focusMode ? 0 : 52) },
         visibleCount,
@@ -2312,12 +2313,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <button
               type="button"
               {...touchHintProps('Recordings')}
-              onClick={() => setRecordingsOpen((v) => !v)}
-              title="Recordings"
+              onClick={() => setRecordingsView((v) => (v === 'open' ? 'closed' : 'open'))}
+              title={recordingsView === 'minimized' ? 'Recordings (paused where you left off)' : 'Recordings'}
               aria-label="Recordings"
-              aria-pressed={recordingsOpen}
+              aria-pressed={recordingsView === 'open'}
               className={`flex h-8 items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors ${
-                recordingsOpen
+                recordingsView === 'open'
                   ? 'bg-[var(--bg-elevated)] ring-1 ring-[var(--accent)]'
                   : 'hover:bg-[var(--bg-elevated)]'
               }`}
@@ -2542,7 +2543,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         } ${zoom > 1.01 && annotationMode === 'off' ? 'cursor-grab active:cursor-grabbing' : ''}`}
       >
         {focusMode && headerAccessory && (
-          <div className="absolute top-0.5 right-14 z-30">{headerAccessory}</div>
+          <div className={`absolute top-0.5 z-30 ${recordingsView === 'minimized' ? 'right-24' : 'right-14'}`}>
+            {headerAccessory}
+          </div>
         )}
         {docError ? (
           <div className="max-w-md rounded-2xl border border-red-500/30 bg-[var(--bg-surface)] p-6 text-center">
@@ -2913,6 +2916,27 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           )}
         </button>
 
+        {/* The toolbar has a button for it otherwise. It stands in the strip the pages leave free:
+            under the one above at their side, or next to it at the top. */}
+        {focusMode && recordingsView === 'minimized' && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setRecordingsView('open');
+            }}
+            aria-label="Show Recordings"
+            title="Show the recording again, where you left off"
+            className={`absolute z-30 flex h-11 w-11 items-center justify-center rounded-full text-[var(--text-primary)] opacity-75 hover:opacity-100 active:scale-95 ${
+              clearEdge?.top ? '-top-1 right-10' : 'top-10 -right-1'
+            }`}
+          >
+            <span className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 shadow-sm">
+              <Headphones className="h-4 w-4" aria-hidden />
+            </span>
+          </button>
+        )}
+
         {!focusMode && annotationMode === 'jump' && (
           <div className="pointer-events-none absolute top-3 left-1/2 z-30 max-w-[92vw] -translate-x-1/2 rounded-full bg-[var(--accent)] px-3.5 py-1 text-center text-xs font-semibold text-[var(--accent-fg)] shadow-md">
             Tap anywhere on a page to place a Jump button · Tap to edit or drag to move
@@ -2925,15 +2949,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         )}
       </main>
-      {dock && (
+      {recordingsView !== 'closed' && (
         <RecordingPanel
           score={score}
-          dock={dock}
+          dock={dock ?? 'side'}
+          minimized={recordingsView === 'minimized'}
           micOn={micEnabled}
           onChange={(recordings) => onUpdateScore({ ...latestScoreRef.current, recordings })}
           onPlaying={handleRecordingPlays}
           onOpenDetails={() => setInfoOpen(true)}
-          onClose={() => setRecordingsOpen(false)}
+          onMinimize={() => setRecordingsView('minimized')}
+          onClose={() => setRecordingsView('closed')}
         />
       )}
       </div>

@@ -135,6 +135,13 @@ test.describe('reading', () => {
     };
     // The player's place is there at once, and the pages beside it, whatever YouTube takes to answer.
     within(await timed(page, press('Recordings'), `document.querySelector('iframe') && ${PAGES_SHOWN}`, shut), { shown: 50 });
+    // Put away and brought back, the pages are there with it.
+    const back = () => page.getByRole('button', { name: 'Recordings', exact: true }).click();
+    within(await timed(page, press('Minimize Recordings'), `!document.querySelector('iframe').offsetWidth && ${PAGES_SHOWN}`, async () => {
+      if (!(await recordings(page).count())) await back();
+      await expect(recordings(page)).toBeVisible();
+    }), { shown: 50 });
+    await back();
     for (let i = 0; i < 6; i++) {
       await page.keyboard.press('ArrowRight');
       await page.waitForTimeout(120);
