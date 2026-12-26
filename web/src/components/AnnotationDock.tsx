@@ -441,12 +441,12 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
         : 'Everything hidden · Tap to show Annotations & Jump buttons (H)';
 
   return (
-    <div className="safe-bottom-dock pointer-events-none fixed inset-x-0 z-30 flex flex-col items-center gap-2 px-3">
+    <div className="safe-bottom-dock pointer-events-none fixed right-[var(--reader-side,0px)] left-0 z-30 flex flex-col items-center gap-2 px-3">
       {/* Contextual Sticker Tray */}
       {mode === 'sticker' && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="pointer-events-auto flex max-w-[min(94vw,620px)] items-center gap-1 overflow-x-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 shadow-xl"
+          className="pointer-events-auto flex max-w-[min(94vw-var(--reader-side,0px),620px)] items-center gap-1 overflow-x-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 shadow-xl"
         >
           {STICKER_PRESETS.map((preset) => {
             const active = preset.symbol === activeSticker.symbol;
@@ -473,7 +473,7 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
       {opacityTool && opacityTrayOpen && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="pointer-events-auto flex max-w-[min(94vw,460px)] flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 shadow-xl"
+          className="pointer-events-auto flex max-w-[min(94vw-var(--reader-side,0px),460px)] flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 shadow-xl"
         >
           <div
             className="flex h-6 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-black/15 bg-[#fcfbf7]"
@@ -530,7 +530,7 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
       {(showColorBar || showSizeBar) && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="pointer-events-auto flex max-w-[min(96vw,780px)] flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 shadow-lg"
+          className="pointer-events-auto flex max-w-[min(96vw-var(--reader-side,0px),780px)] flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 shadow-lg"
         >
           {/* Pen / Pencil Layer Switch: Behind Notes (default) vs Over Notes */}
           {(mode === 'pen' || mode === 'pencil') && (
@@ -873,7 +873,7 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
       {/* Main Tactile Tool Capsule with crisp micro-labels for iPad / touch clarity */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="pointer-events-auto flex max-w-[96vw] items-center gap-0.5 overflow-x-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 shadow-[0_14px_40px_rgba(0,0,0,0.28)]"
+        className="pointer-events-auto flex max-w-[calc(96vw-var(--reader-side,0px))] items-center gap-0.5 overflow-x-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 shadow-[0_14px_40px_rgba(0,0,0,0.28)]"
       >
         <ToolButton
           active={mode === 'pen'}

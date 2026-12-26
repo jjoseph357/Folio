@@ -2,8 +2,8 @@
 // markings made on one device and markings made on another are both kept. Pure: no
 // storage, no network.
 //
-// Lists whose items carry an id (ink strokes, stickers, text labels, jump markers, practice
-// log) merge item by item against the version both devices last agreed on (the "base"):
+// Lists whose items carry an id (ink strokes, stickers, text labels, jump markers, recordings,
+// practice log) merge item by item against the version both devices last agreed on (the "base"):
 //   - added on either side: kept
 //   - changed on one side only: that change is kept
 //   - deleted on one side and untouched on the other: deleted
@@ -125,7 +125,15 @@ export function mergeScoreDocs(
   const R = remote as unknown as Record<string, unknown>;
   const B = base as unknown as Record<string, unknown> | null;
 
-  const special = new Set<string>(['id', 'annotations', 'jumpMarkers', 'practiceLog', 'tags', 'playlistIds']);
+  const special = new Set<string>([
+    'id',
+    'annotations',
+    'jumpMarkers',
+    'recordings',
+    'practiceLog',
+    'tags',
+    'playlistIds',
+  ]);
   const grouped = new Map<string, ReadonlyArray<string>>();
   for (const g of GROUPS) for (const k of g) grouped.set(k as string, g as ReadonlyArray<string>);
 
@@ -161,6 +169,9 @@ export function mergeScoreDocs(
   );
   out.jumpMarkers = mergeById(base?.jumpMarkers ?? null, local.jumpMarkers ?? [], remote.jumpMarkers ?? [], localNewer);
   out.practiceLog = mergeById(base?.practiceLog ?? null, local.practiceLog ?? [], remote.practiceLog ?? [], localNewer);
+  const recordings = mergeById(base ? (base.recordings ?? []) : null, local.recordings ?? [], remote.recordings ?? [], localNewer);
+  if (recordings.length > 0) out.recordings = recordings;
+  else delete out.recordings;
   out.tags = mergeSet(base?.tags ?? null, local.tags ?? [], remote.tags ?? []);
   out.playlistIds = mergeSet(base?.playlistIds ?? null, local.playlistIds ?? [], remote.playlistIds ?? []);
   out.id = local.id;

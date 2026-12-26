@@ -1,6 +1,7 @@
 // Turning pages by sound, with a microphone that follows Safari's rules: it is ended when
 // Folio is set to "playback", and a second one silences the first.
 import { expect, test, type Page } from './base';
+import { addFirstRecording, fakeYouTube, player, recordings } from './fakeYouTube';
 import { blockOutside, expectPages, importAndOpen, setLayout } from './fixtures';
 
 declare global {
@@ -131,6 +132,31 @@ test('Folio learns the turns while the piece is played, then makes them, even wi
   await expect(dialog.getByText('Knows the end of 1 page')).toBeVisible();
   await dialog.getByRole('button', { name: 'Forget All' }).click();
   await expect(dialog.getByRole('list', { name: 'Pages Folio turns' })).toHaveCount(0);
+});
+
+test('a recording Folio plays turns no pages, and turning by sound comes back after it', async ({ page }) => {
+  await fakeYouTube(page);
+  await importAndOpen(page, 3);
+  await setLayout(page, 1);
+  await page.getByLabel('Hands-Free Turning').click();
+  await page.getByRole('button', { name: 'Learn My Turns While I Play' }).click();
+  const bar = page.getByRole('group', { name: 'Learning page turns' });
+  await play(page, 1, 5);
+  await page.keyboard.press('ArrowRight');
+  await expect(bar).toContainText('Page 1 learned.');
+  await bar.getByRole('button', { name: 'Done' }).click();
+  await page.keyboard.press('ArrowLeft');
+  await expectPages(page, [1]);
+
+  await addFirstRecording(page, 'https://youtu.be/dQw4w9WgXcQ');
+  await player(page).getByRole('button', { name: 'Play' }).click();
+  await expect(recordings(page).getByRole('status')).toHaveText('Turning by sound rests while this plays.');
+  await play(page, 1, 5.5);
+  await expectPages(page, [1]);
+  await player(page).getByRole('button', { name: 'Pause' }).click();
+  await expect(recordings(page).getByRole('status')).toHaveCount(0);
+  await play(page, 1, 5.5);
+  await expectPages(page, [2]);
 });
 
 test('one microphone serves both listening and recording, and a silent one is pointed out', async ({ page }) => {

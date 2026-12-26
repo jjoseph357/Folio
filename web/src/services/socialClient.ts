@@ -7,8 +7,10 @@ import type {
   PageAnnotations,
   ScoreDetails,
   ScoreRecord,
+  ScoreRecording,
 } from '../types/score';
 import { cleanDetails } from './scoreDetails';
+import { cleanRecordings } from './youtube';
 
 export interface PlayingStatus {
   scoreTitle: string;
@@ -75,7 +77,8 @@ export interface SharedScoreMeta {
   tags: string[];
   pageCount: number;
   layoutJson: LayoutConfig;
-  annotationsJson: PageAnnotations;
+  /** The recordings travel in here: the server hands it on as it is. */
+  annotationsJson: PageAnnotations & { recordings?: ScoreRecording[] };
   jumpMarkersJson: JumpMarker[];
   createdAt: number;
   /** 'library': several scores sent together as one package (see sendPackageToFriend). */
@@ -651,7 +654,7 @@ export async function shareScoreToServer(
       tags: score.tags,
       pageCount: score.pageCount,
       layoutJson: score.layout,
-      annotationsJson: score.annotations,
+      annotationsJson: { ...score.annotations, recordings: score.recordings },
       jumpMarkersJson: score.jumpMarkers,
     },
     new Blob([copy.buffer], { type: 'application/pdf' }),
@@ -721,6 +724,7 @@ export interface FolioBundle {
   layout: LayoutConfig;
   annotations: PageAnnotations;
   jumpMarkers: JumpMarker[];
+  recordings?: ScoreRecording[];
   pdfBase64: string;
 }
 
@@ -742,6 +746,7 @@ export function encodeFolioBundle(score: ScoreRecord, pdfBytes: Uint8Array): Blo
     layout: score.layout,
     annotations: score.annotations,
     jumpMarkers: score.jumpMarkers,
+    recordings: score.recordings,
     pdfBase64: btoa(binary),
   };
   return new Blob([JSON.stringify(bundle)], { type: 'application/json' });
@@ -772,6 +777,7 @@ export function decodeFolioBundle(text: string): {
       layout: parsed.layout,
       annotations: parsed.annotations,
       jumpMarkers: parsed.jumpMarkers || [],
+      recordings: cleanRecordings(parsed.recordings),
     },
     pdfBytes: bytes,
   };

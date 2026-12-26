@@ -2,6 +2,7 @@
 // code with its database in memory (server/memoryServer.ts): no live service is involved.
 import { expect, test, type Page } from './base';
 import { memoryServer, type MemoryServer } from '../server/memoryServer';
+import { addFirstRecording, fakeYouTube, recordings } from './fakeYouTube';
 import { blockOutside, cardTitles, importScores, line, openScore, pageBox, penStroke, savedScores } from './fixtures';
 
 let server: MemoryServer;
@@ -75,6 +76,10 @@ test('two people become friends by code, and a score sent arrives with its marks
 
   await openScore(ana, 'Nocturne');
   await drawOn(ana);
+  await fakeYouTube(ana);
+  await addFirstRecording(ana, 'https://youtu.be/dQw4w9WgXcQ');
+  await expect.poll(async () => (await savedScores(ana))[0].recordings?.[0].title).toBeTruthy();
+  await recordings(ana).getByRole('button', { name: 'Close Recordings' }).click();
   await ana.getByRole('button', { name: 'Share Score' }).click();
   await ana.getByRole('button', { name: 'Send to Ben' }).click();
   await expect(ana.getByRole('button', { name: 'Sent to Ben' })).toBeVisible();
@@ -88,6 +93,8 @@ test('two people become friends by code, and a score sent arrives with its marks
   const sent = (await savedScores(ana))[0];
   expect(got.pageCount).toBe(3);
   expect(got.annotations.strokes).toEqual(sent.annotations.strokes);
+  expect(got.recordings).toEqual(sent.recordings);
+  expect(got.annotations).not.toHaveProperty('recordings');
   // Nothing private comes along.
   expect(got.practiceLog).toEqual([]);
   expect(got.playlistIds).toEqual([]);

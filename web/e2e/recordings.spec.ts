@@ -1,0 +1,233 @@
+// Recordings of a score on YouTube: adding them, playing them beside the pages, repeating a part.
+import { expect, test, type Page } from './base';
+import { addFirstRecording, fakeYouTube, player, recordings, titleOf } from './fakeYouTube';
+import { blockOutside, expectPages, importAndOpen, savedScores, setLayout } from './fixtures';
+
+const ONE = 'dQw4w9WgXcQ';
+const TWO = 'abcdefghi_-';
+
+const saved = async (page: Page) => (await savedScores(page))[0].recordings ?? [];
+
+/** How much of the pages lies under the player: it must never be any. */
+const covered = (page: Page) =>
+  page.evaluate(() => {
+    const card = document.querySelector('aside[aria-label="Recordings"] > div')!.getBoundingClientRect();
+    return [...document.querySelectorAll('[data-page]')].reduce((sum, el) => {
+      const p = el.getBoundingClientRect();
+      const w = Math.min(card.right, p.right) - Math.max(card.left, p.left);
+      const h = Math.min(card.bottom, p.bottom) - Math.max(card.top, p.top);
+      return sum + Math.max(0, w) * Math.max(0, h);
+    }, 0);
+  });
+
+/** What is on top at the corners and the middle of the player: only the player itself. */
+const playerIsClear = (page: Page) =>
+  page.evaluate(() => {
+    const frame = document.querySelector('aside[aria-label="Recordings"] iframe')!;
+    const r = frame.getBoundingClientRect();
+    const spots = [
+      [r.left + 8, r.top + 8],
+      [r.right - 8, r.top + 8],
+      [r.left + 8, r.bottom - 8],
+      [r.right - 8, r.bottom - 8],
+      [r.left + r.width / 2, r.top + r.height / 2],
+    ];
+    return {
+      clear: spots.every(([x, y]) => document.elementFromPoint(x, y) === frame),
+      bigEnough: r.width >= 200 && r.height >= 200,
+    };
+  });
+
+test('a recording is added beside the score, asks nothing of YouTube until then, and is there next time', async ({ page }) => {
+  await blockOutside(page);
+  const asked = await fakeYouTube(page);
+  await importAndOpen(page, 4);
+  const panel = recordings(page);
+  await page.getByRole('button', { name: 'Recordings', exact: true }).click();
+  await panel.getByRole('textbox', { name: 'YouTube link' }).fill('https://example.com/watch?v=1');
+  await panel.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(panel.getByRole('alert')).toContainText('isn’t a link to a YouTube video');
+  expect(asked).toEqual([]);
+
+  await panel.getByRole('textbox', { name: 'YouTube link' }).fill(`https://youtu.be/${ONE}?si=x&t=1m5s`);
+  await panel.getByRole('combobox', { name: 'Kind of recording' }).selectOption('Play-along');
+  await panel.getByRole('textbox', { name: 'YouTube link' }).press('Enter');
+  await expect(player(page).getByRole('button', { name: 'Play' })).toBeVisible();
+  expect(asked).toHaveLength(1);
+  expect(asked[0]).toMatch(new RegExp(`^https://www\\.youtube-nocookie\\.com/embed/${ONE}\\?.*start=65`));
+  await expect(panel.locator('iframe')).toHaveAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+  await expect(panel.getByRole('link', { name: 'Open in YouTube' })).toHaveAttribute(
+    'href',
+    `https://www.youtube.com/watch?v=${ONE}&t=65s`,
+  );
+  // Nobody named it, so it gets the name YouTube has for it.
+  await expect(panel.getByRole('heading')).toHaveText(titleOf(ONE));
+  await expect.poll(() => saved(page)).toEqual([
+    expect.objectContaining({ youtubeId: ONE, kind: 'play-along', startSec: 65, title: titleOf(ONE) }),
+  ]);
+
+  // Closed, the player is gone, and so is its sound.
+  await panel.getByRole('button', { name: 'Close Recordings' }).click();
+  await expect(page.locator('iframe')).toHaveCount(0);
+
+  await page.reload();
+  await page.locator('[data-page], [data-score-id]').first().waitFor();
+  if ((await page.locator('[data-page]').count()) === 0) await page.locator('[data-score-id]').first().click();
+  await page.locator('[data-page]').first().waitFor();
+  expect(asked).toHaveLength(1);
+  await page.getByRole('button', { name: 'Recordings', exact: true }).click();
+  await expect(player(page).getByRole('button', { name: 'Play' })).toBeVisible();
+});
+
+test('a second recording is chosen from the list, and both are named and removed in Score Details', async ({ page }) => {
+  await blockOutside(page);
+  await fakeYouTube(page);
+  await importAndOpen(page, 2);
+  await addFirstRecording(page, `https://www.youtube.com/watch?v=${ONE}`);
+  const panel = recordings(page);
+  await panel.getByRole('button', { name: 'Add or edit recordings' }).click();
+  await panel.getByRole('textbox', { name: 'YouTube link' }).fill(`https://youtu.be/${ONE}`);
+  await panel.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(panel.getByRole('alert')).toHaveText('This recording is already here.');
+  await panel.getByRole('textbox', { name: 'YouTube link' }).fill(`https://youtu.be/${TWO}`);
+  await panel.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(panel.locator('iframe')).toHaveAttribute('src', new RegExp(`/embed/${TWO}\\?`));
+  await expect.poll(async () => (await saved(page)).map((r) => r.title)).toEqual([titleOf(ONE), titleOf(TWO)]);
+  await panel.getByRole('combobox', { name: 'Recording', exact: true }).selectOption(titleOf(ONE));
+  await expect(panel.locator('iframe')).toHaveAttribute('src', new RegExp(`/embed/${ONE}\\?`));
+
+  await panel.getByRole('button', { name: 'Add or edit recordings' }).click();
+  await panel.getByRole('button', { name: 'Rename or remove recordings' }).click();
+  const details = page.getByRole('dialog', { name: 'Score Details & Tags' });
+  await details.getByRole('textbox', { name: `Name of ${titleOf(ONE)}` }).fill('Slow version');
+  await details.getByRole('button', { name: `Remove ${titleOf(TWO)}` }).click();
+  // Nothing is lost by closing without saving.
+  await details.getByRole('button', { name: 'Close' }).click();
+  await expect(details.getByRole('alert')).toHaveText('Save your changes?');
+  // A link that leads nowhere holds the window open; a good one still in its field counts.
+  await details.getByRole('textbox', { name: 'YouTube link' }).fill('nonsense');
+  await details.getByRole('button', { name: /^Save/ }).click();
+  await expect(details.getByText('isn’t a link to a YouTube video')).toBeVisible();
+  await details.getByRole('textbox', { name: 'YouTube link' }).fill(`https://youtu.be/${'x'.repeat(11)}`);
+  await details.getByRole('button', { name: /^Save/ }).click();
+  await expect(details).toHaveCount(0);
+  await expect
+    .poll(async () => (await saved(page)).map((r) => [r.youtubeId, r.title]))
+    .toEqual([[ONE, 'Slow version'], ['x'.repeat(11), undefined]]);
+});
+
+test('a part is repeated from A to B, and remembered', async ({ page }) => {
+  await blockOutside(page);
+  await fakeYouTube(page);
+  await importAndOpen(page, 2);
+  await addFirstRecording(page, `https://youtu.be/${ONE}?t=10`);
+  const panel = recordings(page);
+  const at = async () => Number(await player(page).locator('output').textContent());
+  const jumps = () => player(page).locator('body').evaluate(() => (window as unknown as { jumps?: number }).jumps ?? 0);
+  await player(page).getByRole('button', { name: 'Play' }).click();
+  await expect.poll(at).toBeGreaterThan(10.5);
+  await panel.getByRole('button', { name: 'Set the start (A) here' }).click();
+  const from = (await panel.getByRole('textbox', { name: 'Start of the part to repeat' }).inputValue()).replace('0:', '');
+  expect(Number(from)).toBeGreaterThan(10.3);
+  await page.waitForTimeout(700);
+  await panel.getByRole('button', { name: 'Set the end (B) here' }).click();
+  await expect(panel.getByRole('button', { name: 'Repeat', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(jumps).toBeGreaterThanOrEqual(3);
+  const [kept] = await saved(page);
+  expect(kept.loopStart).toBeCloseTo(Number(from), 1);
+  expect(kept.loopEnd! - kept.loopStart!).toBeGreaterThan(0.5);
+  for (let i = 0; i < 8; i++) {
+    const now = await at();
+    expect(now).toBeGreaterThanOrEqual(kept.loopStart! - 0.11);
+    expect(now).toBeLessThanOrEqual(kept.loopEnd! + 0.25);
+    await page.waitForTimeout(90);
+  }
+
+  // An exact time can be typed; page turns by key are not for the field.
+  await panel.getByRole('textbox', { name: 'End of the part to repeat' }).fill('1:02.5');
+  await panel.getByRole('textbox', { name: 'End of the part to repeat' }).press('Enter');
+  await expect.poll(async () => (await saved(page))[0].loopEnd).toBe(62.5);
+  // Off again, it plays on past the end.
+  await panel.getByRole('textbox', { name: 'End of the part to repeat' }).fill('0:13');
+  await panel.getByRole('textbox', { name: 'End of the part to repeat' }).press('Enter');
+  await panel.getByRole('button', { name: 'Repeat', exact: true }).click();
+  await expect.poll(at).toBeGreaterThan(13.5);
+
+  await panel.getByRole('button', { name: 'Clear the part to repeat' }).click();
+  await expect.poll(async () => (await saved(page))[0].loopEnd).toBeUndefined();
+});
+
+test('page-turning keys and pedals still work after a press on the player', async ({ page }) => {
+  await blockOutside(page);
+  await fakeYouTube(page);
+  await importAndOpen(page, 4);
+  await setLayout(page, 1);
+  await addFirstRecording(page, `https://youtu.be/${ONE}`);
+  await player(page).getByRole('button', { name: 'Play' }).click();
+  await expect(player(page).getByRole('button', { name: 'Pause' })).toBeVisible();
+  await page.keyboard.press('PageDown');
+  await expectPages(page, [2]);
+  // Going elsewhere in the video changes nothing about that.
+  await player(page).getByRole('button', { name: 'Skip ahead' }).click();
+  await page.waitForTimeout(300);
+  await page.keyboard.press('PageDown');
+  await expectPages(page, [3]);
+  await expect(player(page).getByRole('button', { name: 'Pause' })).toBeVisible();
+});
+
+test('without a connection it says so, and comes back by itself', async ({ page, context }) => {
+  await blockOutside(page);
+  await fakeYouTube(page);
+  await importAndOpen(page, 2);
+  await addFirstRecording(page, `https://youtu.be/${ONE}`);
+  await recordings(page).getByRole('button', { name: 'Close Recordings' }).click();
+  await context.setOffline(true);
+  await page.getByRole('button', { name: 'Recordings', exact: true }).click();
+  await expect(recordings(page).getByRole('status')).toContainText('You’re offline');
+  await expect(page.locator('iframe')).toHaveCount(0);
+  await context.setOffline(false);
+  await expect(player(page).getByRole('button', { name: 'Play' })).toBeVisible();
+});
+
+for (const [name, viewport, touch] of [
+  ['an iPad held upright', { width: 820, height: 1180 }, true],
+  ['an iPad on its side', { width: 1180, height: 820 }, true],
+  ['a computer', { width: 1600, height: 900 }, false],
+  ['a phone held upright', { width: 390, height: 844 }, true],
+] as const) {
+  test.describe(name, () => {
+    test.use({ viewport, hasTouch: touch });
+
+    test('the player covers no page, nothing covers the player, and every button can be hit', async ({ page }) => {
+      await blockOutside(page);
+      await fakeYouTube(page);
+      await importAndOpen(page, 6);
+      await addFirstRecording(page, `https://youtu.be/${ONE}`);
+      const panel = recordings(page);
+      for (const pages of viewport.width > 700 ? [1, 2] : [1]) {
+        await setLayout(page, pages);
+        for (const fullScreen of [false, true]) {
+          if (fullScreen) await page.getByRole('button', { name: 'Enter Focus Mode' }).click();
+          const what = `${pages} up${fullScreen ? ', full screen' : ''}`;
+          await expect.poll(() => covered(page), { message: what }).toBeLessThan(1);
+          await expect.poll(() => playerIsClear(page), { message: what }).toEqual({ clear: true, bigEnough: true });
+          // However long the video's name is, its buttons stay on the card.
+          const outside = await panel.locator('button, a').evaluateAll((all) => {
+            const card = all[0].closest('aside')!.firstElementChild!.getBoundingClientRect();
+            return all.filter((b) => b.getBoundingClientRect().right > card.right).map((b) => b.getAttribute('aria-label'));
+          });
+          expect(outside, what).toEqual([]);
+          if (fullScreen) await page.getByRole('button', { name: 'Exit Focus Mode' }).click();
+        }
+      }
+      if (!touch) return;
+      const small = await panel.locator('button:visible, a:visible').evaluateAll((all) =>
+        all
+          .map((b) => ({ name: b.getAttribute('aria-label') ?? b.textContent, r: b.getBoundingClientRect() }))
+          .filter(({ r }) => r.width < 44 || r.height < 44)
+          .map((b) => b.name),
+      );
+      expect(small).toEqual([]);
+    });
+  });
+}

@@ -154,6 +154,15 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 - A score with two marks is split corner to corner, in the library and on the overview. (Last opened is always recent too, so that pair counts as last opened.)
 - Each mark can be switched off in the Themes window, or given a color of one's own. A color too faint for the theme is made lighter or darker until it has 3:1 (`markColorOn` in `themes/themes.ts`).
 
+**Recordings** (`RecordingPanel.tsx`, `services/youtube.ts`, `services/youtubePlayer.ts`).
+- Nothing is asked of YouTube until someone opens the recordings of a score, and closing them removes the player, and its sound, at once.
+- The player lies beside the pages or above them, whichever keeps the pages larger (`recordingDock` in `engine/enginePool.ts`), and never over a note. Turning the iPad moves it without loading it again. The tools under the pages stay clear of it (`--reader-side`).
+- YouTube asks for at least 200 × 200 pixels, nothing over the player, and a referrer. Don't hide the picture while it plays.
+- YouTube's script isn't loaded, as it would run beside the library and its keys: Folio sends the player the same messages itself. The player says where it is; Folio never asks on a timer. Repeating a part takes one timer, set for its end.
+- A press on the player leaves the keyboard with it, and a pedal is a keyboard, so Folio takes it back as soon as the player has done what was asked.
+- Page turning by sound rests while a recording plays.
+- Only a video's id is kept, never the link. Whatever comes from a friend, a backup or another device goes through `cleanRecordings`.
+
 **Themes with a picture** (`themes/scenes.ts`, `themes/scenicThemes.ts`).
 - A picture must look like the real thing at a glance. If it can't (a violin, a grand piano), leave the theme out.
 - The picture is a still vector drawing under 80 KB, in one fixed layer behind the library. It never moves, animates or repaints while scrolling, and it is never behind the music in the reader.
@@ -216,6 +225,7 @@ GitHub runs the same tests, and the Rust core's, on every push to `main`. If one
 | Undo, stamps, text, jump buttons, hiding marks, PDF export | `e2e/marks.spec.ts` |
 | Library: search, sort, details, favorites, selecting, deleting | `e2e/library.spec.ts` (tags, playlists and themes: `reader`) |
 | Backup, friends, sync, IMSLP, no network | `e2e/friends.spec.ts`, `sync`, `imslp`, `offline` |
+| Recordings: adding, playing, repeating a part, pedals, where the player goes | `e2e/recordings.spec.ts` (YouTube is `e2e/fakeYouTube.ts`) |
 | Metronome, practice notes, turning by sound, sound and camera off | `e2e/practice.spec.ts`, `listening`, `battery` |
 | Every window can be closed, and every control in it has a name | `e2e/windows.spec.ts` |
 | Time budgets | `e2e/speed.spec.ts` |
@@ -245,6 +255,7 @@ Reader behaviour that can be tested in Chrome gets a Playwright test in `web/e2e
 Fix these when you are working nearby.
 
 - Many buttons and fields inside windows are 24 to 38 pt high on a touch screen, under the 44 pt above: most in the metronome, layout, text label and jump button windows. The X of every window is 44 pt, and tested.
+- Recordings were tried with YouTube's real player in Chrome, not on an iPad. On an iPhone or iPad, turning by sound being on may make a recording quieter, as Safari does with any sound while the microphone is in use.
 - The tests check hands-free turning by camera only for switching the camera off, not that a tilt or blink turns the page. Google Drive sync is tested below the interface, not in the browser.
 
 - At 4× slower CPU, the Themes window takes 270–290 ms to open over a library of 100 scores (205 ms before it had pictures), and Tags & Playlists about 90 ms (worst 144).

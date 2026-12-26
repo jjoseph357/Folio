@@ -207,6 +207,34 @@ export function clearOfExit(
   return pageWidth(side) >= pageWidth(top) ? side : top;
 }
 
+/** The recording's player: its width beside the pages, and about its height above them. */
+const RECORDING_SIDE = 372;
+const RECORDING_TOP = 212;
+const RECORDING_TOP_NARROW = 312;
+
+/**
+ * Where the recording's player goes: beside the pages or above them, whichever keeps the pages
+ * larger. `screen` is what the pages and the player share.
+ */
+export function recordingDock(
+  screen: { width: number; height: number },
+  pagesOnScreen: number,
+  orientation: LayoutConfig['orientation'],
+  fullScreen: boolean,
+  aspect: number,
+): 'side' | 'top' {
+  const pageWidth = (width: number, height: number) => {
+    // Not through pageRoom: its smallest sizes would hide that a small screen has no room.
+    const count = Math.max(1, pagesOnScreen);
+    const w = width / (orientation === 'horizontal' ? count : 1);
+    const h = (height - (fullScreen ? 12 : 132)) / (orientation === 'vertical' ? count : 1);
+    return Math.min(w, h * aspect);
+  };
+  const side = pageWidth(screen.width - RECORDING_SIDE, screen.height);
+  const top = pageWidth(screen.width, screen.height - (screen.width < 640 ? RECORDING_TOP_NARROW : RECORDING_TOP));
+  return side >= top ? 'side' : 'top';
+}
+
 /**
  * The pages a score opens on: the spread at its cursor, then the spread after it, so
  * the first page turn after opening is ready too.

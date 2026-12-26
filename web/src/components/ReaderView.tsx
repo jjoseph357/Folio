@@ -6,6 +6,7 @@ import {
   Coffee,
   Download,
   Grid2x2,
+  Headphones,
   LayoutGrid,
   Maximize2,
   Mic,
@@ -33,6 +34,7 @@ import {
   landingPagesFor,
   pageRoom,
   readerStage,
+  recordingDock,
   releasePinnedScore,
 } from '../engine/enginePool';
 import { setReaderPages } from '../engine/pageDrawPool';
@@ -90,6 +92,7 @@ import { LearnTurnsBar, type LearnNote } from './LearnTurnsBar';
 import { ScoreInfoModal } from './ScoreInfoModal';
 import { OpenedOnce } from './OpenedOnce';
 import { MetronomePanel } from './MetronomePanel';
+import { RecordingPanel } from './RecordingPanel';
 import { PageOverviewModal } from './PageOverviewModal';
 import { safeUuid } from '../utils/uuid';
 import { coverPageOf, picturePage, tagPicturePage } from '../utils/coverPage';
@@ -434,6 +437,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [sessionId] = useState(() => safeUuid());
   const [metronomeOpen, setMetronomeOpen] = useState(false);
   const [metronomeRunning, setMetronomeRunning] = useState(false);
+  // A recording beside the pages. The player is there only while this is open.
+  const [recordingsOpen, setRecordingsOpen] = useState(false);
+  const recordingPlaysRef = useRef(false);
+  const handleRecordingPlays = useCallback((plays: boolean) => {
+    recordingPlaysRef.current = plays;
+    micCtrlRef.current?.updateOptions({ recordingPlays: plays });
+  }, []);
   const [beatFlash] = useState(() => createSignal<BeatAccent | null>(null));
 
   // Annotation state
@@ -872,6 +882,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const alone = pageRoom(stageSize, 1, safeLayout.orientation, focusMode, clearEdge);
   const maxZoom = maxZoomFor(slotWidth, computeFitCssWidth(alone.width, alone.maxHeight, slotAspect));
   maxZoomRef.current = maxZoom;
+  // Worked out from the window, not from the stage, which the player itself makes smaller.
+  const dock = recordingsOpen
+    ? recordingDock(
+        { width: window.innerWidth, height: window.innerHeight - (focusMode ? 0 : 52) },
+        visibleCount,
+        safeLayout.orientation,
+        focusMode,
+        slotAspect,
+      )
+    : null;
   const upright = safeLayout.orientation === 'vertical';
   spreadSizeRef.current = {
     width: slotWidth * (upright ? 1 : visibleCount),
@@ -1197,6 +1217,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       templates: allMicTemplates,
       visiblePages: visiblePageNumbers,
       halfShown: halfActive ? showSplit : null,
+      recordingPlays: recordingPlaysRef.current,
       onTrigger: (ev, by) => triggerRef.current(ev, 'Mic', by),
       onReading: (reading) => {
         micReading.set(reading);
@@ -2175,7 +2196,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const handsFreeActive = cameraEnabled || micEnabled;
 
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] select-none">
+    <div
+      // The tools under the pages stay under them, clear of a player beside them.
+      style={dock === 'side' ? ({ '--reader-side': '372px' } as React.CSSProperties) : undefined}
+      className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] select-none"
+    >
       {!focusMode && (
         <>
           <header className="safe-pt fixed top-0 right-0 left-0 z-40 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
@@ -2282,6 +2307,27 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <span className="hidden md:inline">
                 {startingMetronome(score).bpm} BPM
               </span>
+            </button>
+
+            <button
+              type="button"
+              {...touchHintProps('Recordings')}
+              onClick={() => setRecordingsOpen((v) => !v)}
+              title="Recordings"
+              aria-label="Recordings"
+              aria-pressed={recordingsOpen}
+              className={`flex h-8 items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors ${
+                recordingsOpen
+                  ? 'bg-[var(--bg-elevated)] ring-1 ring-[var(--accent)]'
+                  : 'hover:bg-[var(--bg-elevated)]'
+              }`}
+            >
+              <Headphones className="h-3.5 w-3.5" />
+              {!!score.recordings?.length && (
+                <span className="tabular-nums" aria-hidden>
+                  {score.recordings.length}
+                </span>
+              )}
             </button>
 
             <button
@@ -2479,15 +2525,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           strip above takes the background color (the band in index.html). */}
       {focusMode && <div aria-hidden="true" className="safe-pt shrink-0" />}
 
-      {focusMode && headerAccessory && (
-        <div
-          className="fixed right-14 z-30"
-          style={{ top: 'calc(0.125rem + var(--safe-top, 0px))' }}
-        >
-          {headerAccessory}
-        </div>
-      )}
-
+      <div className={`flex min-h-0 flex-1 ${dock === 'top' ? 'flex-col-reverse' : 'flex-row'}`}>
       <main
         ref={stageRef}
         onPointerDownCapture={handleStagePointerDownCapture}
@@ -2499,10 +2537,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         onPointerUp={handleStagePointerUp}
         onPointerCancel={handleStagePointerUp}
         style={clearEdge?.top ? { paddingTop: clearEdge.top } : undefined}
-        className={`relative flex flex-1 items-center justify-center overflow-hidden touch-none ${
+        className={`relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden touch-none ${
           focusMode ? 'p-2' : 'px-4 pt-3 pb-32'
         } ${zoom > 1.01 && annotationMode === 'off' ? 'cursor-grab active:cursor-grabbing' : ''}`}
       >
+        {focusMode && headerAccessory && (
+          <div className="absolute top-0.5 right-14 z-30">{headerAccessory}</div>
+        )}
         {docError ? (
           <div className="max-w-md rounded-2xl border border-red-500/30 bg-[var(--bg-surface)] p-6 text-center">
             <p className="text-sm font-semibold text-red-500">Could not open PDF</p>
@@ -2884,6 +2925,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         )}
       </main>
+      {dock && (
+        <RecordingPanel
+          score={score}
+          dock={dock}
+          micOn={micEnabled}
+          onChange={(recordings) => onUpdateScore({ ...latestScoreRef.current, recordings })}
+          onPlaying={handleRecordingPlays}
+          onOpenDetails={() => setInfoOpen(true)}
+          onClose={() => setRecordingsOpen(false)}
+        />
+      )}
+      </div>
 
       {/* Quick Page Number Strip + Pinned Spatial Overview Launcher (visible while reading AND while placing Jump/Text!) */}
       {!focusMode &&
@@ -2893,9 +2946,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={(e) => e.stopPropagation()}
-          className="safe-bottom-strip pointer-events-none fixed inset-x-0 z-20 flex justify-center px-3"
+          className="safe-bottom-strip pointer-events-none fixed right-[var(--reader-side,0px)] left-0 z-20 flex justify-center px-3"
         >
-          <div className="pointer-events-auto flex max-w-[min(92vw,680px)] items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1 pr-2 pl-2 shadow-md">
+          <div className="pointer-events-auto flex max-w-[min(92vw-var(--reader-side,0px),680px)] items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1 pr-2 pl-2 shadow-md">
             <button
               type="button"
               {...touchHintProps('All Pages Overview (G)')}

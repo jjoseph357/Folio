@@ -470,7 +470,7 @@ export const MetronomePanel: React.FC<MetronomePanelProps> = ({
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       aria-label="Metronome and Practice Progress"
-      className="fixed top-[calc(var(--safe-top)+3.75rem)] right-3 z-40 flex max-h-[calc(100dvh-var(--safe-top)-4.5rem)] w-[min(94vw,430px)] flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[0_24px_60px_rgba(0,0,0,0.42)]"
+      className="fixed top-[calc(var(--safe-top)+3.75rem)] right-[calc(0.75rem+var(--reader-side,0px))] z-40 flex max-h-[calc(100dvh-var(--safe-top)-4.5rem)] w-[min(94vw,430px)] flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[0_24px_60px_rgba(0,0,0,0.42)]"
     >
       {/* Confetti overlay canvas */}
       <canvas

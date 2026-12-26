@@ -57,4 +57,20 @@ describe('mergeScoreDocs', () => {
     const m = mergeScoreDocs(base, { ...base, title: 'L' }, { ...base, title: 'R' }, false);
     expect(m.title).toBe('R');
   });
+  it('keeps recordings added on both devices, a new name, and a removal', () => {
+    const rec = (id: string, title?: string) => ({ id, youtubeId: 'dQw4w9WgXcQ', kind: 'reference' as const, addedAt: 1, title });
+    const base = scoreDoc(makeScore('a', 'T', { recordings: [rec('gone'), rec('named')] }));
+    const local = { ...base, recordings: [rec('named'), rec('here')] };
+    const remote = { ...base, recordings: [rec('gone'), rec('named', 'Live'), rec('there')] };
+    const ids = (d: typeof base) => d.recordings?.map((r) => [r.id, r.title]);
+    expect(ids(mergeScoreDocs(base, local, remote, true))).toEqual([
+      ['named', 'Live'],
+      ['here', undefined],
+      ['there', undefined],
+    ]);
+    // The first recording on either side, and the last one removed.
+    const none = scoreDoc(makeScore('a', 'T'));
+    expect(ids(mergeScoreDocs(none, { ...none, recordings: [rec('l')] }, { ...none, recordings: [rec('r')] }, true))).toHaveLength(2);
+    expect('recordings' in mergeScoreDocs(base, none, base, true)).toBe(false);
+  });
 });

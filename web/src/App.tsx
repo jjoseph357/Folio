@@ -131,6 +131,7 @@ import {
   type ImportStatus,
 } from './services/duplicates';
 import { cleanDetails } from './services/scoreDetails';
+import { cleanRecordings } from './services/youtube';
 import {
   DuplicateDialog,
   type DuplicateAsk,
@@ -172,6 +173,7 @@ interface ScoreRecordMeta {
   layout?: ScoreRecord['layout'];
   annotations?: ScoreRecord['annotations'];
   jumpMarkers?: ScoreRecord['jumpMarkers'];
+  recordings?: ScoreRecord['recordings'];
   sourceKind: ScoreRecord['sourceKind'];
 }
 
@@ -210,6 +212,7 @@ async function buildScoreRecord(pdfBytes: Uint8Array, meta: ScoreRecordMeta): Pr
     },
     annotations: meta.annotations ?? { strokes: [], stickers: [] },
     jumpMarkers: meta.jumpMarkers ?? [],
+    recordings: cleanRecordings(meta.recordings),
     annotationsVisible: true,
     practiceLog: [],
     sourceKind: meta.sourceKind,
@@ -1310,6 +1313,7 @@ export const App: React.FC = () => {
         layout: meta.layoutJson,
         annotations: meta.annotationsJson,
         jumpMarkers: meta.jumpMarkersJson,
+        recordings: meta.annotationsJson?.recordings,
         sourceKind: 'shared',
       });
       if (record) {

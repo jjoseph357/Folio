@@ -6,6 +6,7 @@
 // are slower and draw without a graphics chip, so there the limits are three times as wide.
 // perf/bench.mjs stays the way to measure: it uses a real library, and shows trends.
 import { expect, test, type Page } from './base';
+import { addFirstRecording, fakeYouTube, recordings } from './fakeYouTube';
 import { bigLibrary, blockOutside, expectPages, importScores, openScore, setLayout } from './fixtures';
 
 const SLACK = process.env.CI ? 3 : 1;
@@ -123,6 +124,24 @@ test.describe('reading', () => {
     for (const label of ['Page Layout & Visual Flip Timeline', 'All Pages Overview', 'Score Details & Tags']) {
       within(await timed(page, press(label), `document.querySelector('dialog[open]')`, () => closeWindows(page), 3), { shown: 50 });
     }
+  });
+
+  test('opening recordings beside the music, and turning a page with one there', async ({ page }) => {
+    await fakeYouTube(page);
+    await addFirstRecording(page, 'https://youtu.be/dQw4w9WgXcQ');
+    const shut = async () => {
+      await recordings(page).getByRole('button', { name: 'Close Recordings' }).click();
+      await expect(recordings(page)).toHaveCount(0);
+    };
+    // The player's place is there at once, and the pages beside it, whatever YouTube takes to answer.
+    within(await timed(page, press('Recordings'), `document.querySelector('iframe') && ${PAGES_SHOWN}`, shut), { shown: 50 });
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press('ArrowRight');
+      await page.waitForTimeout(120);
+    }
+    const turned = `document.querySelector('[data-page]').dataset.page !== window.wasPage && ${PAGES_SHOWN}`;
+    const before = () => page.evaluate(() => ((window as never as { wasPage?: string }).wasPage = document.querySelector<HTMLElement>('[data-page]')!.dataset.page));
+    within(await timed(page, key('ArrowLeft'), turned, before), { shown: FRAME, frame: FRAME });
   });
 });
 

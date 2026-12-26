@@ -655,6 +655,8 @@ export interface MicHandsFreeOptions {
   visiblePages: number[];
   /** Half of the next page already shows (half-page turns); null when they are off. */
   halfShown: boolean | null;
+  /** Folio itself is playing a recording: what is heard now isn't the player. */
+  recordingPlays?: boolean;
   onTrigger: (event: HandsFreeEvent, by: AudioTriggerTemplate | null) => void;
   onReading?: (reading: MicReading) => void;
   /** It stopped and couldn't start again. */
@@ -689,7 +691,7 @@ export class MicrophoneHandsFreeController {
   }
 
   updateOptions(
-    partial: Partial<Pick<MicHandsFreeOptions, 'sensitivity' | 'templates' | 'visiblePages' | 'halfShown'>>,
+    partial: Partial<Pick<MicHandsFreeOptions, 'sensitivity' | 'templates' | 'visiblePages' | 'halfShown' | 'recordingPlays'>>,
   ) {
     this.options = { ...this.options, ...partial };
   }
@@ -746,6 +748,10 @@ export class MicrophoneHandsFreeController {
   }
 
   private hear(f: MicFrame): void {
+    if (this.options.recordingPlays) {
+      this.matchers.clear();
+      return;
+    }
     const { mode, sensitivity, cooldownMs, onReading } = this.options;
     const now = performance.now();
     const ready = now - this.lastTriggerAt >= cooldownMs;

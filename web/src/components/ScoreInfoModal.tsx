@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Plus, Star, Tag, X } from 'lucide-react';
-import type { PlaylistRecord, ScoreDetails, ScoreRecord } from '../types/score';
+import { ChevronDown, Headphones, Plus, Star, Tag, X } from 'lucide-react';
+import type { PlaylistRecord, ScoreDetails, ScoreRecord, ScoreRecording } from '../types/score';
 import {
   cleanDetails,
   countDetails,
@@ -9,7 +9,9 @@ import {
   METRONOME_MARK_MAX,
   METRONOME_MARK_MIN,
 } from '../services/scoreDetails';
+import { cleanRecordings } from '../services/youtube';
 import { rememberUserTags } from '../storage/tagLibrary';
+import { RecordingLinkField, RecordingList, useRecordingDraft } from './RecordingFields';
 import {
   formatFileSize,
   formatPageSize,
@@ -46,6 +48,7 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
   onClose,
 }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const recordingsRef = useRef<HTMLDivElement | null>(null);
   const [title, setTitle] = useState('');
   const [composer, setComposer] = useState('');
   const [arranger, setArranger] = useState('');
@@ -58,6 +61,8 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
   // "More details": typed as text, the metronome mark included, and cleaned on save.
   const [details, setDetails] = useState<Record<string, string>>({});
   const [moreOpen, setMoreOpen] = useState(false);
+  const [recordings, setRecordings] = useState<ScoreRecording[]>([]);
+  const draft = useRecordingDraft();
   // Shown in the footer when you try to close with changes that aren't saved yet.
   const [confirmClose, setConfirmClose] = useState(false);
   const filledCount = countDetails(cleanDetails(details));
@@ -100,6 +105,8 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
         metronomeMark: d.metronomeMark ? String(d.metronomeMark) : '',
       });
       setMoreOpen(countDetails(score.details) > 0);
+      setRecordings(score.recordings ?? []);
+      draft.reset();
       setConfirmClose(false);
       dialog.showModal();
     } else if ((!open || !score) && dialog.open) {
@@ -128,6 +135,11 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
     );
   };
 
+  const addRecording = () => {
+    const next = draft.take(recordings);
+    if (next) setRecordings([...recordings, next]);
+  };
+
   /** The score as it would be saved now (a tag still being typed counts too). */
   const buildUpdated = (base: ScoreRecord): ScoreRecord => {
     const pending = tagInput.trim();
@@ -143,6 +155,7 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
       artist: artist.trim(),
       instrumentation: instrumentation.trim(),
       details: cleanDetails(details),
+      recordings: cleanRecordings(recordings),
       tags: finalTags,
       favorite,
       playlistIds,
@@ -157,15 +170,26 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
       r.artist.trim(),
       r.instrumentation.trim(),
       cleanDetails(r.details) ?? null,
+      cleanRecordings(r.recordings) ?? null,
       r.tags,
       r.favorite,
       [...r.playlistIds].sort(),
     ]);
-  const dirty = !!score && editedFields(buildUpdated(score)) !== editedFields(score);
+  const dirty =
+    !!score && (draft.link.trim() !== '' || editedFields(buildUpdated(score)) !== editedFields(score));
 
   const save = () => {
     if (!score) return;
     const updated = buildUpdated(score);
+    // A link still in its field counts too. One that leads nowhere is never dropped in silence.
+    if (draft.link.trim()) {
+      const next = draft.take(recordings);
+      if (!next) {
+        recordingsRef.current?.scrollIntoView({ block: 'nearest' });
+        return;
+      }
+      updated.recordings = [...(updated.recordings ?? []), next];
+    }
     if (updated.tags.length > 0) {
       rememberUserTags(updated.tags);
       onTagsChanged?.();
@@ -440,6 +464,14 @@ export const ScoreInfoModal: React.FC<ScoreInfoModalProps> = ({
               </div>
             </div>
           )}
+
+          <div ref={recordingsRef} role="group" aria-label="Recordings" className="flex flex-col gap-2">
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-muted)]">
+              <Headphones className="h-3.5 w-3.5" aria-hidden /> Recordings
+            </span>
+            {recordings.length > 0 && <RecordingList recordings={recordings} onChange={setRecordings} />}
+            <RecordingLinkField draft={draft} onAdd={addRecording} search={[title, composer]} />
+          </div>
 
           {/* Less common details, tucked away until wanted. All of them are searchable. */}
           <div className="rounded-xl border border-[var(--border-subtle)]">

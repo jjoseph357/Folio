@@ -1,6 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction } from 'idb';
 import { whenCalm } from '../services/calm';
 import { cleanDetails } from '../services/scoreDetails';
+import { cleanRecordings } from '../services/youtube';
 import {
   clampFlipStep,
   DEFAULT_SETTINGS,
@@ -227,6 +228,7 @@ export function normalizeScore(raw: ScoreRecord): ScoreRecord {
     artist: raw.artist ?? '',
     instrumentation: raw.instrumentation ?? '',
     details: cleanDetails(raw.details),
+    recordings: cleanRecordings(raw.recordings),
     tags: Array.isArray(raw.tags) ? raw.tags : [],
     favorite: Boolean(raw.favorite),
     playlistIds: Array.isArray(raw.playlistIds) ? raw.playlistIds : [],

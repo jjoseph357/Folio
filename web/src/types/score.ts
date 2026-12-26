@@ -262,6 +262,23 @@ export interface ScoreDetails {
   editor?: string;
 }
 
+export type RecordingKind = 'reference' | 'play-along' | 'backing';
+
+/** A recording of the score on YouTube. Only where it is, never the sound itself. */
+export interface ScoreRecording {
+  id: string;
+  youtubeId: string;
+  /** What the player called it, or YouTube's own title once it was opened. */
+  title?: string;
+  kind: RecordingKind;
+  /** Where to start, in seconds. */
+  startSec?: number;
+  /** The part to repeat, in seconds: both or neither. */
+  loopStart?: number;
+  loopEnd?: number;
+  addedAt: number;
+}
+
 export interface ScoreRecord {
   id: string;
   title: string;
@@ -284,6 +301,8 @@ export interface ScoreRecord {
   annotationsVisible: boolean;
   jumpMarkersVisible?: boolean;
   metronome?: MetronomeConfig;
+  /** Missing when there are none. */
+  recordings?: ScoreRecording[];
   practiceLog: PracticeAttempt[];
   sourceKind: 'pdf' | 'images' | 'demo' | 'imslp' | 'cloud' | 'shared';
   /** Fingerprint of the PDF bytes (see fingerprintPdf); missing on scores imported before it. */
