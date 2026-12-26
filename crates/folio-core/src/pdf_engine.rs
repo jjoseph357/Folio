@@ -1,4 +1,4 @@
-use crate::ink::{InkStroke, PageAnnotations, StickerItem, StrokeTool, smooth_points};
+use crate::ink::{InkStroke, PageAnnotations, StrokeTool, smooth_points};
 use flate2::{Compression, write::ZlibEncoder};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 use serde::{Deserialize, Serialize};
@@ -37,8 +37,8 @@ impl Default for ExportOptions {
     }
 }
 
-/// Pictures to put on the pages above ink and stickers: the text labels, drawn by the app because
-/// only it has the device's fonts. One picture can be put in several places.
+/// Pictures to put on the pages above the ink: stamps and text labels, drawn by the app because only
+/// it has the device's fonts. One picture can be put in several places.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PagePictures {
@@ -93,9 +93,9 @@ pub fn inspect_pdf(pdf_bytes: &[u8]) -> Result<PdfInfo, String> {
     })
 }
 
-/// Exports a PDF with vector annotations (highlighter multiply blend, smooth pen/pencil strokes,
-/// and music stickers) and pictures of text labels baked directly onto the pages, with optional
-/// custom flip-order flattening.
+/// Exports a PDF with vector ink (highlighter multiply blend, smooth pen/pencil strokes) and
+/// pictures of stamps and text labels baked directly onto the pages, with optional custom
+/// flip-order flattening.
 pub fn export_annotated_pdf(
     pdf_bytes: &[u8],
     annotations: &PageAnnotations,
@@ -112,25 +112,6 @@ pub fn export_annotated_pdf(
         for stroke in &annotations.strokes {
             strokes_by_page.entry(stroke.page).or_default().push(stroke);
         }
-        let mut stickers_by_page: BTreeMap<usize, Vec<&StickerItem>> = BTreeMap::new();
-        for sticker in &annotations.stickers {
-            stickers_by_page
-                .entry(sticker.page)
-                .or_default()
-                .push(sticker);
-        }
-
-        // Create shared Helvetica-Bold font object for stickers if any stickers exist
-        let font_id = if !stickers_by_page.is_empty() {
-            Some(doc.add_object(dictionary! {
-                "Type" => "Font",
-                "Subtype" => "Type1",
-                "BaseFont" => "Helvetica-Bold",
-                "Encoding" => "WinAnsiEncoding",
-            }))
-        } else {
-            None
-        };
 
         let picture_ids = add_pictures(&mut doc, &pictures.pictures, picture_pixels)?;
         let mut places_by_page: BTreeMap<usize, Vec<&PicturePlace>> = BTreeMap::new();
@@ -141,9 +122,8 @@ pub fn export_annotated_pdf(
         for (&page_num_u32, &page_id) in &pages_map {
             let page_num = page_num_u32 as usize;
             let page_strokes = strokes_by_page.get(&page_num);
-            let page_stickers = stickers_by_page.get(&page_num);
             let page_places = places_by_page.get(&page_num);
-            if page_strokes.is_none() && page_stickers.is_none() && page_places.is_none() {
+            if page_strokes.is_none() && page_places.is_none() {
                 continue;
             }
 
@@ -217,29 +197,6 @@ pub fn export_annotated_pdf(
                 }
             }
 
-            if let (Some(stickers), Some(_)) = (page_stickers, font_id) {
-                let display_w = if rotation == 90 || rotation == 270 {
-                    box_h
-                } else {
-                    box_w
-                };
-                for sticker in stickers {
-                    let (r, g, b) = parse_hex_color(&sticker.color);
-                    let (px, py) =
-                        map_norm_to_pdf(sticker.x, sticker.y, x0, y0, box_w, box_h, rotation);
-                    let font_size = (display_w * 0.028 * sticker.scale.clamp(0.4, 3.0)).max(8.0);
-                    let ascii_text = sanitize_pdf_sticker_text(&sticker.symbol, &sticker.label);
-                    let escaped = escape_pdf_string(&ascii_text);
-                    // Subtle rounded-feel badge + centered bold notation mark
-                    let approx_w = (ascii_text.len() as f32 * font_size * 0.56).max(font_size * 0.8);
-                    let tx = px - approx_w * 0.5;
-                    let ty = py - font_size * 0.35;
-                    ops.push_str(&format!(
-                        "q {r:.3} {g:.3} {b:.3} rg BT /FolioFont {font_size:.1} Tf {tx:.2} {ty:.2} Td ({escaped}) Tj ET Q\n"
-                    ));
-                }
-            }
-
             let mut xobjects: Vec<(String, ObjectId)> = Vec::new();
             for place in page_places.into_iter().flatten() {
                 let (Some(size), Some(&id)) =
@@ -247,7 +204,7 @@ pub fn export_annotated_pdf(
                 else {
                     continue;
                 };
-                let name = format!("FolioLabel{}", place.picture);
+                let name = format!("FolioMark{}", place.picture);
                 let (shown_w, shown_h) = if rotation == 90 || rotation == 270 {
                     (box_h, box_w)
                 } else {
@@ -273,8 +230,8 @@ pub fn export_annotated_pdf(
 
             ops.push_str("Q\n");
 
-            // Attach ExtGState, XObject & Font resources cleanly to this page's Resources dict
-            attach_page_resources(&mut doc, page_id, &ext_gstates, &xobjects, font_id)?;
+            // Attach ExtGState & XObject resources cleanly to this page's Resources dict
+            attach_page_resources(&mut doc, page_id, &ext_gstates, &xobjects)?;
             append_page_content_stream(&mut doc, page_id, ops.into_bytes())?;
         }
     }
@@ -621,7 +578,7 @@ fn add_pictures(
     for size in sizes {
         let count = size.width * size.height;
         if count == 0 || rest.len() < count * 4 {
-            return Err("A text label's picture is incomplete".to_string());
+            return Err("A stamp's or text label's picture is incomplete".to_string());
         }
         let (rgba, after) = rest.split_at(count * 4);
         rest = after;
@@ -637,7 +594,7 @@ fn add_pictures(
             let data = packed
                 .write_all(&data)
                 .and_then(|()| packed.finish())
-                .map_err(|e| format!("Failed to compress a text label: {e}"))?;
+                .map_err(|e| format!("Failed to compress a stamp or text label: {e}"))?;
             let mut dict = dictionary! {
                 "Type" => "XObject",
                 "Subtype" => "Image",
@@ -680,13 +637,10 @@ fn attach_page_resources(
     page_id: ObjectId,
     ext_gstates: &[(String, ObjectId)],
     xobjects: &[(String, ObjectId)],
-    font_id: Option<ObjectId>,
 ) -> Result<(), String> {
     // The page gets its own copy, with the additions
     let mut resources = inherited_resources(doc, page_id);
-    let fonts: Vec<(String, ObjectId)> =
-        font_id.map(|id| ("FolioFont".to_string(), id)).into_iter().collect();
-    for (kind, added) in [("ExtGState", ext_gstates), ("XObject", xobjects), ("Font", &fonts)] {
+    for (kind, added) in [("ExtGState", ext_gstates), ("XObject", xobjects)] {
         if added.is_empty() {
             continue;
         }
@@ -806,35 +760,6 @@ fn parse_hex_color(hex: &str) -> (f32, f32, f32) {
     (0.1, 0.1, 0.1)
 }
 
-fn sanitize_pdf_sticker_text(symbol: &str, label: &str) -> String {
-    // Map musical Unicode symbols to clean WinAnsi fallback text for standard PDF Type1 fonts
-    let mapped = match symbol {
-        "𝄋" => "Segno",
-        "⌖" | "𝄌" => "Coda",
-        "𝄐" => "fermata",
-        "∨" => "V",
-        "∏" => "Dn",
-        "△" => "Up",
-        "♯" => "#",
-        "♭" => "b",
-        "♮" => "nat",
-        other => other,
-    };
-    let ascii: String = mapped
-        .chars()
-        .filter(|c| c.is_ascii_graphic() || *c == ' ')
-        .collect();
-    if ascii.trim().is_empty() {
-        label
-            .chars()
-            .filter(|c| c.is_ascii_graphic() || *c == ' ')
-            .take(12)
-            .collect()
-    } else {
-        ascii
-    }
-}
-
 fn escape_pdf_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -861,7 +786,7 @@ mod tests {
 
     /// The six numbers that place a label on the page.
     fn placed(content: &str) -> Vec<f32> {
-        let end = content.find(" cm /FolioLabel0 Do").expect("a label on the page");
+        let end = content.find(" cm /FolioMark0 Do").expect("a label on the page");
         let start = content[..end].rfind("q ").unwrap() + 2;
         content[start..end].split(' ').map(|n| n.parse().unwrap()).collect()
     }
@@ -890,7 +815,7 @@ mod tests {
         // 612 x 792 points: a quarter wide is 153, half as high, centred on (306, 594).
         assert_eq!(placed(&page_content(&doc, 1)), [153.0, 0.0, 0.0, 76.5, 229.5, 555.75]);
         assert_eq!(placed(&page_content(&doc, 2)), [153.0, 0.0, 0.0, 76.5, 229.5, 555.75]);
-        assert!(!page_content(&doc, 3).contains("FolioLabel"));
+        assert!(!page_content(&doc, 3).contains("FolioMark"));
         let images: Vec<&Stream> = doc
             .objects
             .values()
@@ -946,7 +871,7 @@ mod tests {
         let page = doc.get_dictionary(doc.get_pages()[&1]).unwrap();
         let resources = page.get(b"Resources").and_then(Object::as_dict).unwrap();
         assert!(resources.get(b"Font").and_then(Object::as_dict).unwrap().has(b"F2"));
-        assert!(resources.get(b"XObject").and_then(Object::as_dict).unwrap().has(b"FolioLabel0"));
+        assert!(resources.get(b"XObject").and_then(Object::as_dict).unwrap().has(b"FolioMark0"));
         let parts = page.get(b"Contents").and_then(Object::as_array).unwrap();
         assert!(parts.iter().all(|p| {
             doc.get_object(p.as_reference().unwrap()).unwrap().as_stream().is_ok()
@@ -989,17 +914,6 @@ mod tests {
                     InkPoint { x: 0.8, y: 0.3, pressure: 0.5 },
                 ],
             }],
-            stickers: vec![StickerItem {
-                id: "st1".into(),
-                page: 1,
-                symbol: "mf".into(),
-                label: "Mezzo Forte".into(),
-                x: 0.25,
-                y: 0.4,
-                scale: 1.0,
-                rotation: 0.0,
-                color: "#b91c1c".into(),
-            }],
         };
 
         let exported = export_annotated_pdf(
@@ -1041,7 +955,6 @@ mod tests {
                 piece("d", None, 0.315),
                 piece("e", None, 0.320),
             ],
-            stickers: vec![],
         };
         let options = ExportOptions { include_annotations: true, custom_page_order: None };
         let pdf = generate_demo_score_pdf().unwrap();

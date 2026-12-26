@@ -406,28 +406,63 @@ export function drawStrokesOnCtx(
   releaseInkLayer();
 }
 
+/**
+ * Sets the font of a stamp on a page `w` wide, the same as the stamp's button in PageCanvas, and
+ * returns its size.
+ */
+function setStampFont(ctx: CanvasRenderingContext2D, st: StickerItem, w: number): number {
+  const fontPx = Math.max(8, w * 0.032 * st.scale);
+  ctx.font = `italic bold ${fontPx.toFixed(1)}px ui-serif, Georgia, Cambria, "Times New Roman", Times, serif`;
+  ctx.letterSpacing = `${(fontPx * -0.025).toFixed(2)}px`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  return fontPx;
+}
+
+/** How far down from the stamp's middle its letters stand: the font's own height is centred. */
+function stampBaseline(ctx: CanvasRenderingContext2D): number {
+  const { fontBoundingBoxAscent: up, fontBoundingBoxDescent: down } = ctx.measureText('x');
+  return (up - down) / 2;
+}
+
+/** How far a stamp's ink reaches from its middle, to either side and up or down. */
+export function stampReach(ctx: CanvasRenderingContext2D, st: StickerItem, w: number): { x: number; y: number } {
+  ctx.save();
+  // Browsers can leave out what they slant or thicken themselves, so there is some to spare.
+  const spare = setStampFont(ctx, st, w) * 0.1;
+  const base = stampBaseline(ctx);
+  const m = ctx.measureText(st.symbol);
+  ctx.restore();
+  const angle = (st.rotation * Math.PI) / 180;
+  const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+  const reach = { x: 0, y: 0 };
+  for (const x of [-m.actualBoundingBoxLeft - spare, m.actualBoundingBoxRight + spare]) {
+    for (const y of [base - m.actualBoundingBoxAscent - spare, base + m.actualBoundingBoxDescent + spare]) {
+      reach.x = Math.max(reach.x, Math.abs(x * cos - y * sin));
+      reach.y = Math.max(reach.y, Math.abs(x * sin + y * cos));
+    }
+  }
+  return reach;
+}
+
+/** Draws a stamp as large as on a page `w` wide, with its middle at (cx, cy). */
+export function drawStamp(ctx: CanvasRenderingContext2D, st: StickerItem, w: number, cx: number, cy: number) {
+  ctx.save();
+  setStampFont(ctx, st, w);
+  ctx.translate(cx, cy);
+  ctx.rotate((st.rotation * Math.PI) / 180);
+  ctx.fillStyle = st.color;
+  ctx.fillText(st.symbol, 0, stampBaseline(ctx));
+  ctx.restore();
+}
+
 export function drawStickersOnCtx(
   ctx: CanvasRenderingContext2D,
   stickers: StickerItem[],
   w: number,
   h: number,
 ) {
-  for (const st of stickers) {
-    ctx.save();
-    const x = st.x * w;
-    const y = st.y * h;
-    const fontSize = Math.max(8, w * 0.032 * st.scale);
-    ctx.translate(x, y);
-    if (st.rotation) {
-      ctx.rotate((st.rotation * Math.PI) / 180);
-    }
-    ctx.font = `italic bold ${fontSize.toFixed(1)}px Georgia, "Times New Roman", serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = st.color;
-    ctx.fillText(st.symbol, 0, 0);
-    ctx.restore();
-  }
+  for (const st of stickers) drawStamp(ctx, st, w, st.x * w, st.y * h);
 }
 
 interface TextLabelLayout {

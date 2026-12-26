@@ -37,33 +37,11 @@ pub struct InkStroke {
     pub points: Vec<InkPoint>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StickerItem {
-    pub id: String,
-    /// 1-indexed physical page number.
-    pub page: usize,
-    /// Musical symbol or glyph text (e.g. "mf", "𝄋", "⌖", "∨", "1", "rit.").
-    pub symbol: String,
-    /// Short accessible label (e.g. "Mezzo Forte", "Fermata").
-    pub label: String,
-    /// Normalized center x (0.0..=1.0).
-    pub x: f32,
-    /// Normalized center y (0.0..=1.0).
-    pub y: f32,
-    /// Relative scale (1.0 = default).
-    pub scale: f32,
-    /// Rotation in degrees.
-    pub rotation: f32,
-    /// Hex color string.
-    pub color: String,
-}
-
+/// The ink on the pages. Stamps and text labels come as pictures (`PagePictures`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageAnnotations {
     pub strokes: Vec<InkStroke>,
-    pub stickers: Vec<StickerItem>,
 }
 
 /// Ramer-Douglas-Peucker simplification in normalized page space to reduce storage and PDF size

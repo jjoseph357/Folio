@@ -922,7 +922,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
               fontSize: `${Math.max(14, fitWidth * 0.032 * st.scale)}px`,
               transform: `translate(-50%, -50%) rotate(${st.rotation}deg)`,
             }}
-            className={`absolute select-none font-serif font-bold italic leading-none tracking-tight drop-shadow-[0_1px_1px_rgba(255,255,255,0.85)] ${
+            className={`absolute select-none whitespace-nowrap font-serif font-bold italic leading-none tracking-tight drop-shadow-[0_1px_1px_rgba(255,255,255,0.85)] ${
               annotationMode === 'eraser'
                 ? 'pointer-events-auto cursor-pointer rounded px-1 hover:bg-red-500/20 hover:ring-1 hover:ring-red-500'
                 : 'pointer-events-none'

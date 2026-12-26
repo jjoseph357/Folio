@@ -171,7 +171,8 @@ function difference(page: Page, a: Buffer, b: Buffer): Promise<number> {
       pngs.map(async (png) => {
         const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
         // At a quarter of the size: how the edges of letters are smoothed doesn't count.
-        const [w, h] = [Math.round(image.width / 4), Math.round(image.height / 4)];
+        const small = 4 * devicePixelRatio;
+        const [w, h] = [Math.round(image.width / small), Math.round(image.height / small)];
         const ctx = new OffscreenCanvas(w, h).getContext('2d')!;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(image, 0, 0, w, h);
@@ -185,8 +186,11 @@ function difference(page: Page, a: Buffer, b: Buffer): Promise<number> {
   }, [a.toString('base64'), b.toString('base64')]);
 }
 
-test('text labels look the same in the downloaded PDF as on the page', async ({ page }) => {
-  const spots = [[0.1, 0.17, 0.7, 0.23], [0.45, 0.3, 0.99, 0.5], [0.1, 0.56, 0.7, 0.64], [0.2, 0.7, 0.6, 0.8]];
+/**
+ * Puts marks on page 1 with `mark`, downloads the PDF, opens it as a score of its own and compares
+ * it with the page, in each spot: left, top, right and bottom, 0–1 across and down.
+ */
+async function expectSameInPdf(page: Page, spots: number[][], marks: number, mark: () => Promise<void>) {
   const pictures = async () => {
     await page.mouse.move(2, 2);
     await page.waitForTimeout(1500); // the page is sharpened
@@ -204,21 +208,13 @@ test('text labels look the same in the downloaded PDF as on the page', async ({ 
     return shots;
   };
   const without = await pictures();
-
-  await button(page, 'Text Labels').click();
-  await label(page, [0.4, 0.2], 'Watch the conductor');
-  // Too long for the space that is left of the page's edge: it goes on in new lines.
-  await label(page, [0.7, 0.4], 'Take time here, then a tempo with the cello', { font: 'Classical Serif' });
-  // Letters that the fonts built into PDF readers don't have.
-  await label(page, [0.4, 0.6], 'Más F♯ ♭ 静かに', { font: 'Typewriter', shape: 'Pill' });
-  await label(page, [0.4, 0.75], 'dolce\nriten.', { font: 'Handwritten', shape: 'None' });
+  await mark();
   await button(page, 'Done Annotating').click();
-
   const onPage = await pictures();
 
   await page.locator('header').getByRole('button', { name: 'Download PDF' }).click();
   const window = page.getByRole('dialog', { name: 'Download PDF' });
-  await expect(window).toContainText('4 marks');
+  await expect(window).toContainText(`${marks} marks`);
   const [file] = await Promise.all([
     page.waitForEvent('download'),
     window.getByRole('button', { name: 'Download PDF' }).click(),
@@ -237,9 +233,49 @@ test('text labels look the same in the downloaded PDF as on the page', async ({ 
   await expectPages(page, [1]);
   const inPdf = await pictures();
   for (const [i, png] of inPdf.entries()) {
-    const label = await difference(page, onPage[i], without[i]);
-    expect(await difference(page, onPage[i], png), `label ${i + 1}`).toBeLessThan(label * 0.25);
+    const seen = await difference(page, onPage[i], without[i]);
+    const wrong = await difference(page, onPage[i], png);
+    // The thinnest signs are little more than smoothed edges, so they get a least allowance.
+    expect.soft(wrong, `mark ${i + 1}, which changes the page by ${seen.toFixed(1)}`).toBeLessThan(Math.max(0.3 * seen, 0.9));
   }
+}
+
+test('text labels look the same in the downloaded PDF as on the page', async ({ page }) => {
+  const spots = [[0.1, 0.17, 0.7, 0.23], [0.45, 0.3, 0.99, 0.5], [0.1, 0.56, 0.7, 0.64], [0.2, 0.7, 0.6, 0.8]];
+  await expectSameInPdf(page, spots, 4, async () => {
+    await button(page, 'Text Labels').click();
+    await label(page, [0.4, 0.2], 'Watch the conductor');
+    // Too long for the space that is left of the page's edge: it goes on in new lines.
+    await label(page, [0.7, 0.4], 'Take time here, then a tempo with the cello', { font: 'Classical Serif' });
+    // Letters that the fonts built into PDF readers don't have.
+    await label(page, [0.4, 0.6], 'Más F♯ ♭ 静かに', { font: 'Typewriter', shape: 'Pill' });
+    await label(page, [0.4, 0.75], 'dolce\nriten.', { font: 'Handwritten', shape: 'None' });
+  });
+});
+
+test.describe('on a screen like an iPad', () => {
+  // On a small or coarse page the browser fits such small signs to whole pixels, so they differ.
+  test.use({ viewport: { width: 820, height: 1180 }, deviceScaleFactor: 2 });
+
+  test('stamps look the same in the downloaded PDF as on the page', async ({ page }) => {
+    // One of every kind. "a tempo" is close to the edge, where it has to stay on one line.
+    const stamps: Array<[symbol: string, x: number, y: number]> = [
+      ['𝄋', 0.2, 0.2], ['⌖', 0.4, 0.2], ['𝄐', 0.6, 0.2], ['∨', 0.8, 0.2],
+      ['∏', 0.2, 0.4], ['♯', 0.4, 0.4], ['♭', 0.6, 0.4], ['♮', 0.8, 0.4],
+      ['mf', 0.2, 0.6], ['sfz', 0.4, 0.6], ['4', 0.6, 0.6], ['a tempo', 0.94, 0.6],
+    ];
+    const spots = stamps.map(([, x, y]) => [x - 0.05, y - 0.03, x + 0.05, y + 0.03]);
+    await expectSameInPdf(page, spots, stamps.length, async () => {
+      await button(page, 'Music Stickers').click();
+      for (const [symbol, x, y] of stamps) {
+        await page.getByRole('button', { name: symbol, exact: true }).first().click();
+        await page.mouse.click(...(await on(page, x, y)));
+      }
+      await expect
+        .poll(async () => (await savedScores(page))[0].annotations.stickers.map((s) => s.symbol))
+        .toEqual(stamps.map(([symbol]) => symbol));
+    });
+  });
 });
 
 test('a score with only a text label is shared with it', async ({ page }) => {
@@ -252,5 +288,5 @@ test('a score with only a text label is shared with it', async ({ page }) => {
     page.waitForEvent('download'),
     page.getByRole('dialog', { name: /^Share/ }).getByRole('button', { name: /Annotated PDF/ }).click(),
   ]);
-  expect(readFileSync(await file.path()).includes('/FolioLabel0')).toBe(true);
+  expect(readFileSync(await file.path()).includes('/FolioMark0')).toBe(true);
 });

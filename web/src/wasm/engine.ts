@@ -1,5 +1,5 @@
 import initWasm, * as wasm from '../wasm-pkg/folio_wasm';
-import { drawLabelPictures } from '../engine/labelPictures';
+import { drawMarkPictures } from '../engine/markPictures';
 import type {
   ExportOptions,
   InkPoint,
@@ -96,10 +96,12 @@ export function exportAnnotatedPdf(
   annotations: PageAnnotations,
   options: ExportOptions,
 ): Uint8Array {
-  const { pixels, ...labels } = drawLabelPictures(
-    options.includeAnnotations ? (annotations.textLabels ?? []) : [],
+  const shown = options.includeAnnotations;
+  const { pixels, ...pictures } = drawMarkPictures(
+    shown ? annotations.stickers : [],
+    shown ? (annotations.textLabels ?? []) : [],
   );
-  return wasm.export_annotated_pdf(pdfBytes, annotations, labels, pixels, options);
+  return wasm.export_annotated_pdf(pdfBytes, { strokes: annotations.strokes }, pictures, pixels, options);
 }
 
 export function generateDemoScorePdf(): Uint8Array {
