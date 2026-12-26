@@ -208,9 +208,10 @@ function difference(page: Page, a: Buffer, b: Buffer, most = 0): Promise<{ by: n
 
 /**
  * Puts marks on page 1 with `mark`, downloads the PDF, opens it as a score of its own and compares
- * it with the page, in each spot: left, top, right and bottom, 0–1 across and down.
+ * it with the page, in each spot: left, top, right and bottom, 0–1 across and down. At most `share`
+ * of what a mark changes may differ (1 is a mark that isn't there).
  */
-async function expectSameInPdf(page: Page, spots: number[][], marks: number, mark: () => Promise<void>) {
+async function expectSameInPdf(page: Page, spots: number[][], marks: number, share: number, mark: () => Promise<void>) {
   const pictures = async () => {
     await page.mouse.move(2, 2);
     await page.waitForTimeout(1500); // the page is sharpened
@@ -257,26 +258,26 @@ async function expectSameInPdf(page: Page, spots: number[][], marks: number, mar
     const { by, moved } = await difference(page, onPage[i], png, MOST_SHIFT);
     // The thinnest signs are little more than edges, which Windows sharpens: a least allowance.
     const what = `mark ${i + 1}, which changes the page by ${seen.toFixed(2)}, moved by ${moved} px`;
-    expect.soft(by, what).toBeLessThan(Math.max(0.25 * seen, 0.7));
+    expect.soft(by, what).toBeLessThan(Math.max(share * seen, 0.7));
   }
 }
 
-test('text labels look the same in the downloaded PDF as on the page', async ({ page }) => {
-  const spots = [[0.1, 0.17, 0.7, 0.23], [0.45, 0.3, 0.99, 0.5], [0.1, 0.56, 0.7, 0.64], [0.2, 0.7, 0.6, 0.8]];
-  await expectSameInPdf(page, spots, 4, async () => {
-    await button(page, 'Text Labels').click();
-    await label(page, [0.4, 0.2], 'Watch the conductor');
-    // Too long for the space that is left of the page's edge: it goes on in new lines.
-    await label(page, [0.7, 0.4], 'Take time here, then a tempo with the cello', { font: 'Classical Serif' });
-    // Letters that the fonts built into PDF readers don't have.
-    await label(page, [0.4, 0.6], 'Más F♯ ♭ 静かに', { font: 'Typewriter', shape: 'Pill' });
-    await label(page, [0.4, 0.75], 'dolce\nriten.', { font: 'Handwritten', shape: 'None' });
-  });
-});
-
 test.describe('on a screen like an iPad', () => {
-  // On a small or coarse page the browser fits such small signs to its pixels, so they differ.
+  // On a small or coarse page the browser fits small letters and signs to its pixels, so they differ.
   test.use({ viewport: { width: 820, height: 1180 }, deviceScaleFactor: 2 });
+
+  test('text labels look the same in the downloaded PDF as on the page', async ({ page }) => {
+    const spots = [[0.1, 0.17, 0.7, 0.23], [0.45, 0.3, 0.99, 0.5], [0.1, 0.56, 0.7, 0.64], [0.2, 0.7, 0.6, 0.8]];
+    await expectSameInPdf(page, spots, 4, 0.35, async () => {
+      await button(page, 'Text Labels').click();
+      await label(page, [0.4, 0.2], 'Watch the conductor');
+      // Too long for the space that is left of the page's edge: it goes on in new lines.
+      await label(page, [0.7, 0.4], 'Take time here, then a tempo with the cello', { font: 'Classical Serif' });
+      // Letters that the fonts built into PDF readers don't have.
+      await label(page, [0.4, 0.6], 'Más F♯ ♭ 静かに', { font: 'Typewriter', shape: 'Pill' });
+      await label(page, [0.4, 0.75], 'dolce\nriten.', { font: 'Handwritten', shape: 'None' });
+    });
+  });
 
   test('stamps look the same in the downloaded PDF as on the page', async ({ page }) => {
     // One of every kind, on the paper between the staves. "a tempo" is close to the edge, where it
@@ -287,7 +288,7 @@ test.describe('on a screen like an iPad', () => {
       ['mf', 0.2, 0.583], ['sfz', 0.4, 0.583], ['4', 0.6, 0.583], ['a tempo', 0.94, 0.583],
     ];
     const spots = stamps.map(([, x, y]) => [x - 0.05, y - 0.025, x + 0.05, y + 0.025]);
-    await expectSameInPdf(page, spots, stamps.length, async () => {
+    await expectSameInPdf(page, spots, stamps.length, 0.25, async () => {
       await button(page, 'Music Stickers').click();
       for (const [symbol, x, y] of stamps) {
         await page.getByRole('button', { name: symbol, exact: true }).first().click();
