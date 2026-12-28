@@ -142,6 +142,12 @@ test.describe('reading', () => {
       await expect(recordings(page)).toBeVisible();
     }), { shown: 50 });
     await back();
+    // The small player gives the pages room at once, and what plays goes on.
+    within(await timed(page, press('Smaller Player'), `document.querySelector('aside iframe').offsetWidth === 200 && ${PAGES_SHOWN}`, async () => {
+      const large = recordings(page).getByRole('button', { name: 'Larger Player' });
+      if (await large.count()) await large.click();
+      await expect(recordings(page).getByRole('button', { name: 'Smaller Player' })).toBeVisible();
+    }), { shown: 50 });
     for (let i = 0; i < 6; i++) {
       await page.keyboard.press('ArrowRight');
       await page.waitForTimeout(120);

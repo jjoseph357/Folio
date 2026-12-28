@@ -34,7 +34,9 @@ import {
   landingPagesFor,
   pageRoom,
   readerStage,
-  recordingDock,
+  RECORDING_SIDE,
+  RECORDING_SIDE_SMALL,
+  recordingPlace,
   releasePinnedScore,
 } from '../engine/enginePool';
 import { setReaderPages } from '../engine/pageDrawPool';
@@ -157,6 +159,9 @@ const keepSetting = (key: string, value: string) => {
     /* private mode: it lasts for this visit */
   }
 };
+
+/** What the recordings' small player is for: a band to play with needs no big picture, a performance does. */
+const SMALL_PLAYER_KEY = 'folio-small-player-v1';
 
 /** The ink layer for pen and pencil, saved only when the player picks one. */
 const INK_LAYER_KEY = 'folio-ink-layer-v2';
@@ -440,6 +445,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   // A recording beside the pages. The player is there only until this is closed; minimized, it
   // waits out of sight, paused, and the pages have the whole screen.
   const [recordingsView, setRecordingsView] = useState<'closed' | 'open' | 'minimized'>('closed');
+  const [chosenRecording, setChosenRecording] = useState<string | null>(null);
+  const recording = score.recordings?.find((r) => r.id === chosenRecording) ?? score.recordings?.[0];
+  const [smallPlayer, setSmallPlayer] = useState(() => (readSetting(SMALL_PLAYER_KEY) ?? 'play').split(' '));
+  const listenOrPlay = recording?.kind === 'reference' ? 'listen' : 'play';
   const recordingPlaysRef = useRef(false);
   const handleRecordingPlays = useCallback((plays: boolean) => {
     recordingPlaysRef.current = plays;
@@ -884,15 +893,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const maxZoom = maxZoomFor(slotWidth, computeFitCssWidth(alone.width, alone.maxHeight, slotAspect));
   maxZoomRef.current = maxZoom;
   // Worked out from the window, not from the stage, which the player itself makes smaller.
-  const dock = recordingsView === 'open'
-    ? recordingDock(
-        { width: window.innerWidth, height: window.innerHeight - (focusMode ? 0 : 52) },
-        visibleCount,
-        safeLayout.orientation,
-        focusMode,
-        slotAspect,
-      )
-    : null;
+  const placeFor = (small: boolean) =>
+    recordingPlace(
+      { width: window.innerWidth, height: window.innerHeight - (focusMode ? 0 : 52) },
+      visibleCount,
+      safeLayout.orientation,
+      focusMode,
+      slotAspect,
+      small,
+    );
+  // Its size is only a choice where a small one leaves the pages more room.
+  const smallPlace = recordingsView === 'open' && recording ? placeFor(true) : null;
+  const canBeSmall = !!smallPlace?.compact;
+  const place = recordingsView !== 'open' ? null : canBeSmall && smallPlayer.includes(listenOrPlay) ? smallPlace : placeFor(false);
   const upright = safeLayout.orientation === 'vertical';
   spreadSizeRef.current = {
     width: slotWidth * (upright ? 1 : visibleCount),
@@ -2199,7 +2212,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   return (
     <div
       // The tools under the pages stay under them, clear of a player beside them.
-      style={dock === 'side' ? ({ '--reader-side': '372px' } as React.CSSProperties) : undefined}
+      style={
+        place?.dock === 'side'
+          ? ({ '--reader-side': `${place.compact ? RECORDING_SIDE_SMALL : RECORDING_SIDE}px` } as React.CSSProperties)
+          : undefined
+      }
       className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] select-none"
     >
       {!focusMode && (
@@ -2526,7 +2543,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           strip above takes the background color (the band in index.html). */}
       {focusMode && <div aria-hidden="true" className="safe-pt shrink-0" />}
 
-      <div className={`flex min-h-0 flex-1 ${dock === 'top' ? 'flex-col-reverse' : 'flex-row'}`}>
+      <div className={`flex min-h-0 flex-1 ${place?.dock === 'top' ? 'flex-col-reverse' : 'flex-row'}`}>
       <main
         ref={stageRef}
         onPointerDownCapture={handleStagePointerDownCapture}
@@ -2952,7 +2969,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       {recordingsView !== 'closed' && (
         <RecordingPanel
           score={score}
-          dock={dock ?? 'side'}
+          recording={recording}
+          onChoose={setChosenRecording}
+          dock={place?.dock ?? 'side'}
+          compact={!!place?.compact}
+          onResize={
+            canBeSmall
+              ? () => {
+                  const others = smallPlayer.filter((what) => what !== listenOrPlay);
+                  const next = others.length === smallPlayer.length ? [...others, listenOrPlay] : others;
+                  setSmallPlayer(next);
+                  keepSetting(SMALL_PLAYER_KEY, next.join(' '));
+                }
+              : undefined
+          }
           minimized={recordingsView === 'minimized'}
           micOn={micEnabled}
           onChange={(recordings) => onUpdateScore({ ...latestScoreRef.current, recordings })}

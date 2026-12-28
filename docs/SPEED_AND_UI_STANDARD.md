@@ -156,8 +156,10 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 
 **Recordings** (`RecordingPanel.tsx`, `services/youtube.ts`, `services/youtubePlayer.ts`).
 - Nothing is asked of YouTube until someone opens the recordings of a score, and closing them removes the player, and its sound, at once.
-- The player lies beside the pages or above them, whichever keeps the pages larger (`recordingDock` in `engine/enginePool.ts`), and never over a note. Turning the iPad moves it without loading it again. The tools under the pages stay clear of it (`--reader-side`).
+- The player lies beside the pages or above them, whichever keeps the pages larger (`recordingPlace` in `engine/enginePool.ts`), and never over a note. Turning the iPad moves it without loading it again. The tools under the pages stay clear of it (`--reader-side`).
 - YouTube asks for at least 200 × 200 pixels, nothing over the player, and a referrer. Don't hide the picture while it plays.
+- A band to play with is for listening, so play-alongs and backing tracks start with a small player, at YouTube's smallest size, and performances with a large one. Each choice is kept on the device. The small one is offered only where it gives the pages more room: not above them on a wide screen, where 200 points is the least anyway.
+- **Start Over** and **Repeat All** are one tap, as hands are on the instrument. Without a part marked, Repeat plays the whole recording again when the player says it is over; with A and B it repeats that part.
 - Minimized, the video pauses, as YouTube allows none to play out of sight, and the pages get its room. The player is kept and not loaded again, so it comes back where it was. In full screen the button for that stands beside the one that ends it, in the strip the pages leave free anyway (`clearOfExit`).
 - YouTube's script isn't loaded, as it would run beside the library and its keys: Folio sends the player the same messages itself. The player says where it is; Folio never asks on a timer. Repeating a part takes one timer, set for its end.
 - A press on the player leaves the keyboard with it, and a pedal is a keyboard, so Folio takes it back as soon as the player has done what was asked.
@@ -227,7 +229,7 @@ GitHub runs the same tests, and the Rust core's, on every push to `main`. If one
 | Undo, stamps, text, jump buttons, hiding marks, PDF export | `e2e/marks.spec.ts` |
 | Library: search, sort, details, favorites, selecting, deleting | `e2e/library.spec.ts` (tags, playlists and themes: `reader`) |
 | Backup, friends, sync, IMSLP, no network | `e2e/friends.spec.ts`, `sync`, `imslp`, `offline` |
-| Recordings: adding, playing, repeating a part, minimizing, pedals, where the player goes | `e2e/recordings.spec.ts` (YouTube is `e2e/fakeYouTube.ts`) |
+| Recordings: adding, playing, starting over, repeating, small and large, minimizing, pedals, where the player goes | `e2e/recordings.spec.ts` (YouTube is `e2e/fakeYouTube.ts`) |
 | Metronome, practice notes, turning by sound, sound and camera off | `e2e/practice.spec.ts`, `listening`, `battery` |
 | Every window can be closed, and every control in it has a name | `e2e/windows.spec.ts` |
 | Time budgets | `e2e/speed.spec.ts` |

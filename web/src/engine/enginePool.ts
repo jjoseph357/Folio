@@ -208,31 +208,44 @@ export function clearOfExit(
 }
 
 /** The recording's player: its width beside the pages, and about its height above them. */
-const RECORDING_SIDE = 372;
+export const RECORDING_SIDE = 372;
+export const RECORDING_SIDE_SMALL = 214;
 const RECORDING_TOP = 212;
 const RECORDING_TOP_NARROW = 312;
 
+export interface RecordingPlace {
+  /** Beside the pages, or above them. */
+  dock: 'side' | 'top';
+  /** The small player, with its tools stacked. Never where it would gain the pages nothing. */
+  compact: boolean;
+}
+
 /**
  * Where the recording's player goes: beside the pages or above them, whichever keeps the pages
- * larger. `screen` is what the pages and the player share.
+ * larger. `screen` is what the pages and the player share. The player can't be lower than 200
+ * points, so above the pages of a wide screen a small one leaves them no more room.
  */
-export function recordingDock(
+export function recordingPlace(
   screen: { width: number; height: number },
   pagesOnScreen: number,
   orientation: LayoutConfig['orientation'],
   fullScreen: boolean,
   aspect: number,
-): 'side' | 'top' {
+  small: boolean,
+): RecordingPlace {
   const pageWidth = (width: number, height: number) => {
     // Not through pageRoom: its smallest sizes would hide that a small screen has no room.
     const count = Math.max(1, pagesOnScreen);
-    const w = width / (orientation === 'horizontal' ? count : 1);
+    const margins = fullScreen ? 16 : count > 1 ? 32 : 48;
+    const w = (width - margins) / (orientation === 'horizontal' ? count : 1);
     const h = (height - (fullScreen ? 12 : 132)) / (orientation === 'vertical' ? count : 1);
     return Math.min(w, h * aspect);
   };
-  const side = pageWidth(screen.width - RECORDING_SIDE, screen.height);
-  const top = pageWidth(screen.width, screen.height - (screen.width < 640 ? RECORDING_TOP_NARROW : RECORDING_TOP));
-  return side >= top ? 'side' : 'top';
+  const narrow = screen.width < 640;
+  const side = pageWidth(screen.width - (small ? RECORDING_SIDE_SMALL : RECORDING_SIDE), screen.height);
+  const top = pageWidth(screen.width, screen.height - (narrow && !small ? RECORDING_TOP_NARROW : RECORDING_TOP));
+  const dock = side >= top ? 'side' : 'top';
+  return { dock, compact: small && (dock === 'side' || narrow) };
 }
 
 /**

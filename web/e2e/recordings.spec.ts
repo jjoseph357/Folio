@@ -8,6 +8,15 @@ const TWO = 'abcdefghi_-';
 
 const saved = async (page: Page) => (await savedScores(page))[0].recordings ?? [];
 
+/** Closes Folio and opens it again, with the score, whether it opens on it by itself or on the library. */
+const startAgain = async (page: Page) => {
+  await page.reload();
+  await expect(async () => {
+    if (!(await page.locator('[data-page]').count())) await page.locator('[data-score-id]').first().click({ timeout: 1000 });
+    await expect(page.locator('[data-page]').first()).toBeVisible({ timeout: 2000 });
+  }).toPass();
+};
+
 /** How much of the pages lies under the player: it must never be any. */
 const covered = (page: Page) =>
   page.evaluate(() => {
@@ -70,9 +79,7 @@ test('a recording is added beside the score, asks nothing of YouTube until then,
   await panel.getByRole('button', { name: 'Close Recordings' }).click();
   await expect(page.locator('iframe')).toHaveCount(0);
 
-  await page.reload();
-  await page.locator('[data-page], [data-score-id]').first().waitFor();
-  if ((await page.locator('[data-page]').count()) === 0) await page.locator('[data-score-id]').first().click();
+  await startAgain(page);
   await page.locator('[data-page]').first().waitFor();
   expect(asked).toHaveLength(1);
   await page.getByRole('button', { name: 'Recordings', exact: true }).click();
@@ -131,7 +138,7 @@ test('a part is repeated from A to B, and remembered', async ({ page }) => {
   expect(Number(from)).toBeGreaterThan(10.3);
   await page.waitForTimeout(700);
   await panel.getByRole('button', { name: 'Set the end (B) here' }).click();
-  await expect(panel.getByRole('button', { name: 'Repeat', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(panel.getByRole('button', { name: 'Repeat A–B' })).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(jumps).toBeGreaterThanOrEqual(3);
   const [kept] = await saved(page);
   expect(kept.loopStart).toBeCloseTo(Number(from), 1);
@@ -150,11 +157,124 @@ test('a part is repeated from A to B, and remembered', async ({ page }) => {
   // Off again, it plays on past the end.
   await panel.getByRole('textbox', { name: 'End of the part to repeat' }).fill('0:13');
   await panel.getByRole('textbox', { name: 'End of the part to repeat' }).press('Enter');
-  await panel.getByRole('button', { name: 'Repeat', exact: true }).click();
+  await panel.getByRole('button', { name: 'Repeat A–B' }).click();
   await expect.poll(at).toBeGreaterThan(13.5);
 
   await panel.getByRole('button', { name: 'Clear the part to repeat' }).click();
   await expect.poll(async () => (await saved(page))[0].loopEnd).toBeUndefined();
+});
+
+/** Where the stand-in's clock is, and putting it elsewhere, as dragging YouTube's own bar would. */
+const clock = (page: Page) => ({
+  at: async () => Number(await player(page).locator('output').textContent()),
+  put: (sec: number) => player(page).locator('body').evaluate((_, s) => (0, eval)(`at = ${s}`), sec),
+});
+
+test('a recording starts over with one tap, and the whole of it repeats', async ({ page }) => {
+  await blockOutside(page);
+  await fakeYouTube(page);
+  await importAndOpen(page, 2);
+  await addFirstRecording(page, `https://youtu.be/${ONE}?t=10`);
+  const panel = recordings(page);
+  const { at, put } = clock(page);
+  const startOver = panel.getByRole('button', { name: 'Start Over' });
+  const playing = player(page).getByRole('button', { name: 'Pause' });
+  await player(page).getByRole('button', { name: 'Play' }).click();
+  await expect(playing).toBeVisible();
+  await put(300);
+  await expect.poll(at).toBeGreaterThan(300);
+  await startOver.click();
+  // From where the link starts, not from the first second of the video.
+  await expect.poll(at).toBeLessThan(12);
+  expect(await at()).toBeGreaterThanOrEqual(10);
+  // It plays, also when it stood still.
+  await playing.click();
+  await startOver.click();
+  await expect(playing).toBeVisible();
+
+  // Without repeating, the end is the end.
+  await put(599.5);
+  await expect(player(page).getByRole('button', { name: 'Play' })).toBeVisible();
+  expect(await at()).toBeGreaterThanOrEqual(599.9);
+  // Asked to repeat once it is over, it begins again at once, and again after every end.
+  await panel.getByRole('button', { name: 'Repeat All' }).click();
+  await expect(panel.getByRole('button', { name: 'Repeat All' })).toHaveAttribute('aria-pressed', 'true');
+  for (let i = 0; i < 2; i++) {
+    await expect.poll(at).toBeLessThan(13);
+    await expect(playing).toBeVisible();
+    await put(599.5);
+  }
+  await expect.poll(at).toBeLessThan(13);
+
+  // Marking A leaves that as it is; with B, the part repeats, and starting over goes to A.
+  await panel.getByRole('textbox', { name: 'Start of the part to repeat' }).fill('1:00');
+  await panel.getByRole('textbox', { name: 'Start of the part to repeat' }).press('Enter');
+  await expect(panel.getByRole('button', { name: 'Repeat All' })).toHaveAttribute('aria-pressed', 'true');
+  await panel.getByRole('textbox', { name: 'End of the part to repeat' }).fill('9:59.9');
+  await panel.getByRole('textbox', { name: 'End of the part to repeat' }).press('Enter');
+  await expect(panel.getByRole('button', { name: 'Repeat A–B' })).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(at).toBeGreaterThanOrEqual(60);
+  await put(200);
+  await startOver.click();
+  await expect.poll(at).toBeLessThan(62);
+  expect(await at()).toBeGreaterThanOrEqual(60);
+  // A part that ends past the end of the video still repeats.
+  await panel.getByRole('textbox', { name: 'End of the part to repeat' }).fill('10:05');
+  await panel.getByRole('textbox', { name: 'End of the part to repeat' }).press('Enter');
+  await put(599.5);
+  await expect.poll(at).toBeLessThan(62);
+  await expect(playing).toBeVisible();
+});
+
+test('a band to play with gets a small player, a performance a large one, and each choice is kept', async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 820 });
+  await blockOutside(page);
+  const asked = await fakeYouTube(page);
+  await importAndOpen(page, 4);
+  await setLayout(page, 2, 2);
+  const panel = recordings(page);
+  const width = (what: string) => page.locator(what).first().evaluate((el) => el.getBoundingClientRect().width);
+  const alone = await width('[data-page]');
+  await page.getByRole('button', { name: 'Recordings', exact: true }).click();
+  await panel.getByRole('textbox', { name: 'YouTube link' }).fill(`https://youtu.be/${ONE}`);
+  await panel.getByRole('combobox', { name: 'Kind of recording' }).selectOption('Backing track');
+  await panel.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(player(page).getByRole('button', { name: 'Play' })).toBeVisible();
+  // YouTube's smallest, and the pages keep nearly all of their size.
+  expect(await width('aside iframe')).toBe(200);
+  await expect.poll(async () => (await width('[data-page]')) / alone).toBeGreaterThan(0.93);
+
+  // Another size is the same player: what plays goes on.
+  await player(page).getByRole('button', { name: 'Play' }).click();
+  await panel.getByRole('button', { name: 'Larger Player' }).click();
+  await expect.poll(() => width('aside iframe')).toBeGreaterThan(340);
+  await expect(player(page).getByRole('button', { name: 'Pause' })).toBeVisible();
+  expect(asked).toHaveLength(1);
+  await panel.getByRole('button', { name: 'Smaller Player' }).click();
+  await expect.poll(() => width('aside iframe')).toBe(200);
+
+  // A performance is for looking at too.
+  await panel.getByRole('button', { name: 'Add or edit recordings' }).click();
+  await panel.getByRole('textbox', { name: 'YouTube link' }).fill(`https://youtu.be/${TWO}`);
+  await panel.getByRole('combobox', { name: 'Kind of recording' }).selectOption('Performance');
+  await panel.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect.poll(() => width('aside iframe')).toBeGreaterThan(340);
+  await panel.getByRole('button', { name: 'Smaller Player' }).click();
+  await expect.poll(() => width('aside iframe')).toBe(200);
+  await expect.poll(async () => (await saved(page)).length).toBe(2);
+  await startAgain(page);
+  await page.getByRole('button', { name: 'Recordings', exact: true }).click();
+  await expect.poll(() => width('aside iframe')).toBe(200);
+  await panel.getByRole('combobox', { name: 'Recording', exact: true }).selectOption({ index: 1 });
+  await expect(panel.locator('iframe')).toHaveAttribute('src', new RegExp(`/embed/${TWO}\\?`));
+  expect(await width('aside iframe')).toBe(200);
+
+  // On a phone it lies above the page, which keeps its whole width, and nothing in it is squeezed.
+  await setLayout(page, 1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => width('[data-page]')).toBeGreaterThan(330);
+  const chooser = await panel.getByRole('combobox', { name: 'Recording', exact: true }).boundingBox();
+  expect(chooser!.height).toBeGreaterThanOrEqual(36);
 });
 
 test('page-turning keys and pedals still work after a press on the player', async ({ page }) => {
@@ -255,9 +375,12 @@ for (const [name, viewport, touch] of [
       const panel = recordings(page);
       for (const pages of viewport.width > 700 ? [1, 2] : [1]) {
         await setLayout(page, pages);
-        for (const fullScreen of [false, true]) {
+        for (const [fullScreen, small] of [[false, false], [false, true], [true, false], [true, true]]) {
           if (fullScreen) await page.getByRole('button', { name: 'Enter Focus Mode' }).click();
-          const what = `${pages} up${fullScreen ? ', full screen' : ''}`;
+          // Where a small one gains the pages nothing, there is no choice.
+          const resize = panel.getByRole('button', { name: small ? 'Smaller Player' : 'Larger Player' });
+          if (await resize.count()) await resize.click();
+          const what = `${pages} up${fullScreen ? ', full screen' : ''}${small ? ', small' : ''}`;
           await expect.poll(() => covered(page), { message: what }).toBeLessThan(1);
           await expect.poll(() => playerIsClear(page), { message: what }).toEqual({ clear: true, bigEnough: true });
           // However long the video's name is, its buttons stay on the card.

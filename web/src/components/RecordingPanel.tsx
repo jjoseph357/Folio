@@ -1,15 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ExternalLink, Headphones, Minus, Plus, Repeat, WifiOff, X } from 'lucide-react';
+import { ExternalLink, Headphones, Minus, PictureInPicture2, Plus, Repeat, RotateCcw, WifiOff, X } from 'lucide-react';
 import type { ScoreRecord, ScoreRecording } from '../types/score';
 import { formatTime, parseTime, playerUrl, recordingName, watchUrl } from '../services/youtube';
 import { YouTubePlayer, type PlayerState } from '../services/youtubePlayer';
+import type { RecordingPlace } from '../engine/enginePool';
 import { RecordingLinkField, useRecordingDraft } from './RecordingFields';
-
-/** Beside the pages, or above them. */
-export type RecordingDock = 'side' | 'top';
 
 const ICON_BUTTON =
   'flex h-9 w-9 shrink-0 items-center justify-center rounded-full hover:bg-[var(--bg-elevated)] pointer-coarse:h-11 pointer-coarse:w-11';
+const TOOL =
+  'inline-flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold disabled:opacity-40 pointer-coarse:h-11 pointer-coarse:min-w-11';
 const SILENT: PlayerState = { ready: false, playing: false, title: '' };
 
 const watchConnection = (changed: () => void) => {
@@ -24,7 +24,13 @@ const isOnline = () => navigator.onLine !== false;
 
 interface RecordingPanelProps {
   score: ScoreRecord;
-  dock: RecordingDock;
+  /** The one that plays, of those the score has. */
+  recording: ScoreRecording | undefined;
+  onChoose: (id: string) => void;
+  dock: RecordingPlace['dock'];
+  compact: RecordingPlace['compact'];
+  /** Smaller or larger; not given where a small player would gain the pages nothing. */
+  onResize?: () => void;
   /** Out of sight and paused, but kept, so it comes back where it was. */
   minimized: boolean;
   /** Pages are turned by sound: that rests while a recording plays. */
@@ -45,7 +51,11 @@ interface RecordingPanelProps {
  */
 export const RecordingPanel: React.FC<RecordingPanelProps> = ({
   score,
+  recording: rec,
+  onChoose,
   dock,
+  compact,
+  onResize,
   minimized,
   micOn,
   onChange,
@@ -55,8 +65,6 @@ export const RecordingPanel: React.FC<RecordingPanelProps> = ({
   onClose,
 }) => {
   const recordings = useMemo(() => score.recordings ?? [], [score.recordings]);
-  const [chosen, setChosen] = useState<string | null>(null);
-  const rec = recordings.find((r) => r.id === chosen) ?? recordings[0];
   const [adding, setAdding] = useState(false);
   const draft = useRecordingDraft();
   const online = useSyncExternalStore(watchConnection, isOnline);
@@ -132,9 +140,12 @@ export const RecordingPanel: React.FC<RecordingPanelProps> = ({
   }
   const { from, to } = part;
   const whole = from !== null && to !== null;
+  const startSec = rec?.startSec ?? 0;
   useEffect(() => {
-    playerRef.current?.setLoop(repeating && from !== null && to !== null ? { start: from, end: to } : null);
-  }, [repeating, from, to, ready]);
+    playerRef.current?.setLoop(
+      !repeating ? null : from !== null && to !== null ? { start: from, end: to } : { start: startSec, end: null },
+    );
+  }, [repeating, from, to, startSec, ready]);
 
   const update = (patch: Partial<ScoreRecording>) => {
     if (rec) onChange(recordings.map((r) => (r.id === rec.id ? { ...r, ...patch } : r)));
@@ -142,7 +153,7 @@ export const RecordingPanel: React.FC<RecordingPanelProps> = ({
   const markPart = (nextFrom: number | null, nextTo: number | null) => {
     if (!rec) return;
     setPart({ of: rec.id, from: nextFrom, to: nextTo });
-    if (nextFrom === null || nextTo === null) setRepeating(false);
+    if (whole && (nextFrom === null || nextTo === null)) setRepeating(false);
     if (nextFrom !== null && nextTo !== null) update({ loopStart: nextFrom, loopEnd: nextTo });
     else if (rec.loopEnd) update({ loopStart: undefined, loopEnd: undefined });
   };
@@ -165,7 +176,7 @@ export const RecordingPanel: React.FC<RecordingPanelProps> = ({
     const next = draft.take(recordings);
     if (!next) return;
     onChange([...recordings, next]);
-    setChosen(next.id);
+    onChoose(next.id);
     setAdding(false);
   };
 
@@ -173,93 +184,132 @@ export const RecordingPanel: React.FC<RecordingPanelProps> = ({
   const top = dock === 'top';
   // Above the pages, the player has its tools beside it where there is room.
   const split = top && !!rec;
+  const name = rec ? recordingName(rec, recordings) : 'Recordings';
+  const nameField =
+    recordings.length > 1 ? (
+      <select
+        aria-label="Recording"
+        value={rec?.id}
+        onChange={(e) => {
+          onChoose(e.target.value);
+          setAdding(false);
+        }}
+        className={`h-9 min-w-0 truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-xs font-semibold pointer-coarse:h-11 ${compact ? 'w-full shrink-0' : 'flex-1'}`}
+      >
+        {recordings.map((r) => (
+          <option key={r.id} value={r.id}>
+            {recordingName(r, recordings)}
+          </option>
+        ))}
+      </select>
+    ) : (
+      <h2 className={`min-w-0 text-xs font-semibold ${compact ? 'line-clamp-2 w-full shrink-0 px-1 py-0.5' : 'flex-1 truncate'}`} title={rec?.title}>
+        {name}
+      </h2>
+    );
+  const linkButton = rec && (
+    <a
+      href={watchUrl(rec)}
+      target="_blank"
+      rel="noopener"
+      onClick={() => playerRef.current?.pause()}
+      aria-label="Open in YouTube"
+      title="Open in YouTube"
+      className={ICON_BUTTON}
+    >
+      <ExternalLink className="h-4 w-4" aria-hidden />
+    </a>
+  );
+  const addButton = rec && (
+    <button
+      type="button"
+      onClick={() => setAdding((v) => !v)}
+      aria-expanded={adding}
+      aria-label="Add or edit recordings"
+      title="Add or edit recordings"
+      className={`${ICON_BUTTON} ${adding ? 'bg-[var(--bg-elevated)] ring-1 ring-[var(--accent)]' : ''}`}
+    >
+      <Plus className="h-4 w-4" aria-hidden />
+    </button>
+  );
+  const sizeButton = onResize && (
+    <button
+      type="button"
+      onClick={onResize}
+      aria-label={compact ? 'Larger Player' : 'Smaller Player'}
+      title={compact ? 'Larger player' : 'Smaller player: more room for the pages'}
+      className={ICON_BUTTON}
+    >
+      <PictureInPicture2 className="h-4 w-4" aria-hidden />
+    </button>
+  );
+  const repeatLabel = whole ? 'Repeat A–B' : 'Repeat All';
+  // Beside the pages the small player is a narrow column, with a row for each of these.
+  const wide = compact && !top ? 'basis-full' : compact ? 'flex-1' : '';
+  // On a phone held upright they are icons.
+  const words = top ? 'hidden sm:inline' : '';
   return (
     <aside
       aria-label="Recordings"
       onClick={(e) => e.stopPropagation()}
-      className={`${minimized ? 'hidden' : 'flex'} shrink-0 ${top ? 'w-full px-2 pt-2 sm:px-3' : 'w-[372px] self-stretch pt-3 pr-3 pb-3'}`}
+      className={`${minimized ? 'hidden' : 'flex'} shrink-0 ${
+        top ? 'w-full px-2 pt-2 sm:px-3' : `${compact ? 'w-[214px]' : 'w-[372px]'} self-stretch pt-3 pr-3 pb-3`
+      }`}
     >
       <div
-        className={`grid w-full grid-cols-[minmax(0,1fr)] content-start overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] ${
-          split ? 'sm:grid-cols-[356px_minmax(0,1fr)] sm:grid-rows-[auto_1fr]' : top ? '' : 'max-h-full self-start'
+        className={`grid w-full content-start overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] ${
+          split && compact
+            ? 'h-[202px] grid-cols-[200px_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]'
+            : split
+              ? 'grid-cols-[minmax(0,1fr)] sm:grid-cols-[356px_minmax(0,1fr)] sm:grid-rows-[auto_1fr]'
+              : top
+                ? 'grid-cols-[minmax(0,1fr)]'
+                : 'max-h-full grid-cols-[minmax(0,1fr)] self-start'
         }`}
       >
-        <div className={`flex items-center py-1 pr-1 pl-3 ${split ? 'sm:col-start-2 sm:row-start-1' : ''}`}>
-          <Headphones className="mr-2 h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden />
-          {recordings.length > 1 ? (
-            <select
-              aria-label="Recording"
-              value={rec?.id}
-              onChange={(e) => {
-                setChosen(e.target.value);
-                setAdding(false);
-              }}
-              className="h-9 min-w-0 flex-1 truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-xs font-semibold pointer-coarse:h-11"
-            >
-              {recordings.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {recordingName(r, recordings)}
-                </option>
-              ))}
-            </select>
+        <div
+          className={`flex items-center py-1 pr-1 pl-3 ${
+            split && compact ? 'col-start-2 row-start-1' : split ? 'sm:col-start-2 sm:row-start-1' : ''
+          }`}
+        >
+          <Headphones className={`mr-2 h-4 w-4 shrink-0 text-[var(--accent)] ${compact && top ? 'hidden' : ''}`} aria-hidden />
+          {compact ? <span className="flex-1" /> : nameField}
+          {compact ? (
+            sizeButton
           ) : (
-            <h2 className="min-w-0 flex-1 truncate text-xs font-semibold" title={rec?.title}>
-              {rec ? recordingName(rec, recordings) : 'Recordings'}
-            </h2>
-          )}
-          {rec && (
             <>
-              <a
-                href={watchUrl(rec)}
-                target="_blank"
-                rel="noopener"
-                onClick={() => playerRef.current?.pause()}
-                aria-label="Open in YouTube"
-                title="Open in YouTube"
-                className={ICON_BUTTON}
-              >
-                <ExternalLink className="h-4 w-4" aria-hidden />
-              </a>
-              <button
-                type="button"
-                onClick={() => setAdding((v) => !v)}
-                aria-expanded={adding}
-                aria-label="Add or edit recordings"
-                title="Add or edit recordings"
-                className={`${ICON_BUTTON} ${adding ? 'bg-[var(--bg-elevated)] ring-1 ring-[var(--accent)]' : ''}`}
-              >
-                <Plus className="h-4 w-4" aria-hidden />
-              </button>
-              <button
-                type="button"
-                onClick={onMinimize}
-                aria-label="Minimize Recordings"
-                title="Minimize: pauses, and keeps your place"
-                className={ICON_BUTTON}
-              >
-                <Minus className="h-4 w-4" aria-hidden />
-              </button>
+              {linkButton}
+              {addButton}
             </>
           )}
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Recordings"
-            title="Close"
-            className={ICON_BUTTON}
-          >
+          {rec && (
+            <button
+              type="button"
+              onClick={onMinimize}
+              aria-label="Minimize Recordings"
+              title="Minimize: pauses, and keeps your place"
+              className={ICON_BUTTON}
+            >
+              <Minus className="h-4 w-4" aria-hidden />
+            </button>
+          )}
+          <button type="button" onClick={onClose} aria-label="Close Recordings" title="Close" className={ICON_BUTTON}>
             <X className="h-4 w-4" aria-hidden />
           </button>
         </div>
 
         {rec && (
-          <div className={`h-[200px] bg-black ${split ? 'sm:col-start-1 sm:row-span-2 sm:row-start-1' : ''}`}>
+          <div
+            className={`h-[200px] bg-black ${
+              split && compact ? 'col-start-1 row-span-2 row-start-1' : split ? 'sm:col-start-1 sm:row-span-2 sm:row-start-1' : ''
+            }`}
+          >
             {showPlayer ? (
               <iframe
                 key={src}
                 ref={frameRef}
                 src={src}
-                title={`YouTube player: ${recordingName(rec, recordings)}`}
+                title={`YouTube player: ${name}`}
                 allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
                 allowFullScreen
                 // YouTube turns away players that don't say where they are (error 153).
@@ -278,7 +328,18 @@ export const RecordingPanel: React.FC<RecordingPanelProps> = ({
           </div>
         )}
 
-        <div className={`flex flex-col gap-2 p-2.5 ${split ? 'sm:col-start-2 sm:row-start-2' : ''}`}>
+        <div
+          // From its top again, however far the form was scrolled.
+          key={showForm ? 'form' : 'tools'}
+          className={`flex flex-col gap-2 ${compact ? 'p-2' : 'p-2.5'} ${
+            split && compact
+              ? 'col-start-2 row-start-2 overflow-y-auto overscroll-contain pt-0'
+              : split
+                ? 'sm:col-start-2 sm:row-start-2'
+                : ''
+          }`}
+        >
+          {compact && (!top || recordings.length > 1) && nameField}
           {showForm ? (
             <>
               {!rec && (
@@ -291,42 +352,72 @@ export const RecordingPanel: React.FC<RecordingPanelProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDetails}
-                  className="h-9 self-start rounded-xl px-2.5 text-xs font-medium text-[var(--text-muted)] underline-offset-2 hover:text-[var(--text-primary)] hover:underline pointer-coarse:h-11"
+                  className="min-h-9 self-start rounded-xl px-2.5 text-left text-xs font-medium text-[var(--text-muted)] underline-offset-2 hover:text-[var(--text-primary)] hover:underline pointer-coarse:min-h-11"
                 >
                   Rename or remove recordings
                 </button>
               )}
             </>
           ) : (
-            <div role="group" aria-label="Repeat a part" className="flex flex-wrap items-center gap-1">
-              <Mark label="A" what="start" sec={from} ready={ready} now={() => playerRef.current?.now() ?? 0} onMark={markStart} />
-              <Mark label="B" what="end" sec={to} ready={ready} now={() => playerRef.current?.now() ?? 0} onMark={markEnd} />
-              <button
-                type="button"
-                disabled={!whole || !ready}
-                onClick={() => setRepeating((v) => !v)}
-                aria-pressed={repeating}
-                title="Play from A to B over and over"
-                className={`inline-flex h-9 items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold disabled:opacity-40 pointer-coarse:h-11 ${
-                  repeating ? 'bg-[var(--accent)] text-[var(--accent-fg)]' : 'bg-[var(--bg-elevated)]'
-                }`}
-              >
-                <Repeat className="h-3.5 w-3.5" aria-hidden />
-                Repeat
-              </button>
-              {(from !== null || to !== null) && (
+            // In one row on a phone held upright, where every line is taken from the pages.
+            <div className={top && !compact ? 'flex flex-wrap gap-1 sm:flex-col sm:gap-2' : 'flex flex-col gap-2'}>
+              <div className="flex flex-wrap items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => markPart(null, null)}
-                  aria-label="Clear the part to repeat"
-                  title="Clear"
-                  className={`${ICON_BUTTON} text-[var(--text-muted)]`}
+                  disabled={!ready}
+                  onClick={() => playerRef.current?.playFrom(repeating && whole ? from : startSec)}
+                  aria-label="Start Over"
+                  title={repeating && whole ? 'Play from A again' : 'Play from the beginning again'}
+                  className={`${TOOL} ${wide} bg-[var(--bg-elevated)]`}
                 >
-                  <X className="h-4 w-4" aria-hidden />
+                  <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                  <span className={words}>Start Over</span>
                 </button>
+                <button
+                  type="button"
+                  disabled={!ready}
+                  onClick={() => setRepeating((v) => !v)}
+                  aria-pressed={repeating}
+                  aria-label={repeatLabel}
+                  title={whole ? 'Play from A to B over and over' : 'Play the whole recording over and over'}
+                  className={`${TOOL} ${wide} ${repeating ? 'bg-[var(--accent)] text-[var(--accent-fg)]' : 'bg-[var(--bg-elevated)]'}`}
+                >
+                  <Repeat className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                  <span className={words}>{repeatLabel}</span>
+                </button>
+                {!compact && sizeButton}
+                {compact && top && addButton}
+              </div>
+              <div role="group" aria-label="Repeat a part" className="flex flex-wrap items-center gap-1">
+                <Mark label="A" what="start" sec={from} ready={ready} now={() => playerRef.current?.now() ?? 0} onMark={markStart} />
+                <Mark label="B" what="end" sec={to} ready={ready} now={() => playerRef.current?.now() ?? 0} onMark={markEnd} />
+                {(from !== null || to !== null) && (
+                  <button
+                    type="button"
+                    onClick={() => markPart(null, null)}
+                    aria-label="Clear the part to repeat"
+                    title="Clear"
+                    className={`${ICON_BUTTON} text-[var(--text-muted)]`}
+                  >
+                    <X className="h-4 w-4" aria-hidden />
+                  </button>
+                )}
+              </div>
+              {from === null && to === null && (
+                <p className={`text-xs text-[var(--text-muted)] ${top && !compact ? 'hidden sm:block' : ''}`}>
+                  Tap A, then B, to repeat a part.
+                </p>
               )}
             </div>
           )}
+          {compact && (
+            <div className="flex items-center">
+              {linkButton}
+              {(!top || showForm) && addButton}
+            </div>
+          )}
+          {/* On a phone the tools come first: there is room for little more. */}
+          {compact && top && recordings.length === 1 && nameField}
           {micOn && playing && (
             <p role="status" className="text-xs text-[var(--text-muted)]">
               Turning by sound rests while this plays.

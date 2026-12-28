@@ -3,7 +3,7 @@ import { PLAYER_ORIGIN } from './youtube';
 /**
  * Talks to YouTube's player in its frame, by the messages YouTube's own script sends it. That
  * script isn't loaded: it would run inside Folio, beside the library and its keys. If the player
- * ever stops answering, it still plays; only repeating a part and the title are gone.
+ * ever stops answering, it still plays; only starting over, repeating and the title are gone.
  *
  * Nothing here polls: the player says where it is a few times a second, only while it plays.
  */
@@ -18,7 +18,8 @@ export interface PlayerState {
 
 export interface Loop {
   start: number;
-  end: number;
+  /** Null: the end of the video, whenever that comes. */
+  end: number | null;
 }
 
 interface Info {
@@ -29,6 +30,7 @@ interface Info {
   videoData?: { title?: unknown };
 }
 
+const ENDED = 0;
 const PLAYING = 1;
 const BUFFERING = 3;
 /** After going back to the start, news from before it may still arrive. */
@@ -38,6 +40,7 @@ export class YouTubePlayer {
   private state: PlayerState = { ready: false, playing: false, title: '' };
   private loop: Loop | null = null;
   private rate = 1;
+  private ended = false;
   /** Where it was, and when that was so. */
   private at = { sec: 0, when: 0 };
   private jumpedAt = -Infinity;
@@ -71,13 +74,20 @@ export class YouTubePlayer {
     this.command('pauseVideo');
   }
 
+  /** Plays from there, whatever it was doing. */
+  playFrom(sec: number): void {
+    this.jump(sec);
+    this.command('playVideo');
+  }
+
   /** Plays this part over and over; null plays on. */
   setLoop(loop: Loop | null): void {
     this.loop = loop;
     window.clearTimeout(this.endTimer);
     if (!loop) return;
     const now = this.now();
-    if (now < loop.start || now >= loop.end) this.jump(loop.start);
+    if (this.ended) this.playFrom(loop.start);
+    else if (loop.end !== null && (now < loop.start || now >= loop.end)) this.jump(loop.start);
     else this.awaitEnd();
   }
 
@@ -92,7 +102,7 @@ export class YouTubePlayer {
   private awaitEnd(): void {
     window.clearTimeout(this.endTimer);
     const { loop } = this;
-    if (!loop || !this.state.playing) return;
+    if (!loop || loop.end === null || !this.state.playing) return;
     const left = (loop.end - this.now()) / this.rate;
     this.endTimer = window.setTimeout(() => this.jump(loop.start), Math.max(0, left * 1000));
   }
@@ -131,15 +141,19 @@ export class YouTubePlayer {
     if (typeof info.playbackRate === 'number' && info.playbackRate > 0) this.rate = info.playbackRate;
     const now = performance.now();
     const settling = now - this.jumpedAt < SETTLE_MS;
-    if (typeof info.currentTime === 'number' && !(settling && this.loop && info.currentTime >= this.loop.end)) {
+    const stale = settling && !!this.loop && this.loop.end !== null && Number(info.currentTime) >= this.loop.end;
+    if (typeof info.currentTime === 'number' && !stale) {
       this.at = { sec: info.currentTime, when: now };
     }
     if (typeof info.playerState === 'number') {
       const playing = info.playerState === PLAYING || (info.playerState === BUFFERING && this.state.playing);
       // Where it stood still counts from now on, not from when it was last heard of.
       if (playing !== this.state.playing) this.at = { sec: this.now(), when: now };
+      this.ended = info.playerState === ENDED;
       this.update({ playing });
       this.onActed();
+      // Also for a part marked to end where the video does: it may be over before its timer.
+      if (this.ended && this.loop) this.playFrom(this.loop.start);
     }
     if (typeof info.videoData?.title === 'string') this.update({ title: info.videoData.title.trim() });
     this.awaitEnd();
