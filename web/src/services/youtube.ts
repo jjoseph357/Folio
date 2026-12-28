@@ -135,6 +135,7 @@ export function cleanRecordings(raw: unknown): ScoreRecording[] | undefined {
     const loopEnd = seconds(r.loopEnd);
     const loopStart = seconds(r.loopStart) ?? 0;
     if (loopEnd && loopEnd > loopStart) Object.assign(rec, { loopStart, loopEnd });
+    if (r.repeat === true) rec.repeat = true;
     out.push(rec);
   }
   return out.length > 0 ? out : undefined;

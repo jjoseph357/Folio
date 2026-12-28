@@ -1,6 +1,6 @@
 // How the pages are laid out and in which order they turn, and the ways around a score.
 import { expect, test } from './base';
-import { blockOutside, closeLayout, expectPages, importAndOpen, openFirstScore, setLayout } from './fixtures';
+import { blockOutside, closeLayout, expectPages, importAndOpen, openFirstScore, setLayout, buttonsBeside } from './fixtures';
 
 let pageErrors: string[] = [];
 test.beforeEach(async ({ page }) => {
@@ -35,6 +35,25 @@ for (const count of [3, 4]) {
     await expect.poll(() => page.locator(`[data-page="${count + 1}"]`).count()).toBe(1);
     await page.keyboard.press('ArrowLeft');
     await expectPages(page, pages(1));
+  });
+}
+
+for (const [name, viewport] of [
+  ['an iPad held upright', { width: 820, height: 1180 }],
+  ['an iPad on its side', { width: 1180, height: 820 }],
+  ['a phone held upright', { width: 390, height: 844 }],
+  ['a computer', { width: 1600, height: 900 }],
+] as const) {
+  test(`the buttons beside the pages cover none of them: ${name}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    for (const count of viewport.width > 700 ? [1, 2, 3] : [1]) {
+      await setLayout(page, count, count);
+      await page.getByRole('button', { name: 'Next spread' }).click();
+      const all = ['Previous spread', 'Next spread', 'Enter Focus Mode'].map((name) => ({ name, covers: false, easyToHit: true }));
+      await expect.poll(() => buttonsBeside(page), { message: `${count} up` }).toEqual(all);
+      await page.getByRole('button', { name: 'Previous spread' }).click();
+      await expect(page.getByRole('button', { name: 'Previous spread' })).toHaveCount(0);
+    }
   });
 }
 

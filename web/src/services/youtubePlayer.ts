@@ -41,6 +41,8 @@ export class YouTubePlayer {
   private loop: Loop | null = null;
   private rate = 1;
   private ended = false;
+  /** It has played, or was told to. Until then it is sent nowhere: that alone would start it. */
+  private started = false;
   /** Where it was, and when that was so. */
   private at = { sec: 0, when: 0 };
   private jumpedAt = -Infinity;
@@ -76,15 +78,16 @@ export class YouTubePlayer {
 
   /** Plays from there, whatever it was doing. */
   playFrom(sec: number): void {
+    this.started = true;
     this.jump(sec);
     this.command('playVideo');
   }
 
-  /** Plays this part over and over; null plays on. */
+  /** Plays this part over and over, from when it is first played; null plays on. */
   setLoop(loop: Loop | null): void {
     this.loop = loop;
     window.clearTimeout(this.endTimer);
-    if (!loop) return;
+    if (!loop || !this.started) return;
     const now = this.now();
     if (this.ended) this.playFrom(loop.start);
     else if (loop.end !== null && (now < loop.start || now >= loop.end)) this.jump(loop.start);
@@ -110,6 +113,7 @@ export class YouTubePlayer {
   /** The player answers once greeted, but may not be listening yet: a few tries, then no more. */
   private readonly hello = (): void => {
     window.clearTimeout(this.helloTimer);
+    this.started = false;
     this.update({ ready: false, playing: false });
     let tries = 0;
     const greet = () => {
@@ -152,6 +156,10 @@ export class YouTubePlayer {
       this.ended = info.playerState === ENDED;
       this.update({ playing });
       this.onActed();
+      if (playing && !this.started) {
+        this.started = true;
+        if (this.loop && this.loop.end !== null) this.jump(this.loop.start);
+      }
       // Also for a part marked to end where the video does: it may be over before its timer.
       if (this.ended && this.loop) this.playFrom(this.loop.start);
     }

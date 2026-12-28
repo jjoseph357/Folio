@@ -301,3 +301,20 @@ export function line(from: [number, number], to: [number, number], steps = 16): 
     from[1] + ((to[1] - from[1]) * i) / steps,
   ]);
 }
+
+/** The buttons beside the pages: which are there, whether what is seen of each covers a page, and whether it is easy to hit. */
+export const buttonsBeside = (page: Page) =>
+  page.evaluate(() =>
+    ['Previous spread', 'Next spread', 'Enter Focus Mode'].flatMap((name) => {
+      const button = document.querySelector(`[aria-label="${name}"]`);
+      if (!button) return [];
+      const a = button.firstElementChild!.getBoundingClientRect();
+      const target = button.getBoundingClientRect();
+      const finger = matchMedia('(pointer: coarse)').matches ? 44 : 36;
+      const covered = [...document.querySelectorAll('[data-page]')].map((el) => {
+        const p = el.getBoundingClientRect();
+        return Math.min(a.right, p.right) - Math.max(a.left, p.left);
+      });
+      return [{ name, covers: Math.max(0, ...covered) > 0.5, easyToHit: Math.min(target.width, target.height) >= finger && a.width >= 12 }];
+    }),
+  );

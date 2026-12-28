@@ -159,7 +159,7 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 - The player lies beside the pages or above them, whichever keeps the pages larger (`recordingPlace` in `engine/enginePool.ts`), and never over a note. Turning the iPad moves it without loading it again. The tools under the pages stay clear of it (`--reader-side`).
 - YouTube asks for at least 200 × 200 pixels, nothing over the player, and a referrer. Don't hide the picture while it plays.
 - A band to play with is for listening, so play-alongs and backing tracks start with a small player, at YouTube's smallest size, and performances with a large one. Each choice is kept on the device. The small one is offered only where it gives the pages more room: not above them on a wide screen, where 200 points is the least anyway.
-- **Start Over** and **Repeat All** are one tap, as hands are on the instrument. Without a part marked, Repeat plays the whole recording again when the player says it is over; with A and B it repeats that part.
+- **Start Over** and **Repeat All** are one tap, as hands are on the instrument. Without a part marked, Repeat plays the whole recording again when the player says it is over; with A and B it repeats that part. It is kept with the recording, on or off, like the part. Opening a recording never starts it: with a part to repeat, it goes to A when it is first played.
 - Minimized, the video pauses, as YouTube allows none to play out of sight, and the pages get its room. The player is kept and not loaded again, so it comes back where it was. In full screen the button for that stands beside the one that ends it, in the strip the pages leave free anyway (`clearOfExit`).
 - YouTube's script isn't loaded, as it would run beside the library and its keys: Folio sends the player the same messages itself. The player says where it is; Folio never asks on a timer. Repeating a part takes one timer, set for its end.
 - A press on the player leaves the keyboard with it, and a pedal is a keyboard, so Folio takes it back as soon as the player has done what was asked.
@@ -182,6 +182,7 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 - A window with several lists or a search keeps one height, so its buttons don't move under a finger.
 - Touch targets are at least 44 × 44 pt, with space between neighbours. Page-turn zones split the screen half and half.
 - In full screen nothing that stays on screen lies over a page. The pages leave a corner free for the button that ends it, at the side or the top, whichever keeps them larger (`clearOfExit` in `engine/enginePool.ts`). That is worked out for the layout, never at a page turn, so pages drawn ahead keep their size. The reader is already below the status bar there: don't add `--safe-top` again inside it.
+- With the toolbar there, the arrows beside the pages and the full-screen button cover none of them either: where fewer than 56 points are free they are slim tabs at the edge of the stage, still 44 points wide to a finger (`TurnArrow.tsx`).
 - Every icon-only button has an `aria-label` and a tooltip (`title`) that says what it does.
 - Feedback comes within 100 ms: a button looks pressed, the change shows, or progress appears.
 - Keep things where people expect them: Back is top left in the reader, and an action's name matches what it does.
@@ -229,7 +230,7 @@ GitHub runs the same tests, and the Rust core's, on every push to `main`. If one
 | Undo, stamps, text, jump buttons, hiding marks, PDF export | `e2e/marks.spec.ts` |
 | Library: search, sort, details, favorites, selecting, deleting | `e2e/library.spec.ts` (tags, playlists and themes: `reader`) |
 | Backup, friends, sync, IMSLP, no network | `e2e/friends.spec.ts`, `sync`, `imslp`, `offline` |
-| Recordings: adding, playing, starting over, repeating, small and large, minimizing, pedals, where the player goes | `e2e/recordings.spec.ts` (YouTube is `e2e/fakeYouTube.ts`) |
+| Recordings: adding, playing, starting over, repeating and keeping that, small and large, minimizing, pedals, where the player goes | `e2e/recordings.spec.ts` (YouTube is `e2e/fakeYouTube.ts`) |
 | Metronome, practice notes, turning by sound, sound and camera off | `e2e/practice.spec.ts`, `listening`, `battery` |
 | Every window can be closed, and every control in it has a name | `e2e/windows.spec.ts` |
 | Time budgets | `e2e/speed.spec.ts` |

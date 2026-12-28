@@ -100,19 +100,19 @@ describe('times', () => {
 
 describe('recordings from elsewhere', () => {
   it('keeps what a recording may hold and nothing else', () => {
-    const good = rec({ title: ' Live ', startSec: 5, loopStart: 0, loopEnd: 8 });
+    const good = rec({ title: ' Live ', startSec: 5, loopStart: 0, loopEnd: 8, repeat: true });
     expect(
       cleanRecordings([
         { ...good, url: 'javascript:alert(1)' },
         good, // the same id again
         rec({ id: 'r2', youtubeId: '"><script>' }),
-        rec({ id: 'r3', kind: 'other' as never, loopStart: 9, loopEnd: 3 }),
+        rec({ id: 'r3', kind: 'other' as never, loopStart: 9, loopEnd: 3, repeat: 'yes' as never }),
         { id: 'r4' },
         null,
         'text',
       ]),
     ).toEqual([
-      rec({ title: 'Live', startSec: 5, loopStart: 0, loopEnd: 8 }),
+      rec({ title: 'Live', startSec: 5, loopStart: 0, loopEnd: 8, repeat: true }),
       rec({ id: 'r3' }),
     ]);
   });

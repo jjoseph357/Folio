@@ -1,7 +1,7 @@
 // Recordings of a score on YouTube: adding them, playing them beside the pages, repeating a part.
 import { expect, test, type Page } from './base';
 import { addFirstRecording, fakeYouTube, player, recordings, titleOf } from './fakeYouTube';
-import { blockOutside, expectPages, importAndOpen, savedScores, setLayout } from './fixtures';
+import { blockOutside, expectPages, importAndOpen, savedScores, setLayout, buttonsBeside } from './fixtures';
 
 const ONE = 'dQw4w9WgXcQ';
 const TWO = 'abcdefghi_-';
@@ -226,6 +226,58 @@ test('a recording starts over with one tap, and the whole of it repeats', async 
   await expect(playing).toBeVisible();
 });
 
+test('Repeat is as it was left when the recordings are opened again, and plays nothing by itself', async ({ page }) => {
+  await blockOutside(page);
+  await fakeYouTube(page);
+  await importAndOpen(page, 2);
+  await addFirstRecording(page, `https://youtu.be/${ONE}?t=10`);
+  const panel = recordings(page);
+  const { at, put } = clock(page);
+  const play = player(page).getByRole('button', { name: 'Play' });
+  const pressed = (name: string, on: boolean) =>
+    expect(panel.getByRole('button', { name })).toHaveAttribute('aria-pressed', String(on));
+  const openAgain = async () => {
+    await panel.getByRole('button', { name: 'Close Recordings' }).click();
+    await page.getByRole('button', { name: 'Recordings', exact: true }).click();
+    await expect(panel.getByRole('button', { name: 'Start Over' })).toBeEnabled();
+  };
+  await panel.getByRole('button', { name: 'Repeat All' }).click();
+  await openAgain();
+  await pressed('Repeat All', true);
+  await expect.poll(async () => (await saved(page))[0].repeat).toBe(true);
+  await startAgain(page);
+  await page.getByRole('button', { name: 'Recordings', exact: true }).click();
+  await pressed('Repeat All', true);
+  await play.click();
+  await put(599.5);
+  await expect.poll(at).toBeLessThan(13);
+
+  // With a part, too. It waits to be played, and then begins at A.
+  await panel.getByRole('textbox', { name: 'Start of the part to repeat' }).fill('0:30');
+  await panel.getByRole('textbox', { name: 'Start of the part to repeat' }).press('Enter');
+  await panel.getByRole('textbox', { name: 'End of the part to repeat' }).fill('0:31');
+  await panel.getByRole('textbox', { name: 'End of the part to repeat' }).press('Enter');
+  await openAgain();
+  await pressed('Repeat A–B', true);
+  await page.waitForTimeout(400);
+  await expect(play).toBeVisible();
+  expect(await at()).toBe(10);
+  await play.click();
+  await expect.poll(at).toBeGreaterThanOrEqual(30);
+  await page.waitForTimeout(1500);
+  expect(await at()).toBeLessThan(31.3);
+
+  // Off stays off, and without the part there is nothing left on.
+  await panel.getByRole('button', { name: 'Repeat A–B' }).click();
+  await openAgain();
+  await pressed('Repeat A–B', false);
+  await panel.getByRole('button', { name: 'Repeat A–B' }).click();
+  await panel.getByRole('button', { name: 'Clear the part to repeat' }).click();
+  await openAgain();
+  await pressed('Repeat All', false);
+  await expect.poll(async () => (await saved(page))[0].repeat).toBeUndefined();
+});
+
 test('a band to play with gets a small player, a performance a large one, and each choice is kept', async ({ page }) => {
   await page.setViewportSize({ width: 1180, height: 820 });
   await blockOutside(page);
@@ -383,6 +435,9 @@ for (const [name, viewport, touch] of [
           const what = `${pages} up${fullScreen ? ', full screen' : ''}${small ? ', small' : ''}`;
           await expect.poll(() => covered(page), { message: what }).toBeLessThan(1);
           await expect.poll(() => playerIsClear(page), { message: what }).toEqual({ clear: true, bigEnough: true });
+          // Nor do the buttons beside a page cover it, however little room the player leaves beside it.
+          const beside = fullScreen ? [] : ['Next spread', 'Enter Focus Mode'].map((name) => ({ name, covers: false, easyToHit: true }));
+          await expect.poll(() => buttonsBeside(page), { message: what }).toEqual(beside);
           // However long the video's name is, its buttons stay on the card.
           const outside = await panel.locator('button, a').evaluateAll((all) => {
             const card = all[0].closest('aside')!.firstElementChild!.getBoundingClientRect();

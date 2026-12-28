@@ -136,7 +136,7 @@ export const RecordingPanel: React.FC<RecordingPanelProps> = ({
   const [repeating, setRepeating] = useState(false);
   if (rec && part.of !== rec.id) {
     setPart({ of: rec.id, from: rec.loopStart ?? null, to: rec.loopEnd ?? null });
-    setRepeating(false);
+    setRepeating(!!rec.repeat);
   }
   const { from, to } = part;
   const whole = from !== null && to !== null;
@@ -150,12 +150,20 @@ export const RecordingPanel: React.FC<RecordingPanelProps> = ({
   const update = (patch: Partial<ScoreRecording>) => {
     if (rec) onChange(recordings.map((r) => (r.id === rec.id ? { ...r, ...patch } : r)));
   };
+  /** Kept with the recording, like the part, so it is as it was left the next time. */
+  const repeat = (on: boolean) => {
+    setRepeating(on);
+    update({ repeat: on || undefined });
+  };
   const markPart = (nextFrom: number | null, nextTo: number | null) => {
     if (!rec) return;
+    const marked = nextFrom !== null && nextTo !== null;
+    // Marking the end asks for the part to repeat, and without the part there is nothing to.
+    const on = marked ? repeating || nextTo !== to : repeating && !whole;
     setPart({ of: rec.id, from: nextFrom, to: nextTo });
-    if (whole && (nextFrom === null || nextTo === null)) setRepeating(false);
-    if (nextFrom !== null && nextTo !== null) update({ loopStart: nextFrom, loopEnd: nextTo });
-    else if (rec.loopEnd) update({ loopStart: undefined, loopEnd: undefined });
+    setRepeating(on);
+    if (marked) update({ loopStart: nextFrom, loopEnd: nextTo, repeat: on || undefined });
+    else if (rec.loopEnd) update({ loopStart: undefined, loopEnd: undefined, repeat: on || undefined });
   };
   const tenth = (sec: number) => Math.round(sec * 10) / 10;
   const markStart = (sec: number) => markPart(tenth(sec), to !== null && to > sec ? to : null);
@@ -163,7 +171,6 @@ export const RecordingPanel: React.FC<RecordingPanelProps> = ({
     const start = from ?? 0;
     if (tenth(sec) <= start) return;
     markPart(start, tenth(sec));
-    setRepeating(true);
   };
 
   // YouTube's own title, for a recording nobody has named.
@@ -376,7 +383,7 @@ export const RecordingPanel: React.FC<RecordingPanelProps> = ({
                 <button
                   type="button"
                   disabled={!ready}
-                  onClick={() => setRepeating((v) => !v)}
+                  onClick={() => repeat(!repeating)}
                   aria-pressed={repeating}
                   aria-label={repeatLabel}
                   title={whole ? 'Play from A to B over and over' : 'Play the whole recording over and over'}

@@ -6,18 +6,18 @@ import { expect, type Page } from './base';
 const PLAYER = `<!doctype html><title>player</title>
 <body style="margin:0;background:#123;color:#fff"><button id="play" style="width:100%;height:120px">Play</button><button id="skip" style="width:100%;height:40px">Skip ahead</button><output></output>
 <script>
-  let at = Number(new URLSearchParams(location.search).get('start') || 0), on = false, over = false, greeted = false;
+  let at = Number(new URLSearchParams(location.search).get('start') || 0), on = false, over = false, fresh = true, greeted = false;
   const video = location.pathname.split('/').pop();
   const tell = (event, info) => greeted && parent.postMessage(JSON.stringify({ event, info, id: 1, channel: 'widget' }), new URLSearchParams(location.search).get('origin'));
   const state = () => ({ playerState: over ? 0 : on ? 1 : 2, currentTime: at, playbackRate: 1, videoData: { title: 'Video ' + video + ' (Live at the Village Vanguard, New York, 25 June 1961, complete concert)', video_id: video } });
-  const set = (v) => { on = v; if (v) over = false; document.querySelector('#play').textContent = on ? 'Pause' : 'Play'; tell('infoDelivery', state()); };
+  const set = (v) => { on = v; if (v) over = fresh = false; document.querySelector('#play').textContent = on ? 'Pause' : 'Play'; tell('infoDelivery', state()); };
   document.querySelector('#play').onclick = () => set(!on);
   document.querySelector('#skip').onclick = () => { at += 20; tell('infoDelivery', { playerState: 3, currentTime: at }); setTimeout(() => tell('infoDelivery', state()), 150); };
   setInterval(() => { if (on) { at += 0.1; tell('infoDelivery', { currentTime: at }); if (at >= 600) { over = true; set(false); } } document.querySelector('output').textContent = at.toFixed(1); }, 100);
   addEventListener('message', (e) => {
     const m = JSON.parse(e.data);
     if (m.event === 'listening') { greeted = true; tell('initialDelivery', state()); }
-    if (m.func === 'seekTo') { at = m.args[0]; window.jumps = (window.jumps || 0) + 1; tell('infoDelivery', { currentTime: at }); if (over) set(true); }
+    if (m.func === 'seekTo') { at = m.args[0]; window.jumps = (window.jumps || 0) + 1; tell('infoDelivery', { currentTime: at }); if (over || fresh) set(true); }
     if (m.func === 'playVideo') set(true);
     if (m.func === 'pauseVideo') set(false);
   });

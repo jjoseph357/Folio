@@ -95,6 +95,7 @@ import { ScoreInfoModal } from './ScoreInfoModal';
 import { OpenedOnce } from './OpenedOnce';
 import { MetronomePanel } from './MetronomePanel';
 import { RecordingPanel } from './RecordingPanel';
+import { edgeTabWidth, TurnArrow } from './TurnArrow';
 import { PageOverviewModal } from './PageOverviewModal';
 import { safeUuid } from '../utils/uuid';
 import { coverPageOf, picturePage, tagPicturePage } from '../utils/coverPage';
@@ -907,6 +908,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const canBeSmall = !!smallPlace?.compact;
   const place = recordingsView !== 'open' ? null : canBeSmall && smallPlayer.includes(listenOrPlay) ? smallPlace : placeFor(false);
   const upright = safeLayout.orientation === 'vertical';
+  // What is free at each side of these very pages, which may differ in shape.
+  const shownWidths = spread.slots.map((slot) =>
+    computeFitCssWidth(pageTargetW, pageMaxH, engine.getCachedAspect(slot.pageNumber)),
+  );
+  const besidePages =
+    (stageSize.width - (upright ? Math.max(0, ...shownWidths) : shownWidths.reduce((sum, w) => sum + w, 0))) / 2;
+  const cornerTab = focusMode ? null : edgeTabWidth(besidePages);
   spreadSizeRef.current = {
     width: slotWidth * (upright ? 1 : visibleCount),
     height: (slotWidth / slotAspect) * (upright ? visibleCount : 1),
@@ -2708,44 +2716,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         {/* Side Prev/Next buttons stay accessible even while placing Jump buttons, Text labels, or Annotating */}
         {!focusMode && (
           <>
-            {spread.canPrev && (
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  if (e.button !== 0 && e.pointerType === 'mouse') return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                  goPrev();
-                }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (e.detail === 0) goPrev();
-                }}
-                aria-label="Previous spread"
-                className="absolute top-1/2 left-3 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--bg-surface)]/92 text-[var(--text-primary)] shadow-md ring-1 ring-[var(--border-subtle)] transition-opacity hover:bg-[var(--bg-surface)] active:scale-95"
-              >
-                <ChevronLeft className="h-5 w-5" />
-              </button>
-            )}
-            {spread.canNext && (
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  if (e.button !== 0 && e.pointerType === 'mouse') return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                  goNext();
-                }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (e.detail === 0) goNext();
-                }}
-                aria-label="Next spread"
-                className="absolute top-1/2 right-3 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--bg-surface)]/92 text-[var(--text-primary)] shadow-md ring-1 ring-[var(--border-subtle)] transition-opacity hover:bg-[var(--bg-surface)] active:scale-95"
-              >
-                <ChevronRight className="h-5 w-5" />
-              </button>
-            )}
+            {spread.canPrev && <TurnArrow to="previous" room={besidePages} onTurn={goPrev} />}
+            {spread.canNext && <TurnArrow to="next" room={besidePages} onTurn={goNext} />}
           </>
         )}
 
@@ -2906,9 +2878,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         )}
 
-        {/* Same button, same corner, both ways: crisp & full-contrast normally, subtly dimmed (yet
-            always visible) in Focus Mode, where the pages leave its corner free (clearEdge) and it
-            takes less of it than a finger can hit. */}
+        {/* Same button, same corner, both ways, and never over a page: crisp & full-contrast
+            normally, a slim tab where there is little room beside the pages; subtly dimmed (yet
+            always visible) in Focus Mode, where the pages leave its corner free (clearEdge). What
+            is seen of it takes less than a finger can hit. */}
         <button
           type="button"
           onClick={(e) => {
@@ -2918,10 +2891,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           aria-label={focusMode ? 'Exit Focus Mode' : 'Enter Focus Mode'}
           title={focusMode ? 'Exit Focus Mode (F)' : 'Focus Mode: hide toolbars (F)'}
           style={focusMode ? undefined : { top: zoom > 1.01 ? '6rem' : '0.75rem' }}
-          className={`absolute z-30 flex items-center justify-center rounded-full text-[var(--text-primary)] active:scale-95 ${
+          className={`group absolute z-30 flex items-center text-[var(--text-primary)] ${
             focusMode
-              ? '-top-1 -right-1 h-11 w-11 opacity-75 hover:opacity-100'
-              : 'right-3 h-9 w-9 border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-md transition-all hover:bg-[var(--bg-elevated)]'
+              ? '-top-1 -right-1 h-11 w-11 justify-center rounded-full opacity-75 hover:opacity-100 active:scale-95'
+              : cornerTab === null
+                ? 'right-3 h-9 w-9 justify-center rounded-full active:scale-95 pointer-coarse:h-11 pointer-coarse:w-11'
+                : 'right-0 h-11 w-11 justify-end'
           }`}
         >
           {focusMode ? (
@@ -2929,7 +2904,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <Minimize2 className="h-4 w-4" />
             </span>
           ) : (
-            <Maximize2 className="h-4 w-4 text-[var(--accent)]" />
+            <span
+              style={cornerTab === null ? undefined : { width: cornerTab }}
+              className={`flex h-full items-center justify-center overflow-hidden bg-[var(--bg-surface)] shadow-md ring-1 ring-[var(--border-subtle)] group-hover:bg-[var(--bg-elevated)] ${
+                cornerTab === null ? 'w-full rounded-full' : 'rounded-l-lg'
+              }`}
+            >
+              <Maximize2 className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+            </span>
           )}
         </button>
 

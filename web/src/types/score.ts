@@ -276,6 +276,8 @@ export interface ScoreRecording {
   /** The part to repeat, in seconds: both or neither. */
   loopStart?: number;
   loopEnd?: number;
+  /** Repeat was left on: for that part, or for all of it without one. */
+  repeat?: boolean;
   addedAt: number;
 }
 
