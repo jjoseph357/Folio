@@ -119,7 +119,7 @@ test.describe('page turns', () => {
       for (const count of [1, 2, 3] as const) {
         await setLayout(page, count);
         await expectPages(page, Array.from({ length: count }, (_, i) => i + 1));
-        const sizes = await page.locator('[data-page] > canvas:first-child').evaluateAll((els) =>
+        const sizes = await page.locator('[data-page] > div:first-child > canvas:first-child').evaluateAll((els) =>
           (els as HTMLCanvasElement[]).map((c) => {
             const r = c.getBoundingClientRect();
             return [c.width - r.width * devicePixelRatio, c.height - r.height * devicePixelRatio];
@@ -384,6 +384,47 @@ test.describe('ink', () => {
         return strokes.map((s) => s.points.every((p) => p.y > 0.5));
       })
       .toEqual([true]);
+  });
+
+  test('the smallest eraser takes a speck out of a line, shows its true size, and is remembered', async ({ page }) => {
+    // Quick-tap sizes from before there were small ones.
+    await page.addInitScript(() => {
+      if (!localStorage.getItem('folio-fav-sizes-v1'))
+        localStorage.setItem('folio-fav-sizes-v1', JSON.stringify({ eraser: [0.014, 0.024, 0.042] }));
+    });
+    await importAndOpen(page, PAGES);
+    await setLayout(page, 1);
+    const cdp = await page.context().newCDPSession(page);
+    await page.getByRole('button', { name: 'Pen', exact: true }).click();
+    const box = await pageBox(page, 1);
+    const y = box.y + box.height * 0.4;
+    await penStroke(cdp, line([box.x + box.width * 0.2, y], [box.x + box.width * 0.8, y], 30));
+    await expect.poll(async () => (await savedStrokes(page)).length).toBe(1);
+
+    await page.getByRole('button', { name: 'Eraser', exact: true }).click();
+    // One of the quick-tap sizes is small, also for someone who had the old ones.
+    await expect(page.getByRole('button', { name: 'Select size preset' })).toHaveCount(4);
+    const slider = page.getByRole('slider', { name: 'eraser size' });
+    await slider.press('Home');
+    await expect(slider).toHaveAttribute('aria-valuetext', 'Size 0.4');
+    const x = box.x + box.width * 0.5;
+    await penStroke(cdp, line([x, y - 12], [x, y + 12], 12), 0.6, async () => {
+      const ring = await page.locator('[data-eraser]').boundingBox();
+      expect(ring!.width).toBeLessThan(4);
+    });
+    // Two pieces, with a gap no wider than a notehead's third.
+    await expect.poll(async () => (await savedStrokes(page)).length).toBe(2);
+    const [a, b] = (await savedStrokes(page)) as Array<{ points: Array<{ x: number }> }>;
+    const xs = [a, b].map((s) => s.points.map((p) => p.x)).sort((p, q) => p[0] - q[0]);
+    const gap = Math.min(...xs[1]) - Math.max(...xs[0]);
+    expect(gap).toBeGreaterThan(0);
+    expect(gap * box.width).toBeLessThan(6);
+
+    // Each step of the slider is finer where the sizes are.
+    for (let i = 0; i < 10; i++) await slider.press('ArrowRight');
+    expect(Number((await slider.getAttribute('aria-valuetext'))!.slice(5))).toBeLessThan(1);
+    await slider.press('End');
+    await expect(slider).toHaveAttribute('aria-valuetext', 'Size 60');
   });
 });
 
@@ -1281,6 +1322,26 @@ test.describe('the overview beside the library', () => {
     });
     await press(box.height * place);
     await expect(ninth).toBeInViewport({ ratio: 0.9 });
+  });
+
+  test('a press on it always counts, also after one whose end was never told', async ({ page }) => {
+    await importEighteen(page);
+    const map = page.getByRole('scrollbar', { name: /Library overview/ });
+    await expect(map).toBeVisible();
+    const box = (await map.boundingBox())!;
+    const scrolled = () => page.locator('.library-scroll').evaluate((el) => el.scrollTop);
+    // iPadOS takes the finger for a gesture of its own, and says nothing.
+    await map.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      el.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, pointerId: 77, pointerType: 'touch', clientX: r.x + 20, clientY: r.y + r.height / 2 }),
+      );
+    });
+    await expect.poll(scrolled).toBeGreaterThan(0);
+    await page.mouse.click(box.x + box.width / 2, box.y + 3);
+    await expect.poll(scrolled).toBe(0);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height - 4);
+    await expect(page.locator('article[data-score-id]').last()).toBeInViewport();
   });
 
   test('on a phone every recent score is in view, in rows, with nothing off to the side', async ({ page }) => {

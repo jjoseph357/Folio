@@ -146,12 +146,22 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
   } | null>(null);
   // What a frame of dragging needs from the latest render.
   const geometryRef = useRef({ mapTop: 0, scale: 1, topInset, visibleH: 1, railHeight: 1 });
-  useEffect(
-    () => () => {
+  const dropDrag = useCallback(() => {
+    if (dragRef.current?.frame) cancelAnimationFrame(dragRef.current.frame);
+    dragRef.current = null;
+    setDragging(false);
+    setPointerY(null);
+  }, []);
+  useEffect(() => {
+    const onHide = () => {
+      if (document.hidden) dropDrag();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
       if (dragRef.current?.frame) cancelAnimationFrame(dragRef.current.frame);
-    },
-    [],
-  );
+    };
+  }, [dropDrag]);
 
   const manyItems = items.length > MEASURE_AT_ONCE;
   const measure = useCallback(() => {
@@ -284,7 +294,9 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
 
   useEffect(() => {
     onVisibleChange?.(visible);
-  }, [visible, onVisibleChange]);
+    // The map went from under the finger: its end is never told.
+    if (!visible) dropDrag();
+  }, [visible, onVisibleChange, dropDrag]);
 
   // Redrawn when the theme's colours change.
   const [themeTick, setThemeTick] = useState(0);
@@ -474,9 +486,7 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
     if (d.frame) cancelAnimationFrame(d.frame);
     // Land exactly where the finger stopped.
     if (d.pendingY !== null) jumpTo(d.pendingY);
-    dragRef.current = null;
-    setDragging(false);
-    setPointerY(null);
+    dropDrag();
   };
 
   // What sits under the pointer: the nearest tile and the landmark it belongs to.
@@ -513,8 +523,11 @@ export const LibraryOverview: React.FC<LibraryOverviewProps> = ({
       aria-valuemax={100}
       aria-valuenow={Math.round((Math.max(0, winTop) / Math.max(1, railHeight - winH)) * 100)}
       onPointerDown={(e) => {
-        if (e.button !== 0 || dragRef.current) return;
+        if (e.button !== 0) return;
         e.preventDefault();
+        // A new press always counts. iPadOS doesn't always tell that the last one ended (a
+        // system gesture took the finger, say), and waiting for that left the map dead.
+        if (dragRef.current?.frame) cancelAnimationFrame(dragRef.current.frame);
         try {
           (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
         } catch {

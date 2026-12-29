@@ -79,8 +79,31 @@ const SIZE_RANGES: Record<
   pen: { min: 0.0014, max: 0.012, step: 0.0004, defaults: [0.0024, 0.0042, 0.0072] },
   pencil: { min: 0.0018, max: 0.014, step: 0.0004, defaults: [0.003, 0.005, 0.0082] },
   highlighter: { min: 0.01, max: 0.055, step: 0.002, defaults: [0.016, 0.026, 0.038] },
-  eraser: { min: 0.008, max: 0.06, step: 0.002, defaults: [0.014, 0.024, 0.042] },
+  // From a speck to a thumb: a dot between two notes needs the one, a passage the other.
+  eraser: { min: 0.0004, max: 0.06, step: 0.0001, defaults: [0.002, 0.008, 0.022, 0.042] },
 };
+/** The eraser's quick-tap sizes before there were small ones: replaced unless you changed them. */
+const OLD_ERASER_SIZES = '[0.014,0.024,0.042]';
+
+/**
+ * Where a size lies on its slider, 0 to 1. The eraser's largest is 150 times its smallest, so
+ * its slider goes up by the same share at each step, and small sizes are as easy to set as large.
+ */
+function sizeToSlider(size: number, tool: SizedToolKey): number {
+  const { min, max } = SIZE_RANGES[tool];
+  const s = Math.max(min, Math.min(max, size));
+  return tool === 'eraser' ? Math.log(s / min) / Math.log(max / min) : (s - min) / (max - min);
+}
+function sliderToSize(at: number): number {
+  const { min, max } = SIZE_RANGES.eraser;
+  return Number((min * (max / min) ** at).toFixed(4));
+}
+
+/** Whether two sizes of a tool are the same to the eye. */
+function sameSize(a: number, b: number, tool: SizedToolKey): boolean {
+  const near = tool === 'eraser' ? Math.max(0.00005, 0.02 * Math.max(a, b)) : SIZE_RANGES[tool].step * 0.6;
+  return Math.abs(a - b) < near;
+}
 
 const FAV_COLORS_KEY = 'folio-fav-colors-v1';
 const FAV_SIZES_KEY = 'folio-fav-sizes-v1';
@@ -139,7 +162,9 @@ function loadSavedSizes(): SavedSizes {
             ? parsed.highlighter
             : fallback.highlighter,
         eraser:
-          Array.isArray(parsed.eraser) && parsed.eraser.length ? parsed.eraser : fallback.eraser,
+          Array.isArray(parsed.eraser) && parsed.eraser.length && JSON.stringify(parsed.eraser) !== OLD_ERASER_SIZES
+            ? parsed.eraser
+            : fallback.eraser,
       };
     }
   } catch {
@@ -258,9 +283,7 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
   const activeSizeValue = sizedTool === 'eraser' ? eraserRadius : width;
   const activeRange = sizedTool ? SIZE_RANGES[sizedTool] : null;
   const toolFavSizes = sizedTool ? favSizes[sizedTool] : [];
-  const isSizeSaved = toolFavSizes.some(
-    (s) => Math.abs(s - activeSizeValue) < (activeRange ? activeRange.step * 0.6 : 0.0005),
-  );
+  const isSizeSaved = !!sizedTool && toolFavSizes.some((s) => sameSize(s, activeSizeValue, sizedTool));
 
   const handleSetColor = (nextHex: string) => {
     onColorChange(nextHex);
@@ -323,7 +346,7 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
     const val = Number(activeSizeValue.toFixed(4));
     setFavSizes((prev) => {
       const list = prev[sizedTool];
-      if (list.some((s) => Math.abs(s - val) < activeRange.step * 0.6)) return prev;
+      if (list.some((s) => sameSize(s, val, sizedTool))) return prev;
       return {
         ...prev,
         [sizedTool]: [...list.slice(-5), val].sort((a, b) => a - b),
@@ -338,7 +361,7 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
       if (list.length <= 1) return prev;
       return {
         ...prev,
-        [sizedTool]: list.filter((s) => Math.abs(s - val) >= activeRange.step * 0.6),
+        [sizedTool]: list.filter((s) => !sameSize(s, val, sizedTool)),
       };
     });
   };
@@ -410,8 +433,7 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
   const showSizeBar = sizedTool !== null;
 
   const dotPreviewPx = (val: number, tool: SizedToolKey) => {
-    const r = SIZE_RANGES[tool];
-    const frac = Math.max(0, Math.min(1, (val - r.min) / Math.max(0.0001, r.max - r.min)));
+    const frac = sizeToSlider(val, tool);
     // Shared SVG <circle cx="14" cy="14"> stays concentric at any subpixel radius and distinguishes nearby sizes
     return Number((5 + frac * 13).toFixed(2));
   };
@@ -705,7 +727,7 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
               </span>
               <div className="flex items-center gap-1">
                 {toolFavSizes.map((sz) => {
-                  const active = Math.abs(activeSizeValue - sz) < activeRange.step * 0.6;
+                  const active = sameSize(activeSizeValue, sz, sizedTool);
                   const px = dotPreviewPx(sz, sizedTool);
                   return (
                     <div key={sz} className="relative">
@@ -772,11 +794,15 @@ export const AnnotationDock: React.FC<AnnotationDockProps> = ({
               <input
                 type="range"
                 aria-label={`${sizedTool} size`}
-                min={activeRange.min}
-                max={activeRange.max}
-                step={activeRange.step}
-                value={activeSizeValue}
-                onChange={(e) => handleSetSize(Number(e.target.value))}
+                aria-valuetext={formatSizeLabel(activeSizeValue)}
+                min={sizedTool === 'eraser' ? 0 : activeRange.min}
+                max={sizedTool === 'eraser' ? 1 : activeRange.max}
+                step={sizedTool === 'eraser' ? 0.01 : activeRange.step}
+                value={sizedTool === 'eraser' ? sizeToSlider(activeSizeValue, 'eraser') : activeSizeValue}
+                onChange={(e) => {
+                  const at = Number(e.target.value);
+                  handleSetSize(sizedTool === 'eraser' ? sliderToSize(at) : at);
+                }}
                 className="w-20 sm:w-24"
               />
 

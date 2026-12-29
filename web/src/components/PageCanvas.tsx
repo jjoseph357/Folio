@@ -27,6 +27,7 @@ import { safeUuid } from '../utils/uuid';
 import type { EraserMode } from './AnnotationDock';
 import { InkLayers, type EraseHint } from './InkLayers';
 import { getJumpButtonVisuals } from './JumpMarkerModal';
+import { useCanvas } from '../hooks/useCanvas';
 import { SharpPart } from './SharpPart';
 import { buildTextOutlineShadow, hexToRgba } from './TextLabelModal';
 import {
@@ -133,8 +134,8 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   onEditJump,
   onMoveJump,
 }) => {
-  const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [pdfCanvasRef, pdfCanvas] = useCanvas();
+  const [liveCanvasRef, liveCanvas] = useCanvas();
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const [rendered, setRendered] = useState<RenderedPage | null>(() =>
@@ -239,6 +240,10 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     if (inParts) {
       const box = el.getBoundingClientRect();
       const view = stage.getBoundingClientRect();
+      // Being zoomed out, it is still laid out as large as it was. What the screen shows of it
+      // would take far more pixels than the screen has: the part there is stays until the page
+      // is laid out at its new size.
+      if (box.width < zoomedSize.cssWidth * 0.9) return;
       next = partToDraw(
         {
           x0: (view.left - box.left) / box.width,
@@ -568,6 +573,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     annotationMode === 'text' ||
     annotationMode === 'sticker';
 
+  const eraserPx = eraserRadius * 2 * fitWidth;
   const placeEraserRing = (pt: InkPoint | null) => {
     const ring = eraserRingRef.current;
     if (!ring) return;
@@ -582,7 +588,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
   /**
    * Erases along the eraser's path from where it last was to pt, on the drag's own copy of the
-   * strokes, in steps of half the eraser's width so a fast swipe misses nothing in between.
+   * strokes, in steps shorter than what it takes away at once, so a fast swipe misses nothing in between.
    * Returns whether anything was erased.
    */
   const eraseTo = (pt: InkPoint): boolean => {
@@ -592,7 +598,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     eraseLastRef.current = { x: pt.x, y: pt.y };
     const aspect = aspectRatio > 0.05 ? aspectRatio : 0.77;
     const dist = last ? Math.hypot(pt.x - last.x, (pt.y - last.y) / aspect) : 0;
-    const steps = last ? Math.max(1, Math.ceil(dist / Math.max(0.002, eraserRadius * 0.5))) : 1;
+    const steps = last ? Math.max(1, Math.ceil(dist / Math.max(0.001, eraserRadius * 0.5))) : 1;
     let next = working;
     const changes: InkChange[] = [];
     for (let i = 1; i <= steps; i++) {
@@ -798,17 +804,35 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       ref={containerRef}
       data-page={pageNumber}
       style={{ width: `${fitWidth}px`, height: `${fitHeight}px` }}
-      className={`relative shrink-0 overflow-hidden bg-[#fcfbf7] ${
-        spreadPosition === 'single'
+      className={`relative shrink-0 ${inParts ? '' : 'overflow-hidden'} ${
+        inParts
+          ? ''
+          : spreadPosition === 'single'
           ? 'rounded-[6px] ring-1 ring-black/10 dark:ring-white/10'
           : spreadOrientation === 'vertical'
             ? `${spreadPosition === 'first' ? 'rounded-t-[6px]' : spreadPosition === 'last' ? 'rounded-b-[6px]' : ''}`
             : `${spreadPosition === 'first' ? 'rounded-l-[6px]' : spreadPosition === 'last' ? 'rounded-r-[6px]' : ''}`
       } ${isHighlighted ? 'page-jump-pulse' : ''}`}
     >
+      {/* The whole page. Zoomed in far it is not laid out larger but enlarged, and the page's own
+          box paints nothing: an iPad may paint all of a box whose edge is on the screen, and at
+          16 times the size that is hundreds of megabytes. */}
+      <div
+        className="pointer-events-none absolute top-0 left-0 bg-[#fcfbf7]"
+        style={
+          inParts
+            ? {
+                width: `${picture.cssWidth}px`,
+                height: `${picture.cssHeight}px`,
+                transform: `scale(${fitWidth / picture.cssWidth}, ${fitHeight / picture.cssHeight})`,
+                transformOrigin: '0 0',
+              }
+            : { width: '100%', height: '100%' }
+        }
+      >
       {/* Layer 1: Cached PDF Bitmap */}
       <canvas
-        ref={pdfCanvasRef}
+        ref={pdfCanvas}
         className="pointer-events-none absolute inset-0 h-full w-full"
       />
       {!displayPage && previewSrc && (
@@ -823,28 +847,53 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
       {/* Layer 2: The page's finished ink, behind and over the notes */}
       {annotationsVisible && <InkLayers strokes={paintStrokes} part={wholePage} eraseHint={eraseHintRef} />}
+      </div>
 
-      {/* Zoomed in far: the part on the screen, sharp, over all of that, and its ink */}
-      {shownPart && shownPartStyle && (
+      {/* What lies over the whole page, or zoomed in far, over the part on the screen: that part,
+          sharp, its ink, and the ink under the pen. By itself then, so blending the ink takes no
+          more than the part. */}
+      <div
+        className={`pointer-events-none absolute ${shownPartStyle ? 'isolate' : 'inset-0'}`}
+        style={shownPartStyle ?? (inParts ? { display: 'none' } : undefined)}
+      >
+      {shownPart && (
         <>
           <SharpPart
             key={pageNumber}
             engine={engine}
             pageNumber={pageNumber}
             part={shownPart}
-            style={shownPartStyle}
             onFailed={() => setPartsFail(true)}
           />
           {annotationsVisible && (
-            <InkLayers
-              strokes={paintStrokes}
-              part={shownPart}
-              style={shownPartStyle}
-              eraseHint={eraseHintRef}
-            />
+            <InkLayers strokes={paintStrokes} part={shownPart} eraseHint={eraseHintRef} />
           )}
         </>
       )}
+
+      {/* Layer 3: Active 120Hz Apple Pencil Overlay (mounted ONLY when an annotation tool is active!) */}
+      {interactiveInk && (
+        <canvas
+          ref={liveCanvas}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={finalizePointer}
+          onPointerCancel={finalizePointer}
+          onClick={handleCanvasClick}
+          onPointerLeave={() => placeEraserRing(null)}
+          className={`ink-surface pointer-events-auto absolute inset-0 h-full w-full ${cursorClass}`}
+          style={{
+            // Live ink is painted opaque; the stroke's opacity is applied here, once, so the
+            // pieces painted frame by frame never darken where they overlap.
+            opacity: isDrawingTool ? inkOpacity(annotationMode, strokeOpacity) : undefined,
+            mixBlendMode:
+              (annotationMode === 'pen' || annotationMode === 'pencil') && inkLayer === 'over'
+                ? 'normal'
+                : 'multiply',
+          }}
+        />
+      )}
+      </div>
 
       {/* The line between two pages lies over the edge: as a border it would squeeze the picture. */}
       {(spreadPosition === 'middle' || spreadPosition === 'last') && (
@@ -856,44 +905,26 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         />
       )}
 
-      {/* Layer 3: Active 120Hz Apple Pencil Overlay (mounted ONLY when an annotation tool is active!) */}
-      {interactiveInk && (
-        <canvas
-          ref={liveCanvasRef}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={finalizePointer}
-          onPointerCancel={finalizePointer}
-          onClick={handleCanvasClick}
-          onPointerLeave={() => placeEraserRing(null)}
-          className={`ink-surface pointer-events-auto absolute ${shownPartStyle ? '' : 'inset-0 h-full w-full'} ${cursorClass}`}
-          style={{
-            ...shownPartStyle,
-            // Live ink is painted opaque; the stroke's opacity is applied here, once, so the
-            // pieces painted frame by frame never darken where they overlap.
-            opacity: isDrawingTool ? inkOpacity(annotationMode, strokeOpacity) : undefined,
-            mixBlendMode:
-              (annotationMode === 'pen' || annotationMode === 'pencil') && inkLayer === 'over'
-                ? 'normal'
-                : 'multiply',
-          }}
-        />
-      )}
-
-      {/* Live Eraser Size Preview Ring */}
+      {/* What the eraser covers, at its true size. A ring too small to see round the pen is a dot,
+          with a wider ring to find it by. */}
       {annotationMode === 'eraser' && (
         <div
           ref={eraserRingRef}
           style={{
             display: 'none',
-            width: `${Math.max(10, eraserRadius * 2 * fitWidth)}px`,
-            height: `${Math.max(10, eraserRadius * 2 * fitWidth)}px`,
+            width: `${Math.max(2, eraserPx)}px`,
+            height: `${Math.max(2, eraserPx)}px`,
             transform: 'translate(-50%, -50%)',
           }}
-          className={`pointer-events-none absolute z-20 rounded-full border-2 ${
-            eraserMode === 'area'
-              ? 'border-amber-500 bg-amber-500/10'
-              : 'border-rose-500 bg-rose-500/10'
+          data-eraser=""
+          className={`pointer-events-none absolute z-20 rounded-full ${
+            eraserPx < 10
+              ? eraserMode === 'area'
+                ? 'bg-amber-600 outline outline-offset-4 outline-amber-600'
+                : 'bg-rose-600 outline outline-offset-4 outline-rose-600'
+              : eraserMode === 'area'
+                ? 'border-2 border-amber-500 bg-amber-500/10'
+                : 'border-2 border-rose-500 bg-rose-500/10'
           }`}
         />
       )}

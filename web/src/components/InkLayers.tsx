@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   changedInkRect,
   drawStrokesOnCtx,
@@ -10,6 +10,7 @@ import {
 } from '../engine/inkRenderer';
 import type { PagePart } from '../engine/pagePart';
 import { watchPictures } from '../engine/pictureCheck';
+import { useCanvas } from '../hooks/useCanvas';
 import type { InkStroke } from '../types/score';
 
 /** What an eraser drag changed since the ink was last painted. */
@@ -34,7 +35,6 @@ interface InkLayersProps {
   strokes: InkStroke[];
   /** The part of the page these canvases cover (all of it, at an ordinary zoom). */
   part: PagePart;
-  style?: CSSProperties;
   /** Read while painting: what erasing changed, so only those pixels are painted again. */
   eraseHint: { readonly current: EraseHint | null };
 }
@@ -43,9 +43,9 @@ interface InkLayersProps {
  * A page's finished ink: one canvas behind the notes and one over them, each there only when
  * the page has such strokes. A new stroke paints one stroke; erasing repaints what it touched.
  */
-export function InkLayers({ strokes, part, style, eraseHint }: InkLayersProps) {
-  const behindRef = useRef<HTMLCanvasElement | null>(null);
-  const overRef = useRef<HTMLCanvasElement | null>(null);
+export function InkLayers({ strokes, part, eraseHint }: InkLayersProps) {
+  const [behindRef, behindCanvas] = useCanvas();
+  const [overRef, overCanvas] = useCanvas();
   const paintedRef = useRef<{
     strokes: InkStroke[];
     behind: HTMLCanvasElement | null;
@@ -184,20 +184,20 @@ export function InkLayers({ strokes, part, style, eraseHint }: InkLayersProps) {
     paintedRef.current = { strokes: next, behind, over, part };
   }, [strokes, hasBehind, hasOver, pxW, pxH, x, y, width, height, repaint]);
 
-  const place = style ? 'absolute' : 'absolute inset-0 h-full w-full';
+  const place = 'absolute inset-0 h-full w-full';
   return (
     <>
       {/* Behind the notes: multiplied, so they stay black. */}
       {hasBehind && (
         <canvas
-          ref={behindRef}
+          ref={behindCanvas}
           data-ink="behind"
           className={`pointer-events-none ${place}`}
-          style={{ ...style, mixBlendMode: 'multiply' }}
+          style={{ mixBlendMode: 'multiply' }}
         />
       )}
       {hasOver && (
-        <canvas ref={overRef} data-ink="over" className={`pointer-events-none ${place}`} style={style} />
+        <canvas ref={overCanvas} data-ink="over" className={`pointer-events-none ${place}`} />
       )}
     </>
   );

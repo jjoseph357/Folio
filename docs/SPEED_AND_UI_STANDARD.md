@@ -134,7 +134,11 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 - The size drawn ahead must be the size shown, to the pixel, or every page is drawn twice: both come from `pageRoom` in `engine/enginePool.ts`.
 - Keep within the 12-megapixel canvas limit on iPad (`computeClampedPixelSize`). Above that, Safari shows a blank canvas.
 - After zooming in, draw the page again at the new size. A zoomed old bitmap may show only while the new one draws.
-- **Zoomed in far, only what is on the screen is drawn** (`engine/pagePart.ts`). Past 10 megapixels for all pages up together, a page keeps its ordinary picture and ink, and the part on the screen, with a quarter of a screen around it, lies over them in the screen's own pixels (`SharpPart.tsx`, a second `InkLayers.tsx`, and the canvas under the pen). So notes and ink are sharp at any zoom, for no more memory. A new part starts from what is already drawn of it, never from blank, and never changes while the pen is down. Anything drawn on a page works in the page's own pixels, shifted to the part. `e2e/zoom.spec.ts` checks it.
+- **Zoomed in far, only what is on the screen is drawn** (`engine/pagePart.ts`). Past 10 megapixels for all pages up together, a page keeps its ordinary picture and ink, and the part on the screen, with a quarter of a screen around it, lies over them in the screen's own pixels (`SharpPart.tsx`, a second `InkLayers.tsx`, and the canvas under the pen). So notes and ink are sharp at any zoom, for no more memory. A new part starts from what is already drawn of it, never from blank, and never changes while the pen is down. While a pinch shrinks the page the part stays as it is, as the page is still laid out at its old size: all that comes into view would be hundreds of megapixels. Anything drawn on a page works in the page's own pixels, shifted to the part. `e2e/zoom.spec.ts` checks it.
+- **Memory has a limit.** An iPad closes a page that takes too much, and all of iPadOS may freeze first (it did: four scores held 1.7 GB of page pictures, and pinching out from 15× made 0.9 GB of canvases at once). `e2e/memory.spec.ts` counts it.
+  - All open scores together keep at most 256 MB of page pictures (`PICTURE_BUDGET` in `engine/pdfRenderer.ts`; 512 MB where the browser says there is plenty). No more is drawn ahead than fits. A closed score keeps only the pages it opens on.
+  - A canvas gives its memory back as it leaves the page: use `hooks/useCanvas.ts`. Safari otherwise holds on to it for a while.
+  - Nothing that paints (a canvas, a background, a shadow, a clip, a blend) is laid out larger than about a screen. Something that has to look larger is enlarged with a transform.
 - The pages can be enlarged until one is eight times its width when it has the screen to itself, however many are up (`maxZoomFor`). The further in, the finer the pen is followed and saved.
 - Icons are vectors (lucide-react or SVG), never bitmaps. Text is real text, never part of an image.
 - A saved low-resolution picture may show only until the sharp page arrives, never in its place.
@@ -192,6 +196,7 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 
 **Nothing can lock the screen.** Whatever covers the screen for something passing (a drag, a hold, a gesture) must also go away when its end is never reported. iPadOS can cancel a drag without a word.
 - Files are dropped through `useFileDrop` (`components/useFileDrop.ts`): it shows "Drop…" for files only, never for text or pictures dragged from the page, and a press, a key, leaving the app or 1.5 s of silence ends it.
+- A new press always counts, whatever is thought to be under way: never ignore one because the last was not seen to end (the overview beside the library went dead that way).
 - On touch screens nothing in the library can be selected as text, so a finger resting there doesn't start a drag. Fields still can.
 
 **One order everywhere.** What is said about an order follows the same rules as the sorting: the overview files Étude under E because the list does (`utils/titleLetter.ts`).
@@ -227,6 +232,7 @@ GitHub runs the same tests, and the Rust core's, on every push to `main`. If one
 |---|---|
 | Rules and calculations; the friends, sharing and IMSLP server code | `src/**/*.test.ts`, `server/*.test.ts` |
 | Reading: turns, touch, ink, auto-scroll, full screen, start | `e2e/reader.spec.ts`, `layouts`, `zoom`, `returning` |
+| How much picture memory is held, zoomed in and over several scores | `e2e/memory.spec.ts` |
 | Undo, stamps, text, jump buttons, hiding marks, PDF export | `e2e/marks.spec.ts` |
 | Library: search, sort, details, favorites, selecting, deleting | `e2e/library.spec.ts` (tags, playlists and themes: `reader`) |
 | Backup, friends, sync, IMSLP, no network | `e2e/friends.spec.ts`, `sync`, `imslp`, `offline` |
@@ -276,6 +282,7 @@ Fix these when you are working nearby.
 - At 4× slower CPU, opening two pages side by side takes 110–129 ms, a little over the limit. It took 108–114 ms before the pages were drawn finer, which is within the spread between runs.
 - At 4× slower CPU, going back to the library has one main-thread task of about 80 ms, about 20 ms at full speed. It was there before the saving order changed.
 - Turning pages by sound was tested with made-up piano music, quiet, noisy, faster, slower and uneven, into a stand-in microphone. A real iPad and a real instrument haven't been tried. When a page's ending comes earlier on the same page, Folio says it may turn early.
+- The memory limits were measured in Chrome, sized as a 13-inch iPad. Safari's own use on a real iPad hasn't been measured.
 - Pictures emptied while an iPad is off are only imitated in the tests (Chrome keeps its own). A real iPad left off for hours hasn't been tried.
 - After zooming in to 350% or more on one page, the notes take 0.2–0.3 s to get sharp (they show softer until then), 80 ms of it waiting for the fingers to rest. A move of more than a quarter of a screen in one go shows softer notes at the edge for a moment.
 - Apple Pencil, Safari and the feel on a real iPad can't be tested automatically. Check them by hand.

@@ -77,6 +77,7 @@ export function releasePinnedScore(scoreId: string): void {
   if (pinnedScoreId === scoreId) {
     pinnedScoreId = null;
   }
+  pool.get(scoreId)?.engine.rest();
 }
 
 /**

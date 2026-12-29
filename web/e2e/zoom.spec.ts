@@ -59,7 +59,7 @@ const pictureAt = (page: Page, [x, y]: [number, number]) =>
   page.evaluate(
     ([x, y]) => {
       let top: HTMLCanvasElement | null = null;
-      for (const c of document.querySelectorAll<HTMLCanvasElement>('[data-page] > canvas:first-child, canvas[data-picture]')) {
+      for (const c of document.querySelectorAll<HTMLCanvasElement>('[data-page] > div:first-child > canvas:first-child, canvas[data-picture]')) {
         const r = c.getBoundingClientRect();
         if (r.left <= x && r.right >= x && r.top <= y && r.bottom >= y) top = c;
       }

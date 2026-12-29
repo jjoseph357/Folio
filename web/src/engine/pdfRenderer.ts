@@ -381,12 +381,27 @@ export function readerPictureHere(cssWidth: number, aspectRatio: number): Pictur
   return readerPicture(cssWidth, aspectRatio, window.devicePixelRatio || 1);
 }
 
+/**
+ * How much the page pictures in memory may take, all open scores together (bytes). iPadOS closes
+ * a page that takes too much, and may freeze first. A page for an iPad is 14 to 22 MB. Browsers
+ * that say the device has plenty get more (Safari never says).
+ */
+const PICTURE_BUDGET =
+  typeof navigator !== 'undefined' && ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 0) >= 8
+    ? 512_000_000
+    : 256_000_000;
+
+const pictureBytes = (p: { width: number; height: number }) => p.width * p.height * 4;
+
+/** Every engine there is: they share the budget. */
+const engines = new Set<PdfRenderEngine>();
+
 /** How good a picture is, across sizes: its width, unless it was drawn too coarsely for that. */
 const pictureWorth = (p: { width: number; drawnWidth: number }) => Math.min(p.width, p.drawnWidth / 1.6);
 
 /**
  * High-speed, low-battery PDF rasterizer with:
- * - Zero-copy GPU ImageBitmap caching (24-page RAM LRU)
+ * - Zero-copy GPU ImageBitmap caching (the pages around the one being read, within PICTURE_BUDGET)
  * - Persistent IndexedDB disk page cache (instant 3-8ms cold opens & jumps!)
  * - Exact fit-width cache key matching (zero double-renders between prefetch & PageCanvas)
  * - Pages side by side decode at once, each in its own PDF.js worker (setParallelPages)
@@ -418,6 +433,8 @@ export class PdfRenderEngine {
   /** The pages this score opens on, the only ones saved to disk (see setLandingPages). */
   private landingPages: number[] | null = null;
   private landingTimer: number | null = null;
+  /** The pages the open score needs now, on screen and next to it, and their space. */
+  private keep: { pages: Set<number>; room: PageRoom } | null = null;
   /** The PDF's bytes, for the extra decoders (the engine pool holds them anyway). */
   private bytes: Uint8Array | null = null;
   /** Pages being drawn on the main document's worker. */
@@ -443,6 +460,7 @@ export class PdfRenderEngine {
 
   constructor(scoreId: string | null = null) {
     this.scoreId = scoreId;
+    engines.add(this);
     this.stopWatching = watchPictures({
       held: () =>
         [...this.cache.values()]
@@ -678,13 +696,7 @@ export class PdfRenderEngine {
         this.pageAspects.set(pageNumber, rec.aspectRatio);
         this.savedWorth.set(pageNumber, pictureWorth(rendered));
 
-        const key = this.pictureKey(rendered);
-        this.cache.set(key, {
-          key,
-          pageNumber,
-          rendered,
-          lastUsed: performance.now(),
-        });
+        this.keepInMemory(rendered);
         return rendered;
       } catch {
         this.diskCheckedPages.add(pageNumber);
@@ -1156,29 +1168,27 @@ export class PdfRenderEngine {
 
   schedulePrefetch(
     pagesByPriority: number[],
-    keepAlive: number[],
     room: PageRoom,
     shownCount = 1,
   ): void {
     if (this.destroyed) return;
     const gen = ++this.prefetchGeneration;
     const shown = Math.max(1, shownCount);
-    const keepSet = new Set(keepAlive);
 
-    const maxEntries = Math.max(keepAlive.length + 8, 24);
-    if (this.cache.size > maxEntries) {
-      const candidates = [...this.cache.values()]
-        .filter((e) => !keepSet.has(e.pageNumber))
-        .sort((a, b) => a.lastUsed - b.lastUsed);
-      for (const entry of candidates) {
-        if (this.cache.size <= maxEntries) break;
-        this.disposeBitmap(entry.rendered.bitmap);
-        this.cache.delete(entry.key);
-      }
+    // As many as there is memory for, but always the spreads before and after this one. No more
+    // are drawn ahead: they would push each other out, and be drawn again at every turn.
+    const ahead: number[] = [];
+    let bytes = 0;
+    for (const p of pagesByPriority) {
+      bytes += pictureBytes(this.wantedPicture(p, room));
+      if (bytes > PICTURE_BUDGET && ahead.length >= 3 * shown) break;
+      ahead.push(p);
     }
+    this.keep = { pages: new Set(ahead), room };
+    this.trimPictures();
 
     const wanted = (p: number) => !this.isSharp(this.getCachedPage(p, room), room);
-    const queue = pagesByPriority.filter(wanted);
+    const queue = ahead.filter(wanted);
     if (queue.length === 0) return;
 
     // 1. Immediately hydrate all queued pages that are already in IndexedDB disk cache (~5ms total)
@@ -1265,8 +1275,63 @@ export class PdfRenderEngine {
     runPrefetch().catch(() => undefined);
   }
 
+  /** The score was closed: only the pages it opens on stay in memory, so it opens at once again. */
+  rest(): void {
+    this.prefetchGeneration++;
+    this.keep = null;
+    if (!this.landingPages) return;
+    const best = new Set(this.landingPages.map((p) => this.finestPicture(p)));
+    for (const entry of [...this.cache.values()]) {
+      if (!best.has(entry.rendered.bitmap)) this.forgetPicture(entry);
+    }
+  }
+
+  /** Lets go of a picture. If its page is on disk, it is read from there next time. */
+  private forgetPicture(entry: CacheEntry): void {
+    this.cache.delete(entry.key);
+    this.disposeBitmap(entry.rendered.bitmap);
+    this.diskCheckedPages.delete(entry.pageNumber);
+  }
+
+  private keepInMemory(rendered: RenderedPage): void {
+    const key = this.pictureKey(rendered);
+    const entry = { key, pageNumber: rendered.pageNumber, rendered, lastUsed: performance.now() };
+    this.cache.set(key, entry);
+    this.trimPictures(entry);
+  }
+
+  /** Whether the open score needs this picture: a page it keeps, not at a size no longer shown. */
+  private isNeeded({ key, pageNumber }: CacheEntry): boolean {
+    if (!this.keep?.pages.has(pageNumber)) return false;
+    const now = this.cacheKey(pageNumber, this.keep.room);
+    return key === now || !this.cache.has(now);
+  }
+
+  /**
+   * Brings the pictures of all scores within PICTURE_BUDGET, those not used for longest first.
+   * What the open score needs now stays, and so does `added`, which has only just come.
+   */
+  private trimPictures(added?: CacheEntry): void {
+    let bytes = 0;
+    const others: Array<{ engine: PdfRenderEngine; entry: CacheEntry }> = [];
+    for (const engine of engines) {
+      for (const entry of engine.cache.values()) {
+        bytes += pictureBytes(entry.rendered);
+        if (entry !== added && !engine.isNeeded(entry)) others.push({ engine, entry });
+      }
+    }
+    if (bytes <= PICTURE_BUDGET) return;
+    others.sort((a, b) => a.entry.lastUsed - b.entry.lastUsed);
+    for (const { engine, entry } of others) {
+      if (bytes <= PICTURE_BUDGET) return;
+      bytes -= pictureBytes(entry.rendered);
+      engine.forgetPicture(entry);
+    }
+  }
+
   destroy(): void {
     this.destroyed = true;
+    engines.delete(this);
     this.stopWatching();
     if (this.landingTimer !== null) window.clearTimeout(this.landingTimer);
     this.landingTimer = null;
@@ -1294,6 +1359,7 @@ export class PdfRenderEngine {
       this.disposeBitmap(entry.rendered.bitmap);
     }
     this.cache.clear();
+    this.keep = null;
     this.thumbInFlight.clear();
     for (const url of this.thumbBlobUrls) {
       URL.revokeObjectURL(url);
@@ -1331,22 +1397,6 @@ export class PdfRenderEngine {
 
   private pictureKey(p: { pageNumber: number; width: number; drawnWidth: number }): string {
     return `${p.pageNumber}@${p.width}/${p.drawnWidth}`;
-  }
-
-  private pruneZoomedCache(): void {
-    // Keep at most 4 high-res zoomed bitmaps (>2000px wide) in RAM so iPad GPU memory stays lean
-    const zoomed: CacheEntry[] = [];
-    for (const entry of this.cache.values()) {
-      if (entry.rendered.width > 2000) zoomed.push(entry);
-    }
-    if (zoomed.length <= 4) return;
-    zoomed.sort((a, b) => a.lastUsed - b.lastUsed);
-    const excess = zoomed.length - 4;
-    for (let i = 0; i < excess; i++) {
-      const victim = zoomed[i];
-      this.cache.delete(victim.key);
-      this.disposeBitmap(victim.rendered.bitmap);
-    }
   }
 
   /**
@@ -1816,21 +1866,11 @@ export class PdfRenderEngine {
 
   /** A freshly drawn page into the memory cache (and on to disk and thumbnails). */
   private keepRendered(rendered: RenderedPage): RenderedPage {
-    const { pageNumber, bitmap } = rendered;
-    const key = this.pictureKey(rendered);
     if (!this.destroyed) {
-      this.cache.set(key, {
-        key,
-        pageNumber,
-        rendered,
-        lastUsed: performance.now(),
-      });
-      if (rendered.width > 2000) {
-        this.pruneZoomedCache();
-      }
+      this.keepInMemory(rendered);
       this.afterRender(rendered);
     } else {
-      this.disposeBitmap(bitmap);
+      this.disposeBitmap(rendered.bitmap);
     }
 
     return rendered;

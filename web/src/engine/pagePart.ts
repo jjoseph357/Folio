@@ -35,6 +35,8 @@ const WHOLE_PIXELS = 10_000_000;
 const WHOLE_MAX_WIDTH = 3400;
 /** What a part may take with the room around it. */
 const PART_PIXELS = 9_000_000;
+/** The largest canvas an iPad can hold. */
+const CANVAS_PIXELS = 16_777_216;
 /** Room drawn around what is on the screen, on each side, as a share of the screen. */
 const ROOM_AROUND = 0.25;
 
@@ -76,7 +78,9 @@ function roomAround(width: number, height: number): number {
 /**
  * The part of a page to draw for what is on the screen (`seen`, in shares of the page: 0 to 1),
  * or null when none of the page is. `have`, the part drawn now, stays while it still does:
- * it covers what is seen, and unless the page is `moving`, with some of its room left.
+ * it covers what is seen, and unless the page is `moving`, with some of its room left. It stays
+ * as well while more is seen than one canvas holds: the page is being zoomed out, and is laid out
+ * smaller in a moment.
  */
 export function partToDraw(
   seen: Box,
@@ -90,6 +94,7 @@ export function partToDraw(
   const x1 = Math.min(1, seen.x1) * page.width;
   const y1 = Math.min(1, seen.y1) * page.height;
   if (x1 - x0 < 1 || y1 - y0 < 1) return null;
+  if ((x1 - x0) * (y1 - y0) > CANVAS_PIXELS) return have;
   const room = roomAround(x1 - x0, y1 - y0);
 
   if (have && have.pageWidth === page.width && have.pageHeight === page.height) {

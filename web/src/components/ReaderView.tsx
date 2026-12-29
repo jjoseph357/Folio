@@ -941,7 +941,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       );
       engine.schedulePrefetch(
         plan.pagesByPriority,
-        plan.keepAlive,
         { width: pageTargetW, maxHeight: pageMaxH },
         visibleCount,
       );

@@ -49,6 +49,15 @@ describe('zoomed pages', () => {
     expect(partToDraw(seen(page.cssWidth), zoomedPageSize(770 * 6, LETTER, 2), 2, first)).not.toBe(first);
   });
 
+  it('never want more than one canvas holds, however far a pinch has shrunk them', () => {
+    const page = zoomedPageSize(770 * 15, LETTER, 2);
+    const first = partToDraw(seen(page.cssWidth), page, 2)!;
+    // Still laid out at 15 times the size, all of it is on the screen.
+    const all = { x0: 0, y0: 0, x1: 1, y1: 1 };
+    expect(partToDraw(all, page, 2, first, true)).toBe(first);
+    expect(partToDraw(all, page, 2)).toBeNull();
+  });
+
   it('stay within the page, and draw nothing of a page off the screen', () => {
     const page = zoomedPageSize(770 * 5, LETTER, 2);
     const corner = partToDraw(seen(page.cssWidth, 1, 1), page, 2)!;

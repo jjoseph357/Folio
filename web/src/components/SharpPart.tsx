@@ -1,13 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PagePart } from '../engine/pagePart';
 import type { PdfRenderEngine } from '../engine/pdfRenderer';
 import { watchPictures } from '../engine/pictureCheck';
+import { useCanvas } from '../hooks/useCanvas';
 
 interface SharpPartProps {
   engine: PdfRenderEngine;
   pageNumber: number;
   part: PagePart;
-  style: CSSProperties;
   /** Parts can't be drawn here after all: the page is to be drawn whole again. */
   onFailed: () => void;
 }
@@ -26,8 +26,8 @@ const isSame = (a: PagePart | null, b: PagePart) =>
  * at once what is already there of it: the page's ordinary picture enlarged, and over it
  * whatever the last part had drawn. The finished picture replaces that.
  */
-export function SharpPart({ engine, pageNumber, part, style, onFailed }: SharpPartProps) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+export function SharpPart({ engine, pageNumber, part, onFailed }: SharpPartProps) {
+  const [canvasRef, partCanvas] = useCanvas();
   /** The part that lies on the canvas now. */
   const onCanvasRef = useRef<PagePart | null>(null);
   /** The part that has been drawn sharp. */
@@ -53,7 +53,9 @@ export function SharpPart({ engine, pageNumber, part, style, onFailed }: SharpPa
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || isSame(onCanvasRef.current, part)) return;
+    if (!canvas) return;
+    if (canvas.width !== part.width) sharpRef.current = null;
+    else if (isSame(onCanvasRef.current, part)) return;
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
     const was = onCanvasRef.current;
@@ -109,6 +111,6 @@ export function SharpPart({ engine, pageNumber, part, style, onFailed }: SharpPa
   }, [engine, pageNumber, part, redraw]);
 
   return (
-    <canvas ref={canvasRef} data-picture="part" className="pointer-events-none absolute" style={style} />
+    <canvas ref={partCanvas} data-picture="part" className="pointer-events-none absolute inset-0 h-full w-full" />
   );
 }
