@@ -1,6 +1,6 @@
 // How much picture memory Folio holds. An iPad closes a page that takes too much, and may freeze
 // first: these keep it far below that, whatever is opened and however far in it is zoomed.
-import { expect, test, type Page } from './base';
+import { expect, test, type CDPSession, type Page } from './base';
 import { blockOutside, importAndOpen, importScores, line, openScore, pageBox, penStroke, savedStrokes, setLayout } from './fixtures';
 
 // A 13-inch iPad held upright: the largest pages there are.
@@ -89,28 +89,38 @@ test('reading through several scores keeps the pictures of the pages around you,
   }
 });
 
-test('zoomed in far with the pen, pinching out and Reset take no more than a screen or two of pixels', async ({ page }) => {
+const zoom = (page: Page) =>
+  page.evaluate(() => parseInt(document.querySelector('[aria-label="Reset Zoom"]')!.textContent!, 10));
+
+async function farIn(page: Page): Promise<void> {
+  await page.mouse.move(500, 600);
+  await page.keyboard.down('Control');
+  for (let i = 0; i < 60 && (await zoom(page)) < 1500; i++) {
+    await page.mouse.wheel(0, -60);
+    await page.waitForTimeout(16);
+  }
+  await page.keyboard.up('Control');
+  await expect(page.locator('canvas[data-picture]').first()).toBeAttached();
+  await page.waitForTimeout(300);
+}
+
+/** Two pages up, zoomed in far, with a pen stroke made there. */
+async function drawFarIn(page: Page): Promise<CDPSession> {
+  // So large a screen takes a computer without a graphics chip, such as GitHub's, a while.
+  test.slow();
   await importAndOpen(page, 6);
   await setLayout(page, 2);
   const cdp = await page.context().newCDPSession(page);
-  const zoom = () => page.evaluate(() => parseInt(document.querySelector('[aria-label="Reset Zoom"]')!.textContent!, 10));
-  const farIn = async () => {
-    await page.mouse.move(500, 600);
-    await page.keyboard.down('Control');
-    for (let i = 0; i < 60 && (await zoom()) < 1500; i++) {
-      await page.mouse.wheel(0, -60);
-      await page.waitForTimeout(16);
-    }
-    await page.keyboard.up('Control');
-    await expect(page.locator('canvas[data-picture]').first()).toBeAttached();
-    await page.waitForTimeout(300);
-  };
   await page.getByRole('button', { name: 'Pen', exact: true }).click();
-  await farIn();
-  const box = await pageBox(page, 1);
-  expect(box.width).toBeGreaterThan(6000);
+  await farIn(page);
+  expect((await pageBox(page, 1)).width).toBeGreaterThan(6000);
   await penStroke(cdp, line([300, 500], [600, 560], 30));
   await expect.poll(async () => (await savedStrokes(page)).length).toBe(1);
+  return cdp;
+}
+
+test('zoomed in far with the pen, pinching out takes no more than a screen or two of pixels', async ({ page }) => {
+  const cdp = await drawFarIn(page);
 
   // Nothing that paints is laid out much larger than the screen (4 × 2 of them): an iPad may paint
   // the whole of it.
@@ -144,19 +154,23 @@ test('zoomed in far with the pen, pinching out and Reset take no more than a scr
     await page.waitForTimeout(8);
   }
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  await expect.poll(zoom).toBeLessThan(400);
+  await expect.poll(() => zoom(page)).toBeLessThan(400);
   await page.waitForTimeout(300);
-  let most = await mostHeld(page);
+  const most = await mostHeld(page);
   expect(most.largest).toBeLessThan(12);
   expect(most.canvases).toBeLessThan(260);
+});
 
-  // In and out again and again: what each zoom needed goes with it.
-  for (let i = 0; i < 3; i++) {
-    await farIn();
+test('zooming in far and Reset, again and again, gives back what each zoom needed', async ({ page }) => {
+  await drawFarIn(page);
+  await page.locator('button[title="Reset to 100%"]').click();
+  await mostHeld(page);
+  for (let i = 0; i < 2; i++) {
+    await farIn(page);
     await page.locator('button[title="Reset to 100%"]').click();
-    await expect.poll(zoom).toBe(100);
+    await expect.poll(() => zoom(page)).toBe(100);
   }
-  most = await mostHeld(page);
+  const most = await mostHeld(page);
   expect(most.largest).toBeLessThan(12);
   expect(most.canvases).toBeLessThan(260);
 });
