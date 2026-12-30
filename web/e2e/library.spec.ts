@@ -1,6 +1,6 @@
 // The library: finding, ordering, describing, choosing and deleting scores.
 import { expect, test } from './base';
-import { blockOutside, cardTitles, importScores, makeScorePdf, savedScores } from './fixtures';
+import { blockOutside, cardTitles, importScores, makeScorePdf, openScore, savedScores } from './fixtures';
 
 let pageErrors: string[] = [];
 test.beforeEach(async ({ page }) => {
@@ -133,4 +133,45 @@ test('the same file under the same name is asked about; under another name it is
   await add('Moonlight for the recital');
   await expect.poll(() => cardTitles(page)).toContain('Moonlight for the recital');
   expect(await savedScores(page)).toHaveLength(4);
+});
+
+test('the space Folio takes is shown, and clearing the saved pictures frees it until a score is opened', async ({ page }) => {
+  /** The scores that have opening pages saved. */
+  const saved = () =>
+    page.evaluate(
+      () =>
+        new Promise<number>((resolve, reject) => {
+          const req = indexedDB.open('folio-page-cache-v1');
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const get = req.result.transaction('pageCache').objectStore('pageCache').index('by-score').getAllKeys();
+            get.onsuccess = () => {
+              req.result.close();
+              resolve(new Set(get.result.map((k) => String(k).split(':')[0])).size);
+            };
+          };
+        }),
+    );
+  await expect.poll(saved, { timeout: 30_000 }).toBe(3);
+  await page.getByRole('button', { name: 'Backup, Transfer and Storage' }).click();
+  const space = page.getByRole('region', { name: 'Space on this device' });
+  const pictures = space.getByRole('definition').nth(1);
+  await expect(pictures).toHaveText(/[1-9]/);
+  await expect(space.getByRole('definition').last()).toHaveText(/[KM]B$/);
+  await space.getByRole('button', { name: 'Clear Saved Pictures' }).click();
+  await expect(space.getByRole('status')).toHaveText(/^Cleared .*[1-9].* [KM]?B$/);
+  await expect(pictures).toHaveText('0 B');
+  expect(await saved()).toBe(0);
+
+  // Not drawn again behind the player's back (only the score played last is got ready as
+  // Folio starts), but by opening a score.
+  await page.reload();
+  await expect(page.locator('article[data-score-id]')).toHaveCount(3);
+  await page.waitForTimeout(6000);
+  expect(await saved()).toBeLessThanOrEqual(1);
+  for (const title of ['Arabesque', 'Moonlight Sonata']) {
+    await openScore(page, title);
+    await page.getByRole('button', { name: 'Back to Library' }).click();
+  }
+  await expect.poll(saved, { timeout: 20_000 }).toBeGreaterThanOrEqual(2);
 });

@@ -26,6 +26,7 @@ import {
   handleUploadPackagePart,
   handleCompletePackage,
   handleGetPackagePart,
+  sweepTransfers,
 } from './social';
 import { handleGoogleConfig, handleGoogleRefresh, handleGoogleToken } from './googleOAuth';
 
@@ -195,5 +196,10 @@ export default {
         ),
       );
     }
+  },
+
+  /** Once a day (see [triggers] in wrangler.toml). */
+  async scheduled(_event: unknown, env: Env): Promise<void> {
+    await sweepTransfers(env.DB, Date.now());
   },
 };

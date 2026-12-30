@@ -86,7 +86,7 @@ for (const [held, viewport] of [
       for (const name of [
         'IMSLP Catalog',
         'Cloud Sources',
-        'Transfer and Backup Library',
+        'Backup, Transfer and Storage',
         'Friends & Shared Scores',
         'Browse & choose color theme',
         /^Import$/,

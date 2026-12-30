@@ -8,6 +8,7 @@ import {
   Share2,
   Upload,
 } from 'lucide-react';
+import { StorageCard } from './StorageCard';
 import { WindowHeader } from './WindowHeader';
 import { canShareFileType, shareLabel } from '../utils/shareSupport';
 import {
@@ -149,7 +150,7 @@ export const LibraryBackupModal: React.FC<LibraryBackupModalProps> = ({
     >
       <WindowHeader
         id="backup-title"
-        title="Transfer & Backup Library"
+        title="Backup, Transfer & Storage"
         icon={<ArrowLeftRight className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden />}
         closeDisabled={busyMode !== null}
         onClose={onClose}
@@ -288,6 +289,8 @@ export const LibraryBackupModal: React.FC<LibraryBackupModalProps> = ({
             {error}
           </div>
         )}
+
+        <StorageCard open={open} />
       </div>
     </dialog>
   );

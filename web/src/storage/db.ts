@@ -845,6 +845,55 @@ export async function putCachedPageRecord(record: CachedPageRecord): Promise<voi
   }
 }
 
+// When the saved pictures were last cleared. Scores not opened or added since then aren't
+// drawn ahead again (App.tsx): clearing them would free nothing for long.
+const PICTURES_CLEARED_KEY = 'folio-pictures-cleared-v1';
+let picturesCleared: number | null = null;
+
+export function picturesClearedAt(): number {
+  if (picturesCleared === null) {
+    try {
+      picturesCleared = Number(localStorage.getItem(PICTURES_CLEARED_KEY)) || 0;
+    } catch {
+      picturesCleared = 0;
+    }
+  }
+  return picturesCleared;
+}
+
+/** Bytes the saved opening pages and page overview pictures take on this device. */
+export async function savedPicturesSize(): Promise<number> {
+  let bytes = 0;
+  const add = async <R extends { key: string; blob: Blob }>(
+    read: (from: IDBKeyRange | undefined, count: number) => Promise<R[]>,
+  ) => {
+    // A block at a time (the pictures themselves aren't read), so no frame waits for it.
+    for (let from: IDBKeyRange | undefined; ; ) {
+      const block = await read(from, 200);
+      for (const r of block) bytes += r.blob?.size ?? 0;
+      if (block.length < 200) return;
+      from = IDBKeyRange.lowerBound(block[block.length - 1].key, true);
+    }
+  };
+  const pages = await getPageCacheDb();
+  await add((from, count) => pages.getAll('pageCache', from, count));
+  const thumbs = await getThumbCacheDb();
+  await add((from, count) => thumbs.getAll('thumbCache', from, count));
+  return bytes;
+}
+
+/** Removes every saved picture. Each score saves its own again the next time it is opened. */
+export async function clearSavedPictures(): Promise<void> {
+  picturesCleared = Date.now();
+  try {
+    localStorage.setItem(PICTURES_CLEARED_KEY, String(picturesCleared));
+  } catch {
+    // Only lasts until Folio is closed, then
+  }
+  await (await getPageCacheDb()).clear('pageCache');
+  await (await getThumbCacheDb()).clear('thumbCache');
+}
+
 export async function listPlaylists(): Promise<PlaylistRecord[]> {
   const db = await getDb();
   const items = await db.getAll('playlists');

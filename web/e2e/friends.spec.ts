@@ -87,6 +87,8 @@ test('two people become friends by code, and a score sent arrives with its marks
   // Ben closes and opens the window: his inbox is asked for again.
   await friendsWindow(ben).getByRole('button', { name: 'Close' }).click();
   await ben.getByRole('button', { name: /^Friends & Shared Scores/ }).click();
+  // How long it waits for him.
+  await expect(friendsWindow(ben)).toContainText(/3p · Here until \w/);
   await friendsWindow(ben).getByRole('button', { name: /^Add “Nocturne” from Ana/ }).click();
   await expect.poll(async () => (await savedScores(ben)).map((s) => s.title).sort()).toEqual(['Nocturne', 'Something else']);
   const got = (await savedScores(ben)).find((s) => s.title === 'Nocturne')!;
@@ -127,7 +129,7 @@ test('a backup file brings a whole library, marks and favorites included, to ano
   await openScore(page, 'Nocturne');
   await drawOn(page);
   await page.getByRole('button', { name: 'Back to Library' }).click();
-  const open = (p: Page) => p.getByRole('button', { name: 'Transfer and Backup Library' }).click();
+  const open = (p: Page) => p.getByRole('button', { name: 'Backup, Transfer and Storage' }).click();
   await open(page);
   const [file] = await Promise.all([
     page.waitForEvent('download'),
@@ -166,7 +168,7 @@ test('importing a backup again brings the recordings added since to scores alrea
   await blockOutside(page);
   await fakeYouTube(page);
   await importScores(page, { Nocturne: 3, Waltz: 2 });
-  const openBackup = (p: Page) => p.getByRole('button', { name: 'Transfer and Backup Library' }).click();
+  const openBackup = (p: Page) => p.getByRole('button', { name: 'Backup, Transfer and Storage' }).click();
   const closeWindows = (p: Page) =>
     p.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => (d as HTMLDialogElement).close()));
   const backUp = async (name: string) => {

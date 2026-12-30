@@ -13,6 +13,7 @@ import {
   deletePlaylist,
   deleteScore,
   getScorePdf,
+  picturesClearedAt,
   listPlaylists,
   listScores,
   loadSettings,
@@ -578,7 +579,8 @@ export const App: React.FC = () => {
     if (!ready || activeScoreId !== null) return;
     const cards = (): CardOnPage[] =>
       cardsAround(document.querySelectorAll<HTMLElement>('.folio-library article[data-score-id]'), window.innerHeight);
-    const order = (): ScoreRecord[] => likelyToOpenNext(scoresRef.current, cards(), window.innerHeight);
+    const order = (): ScoreRecord[] => 
+      likelyToOpenNext(scoresRef.current, cards(), window.innerHeight, picturesClearedAt());
     const near = () => cardsNearScreen(cards(), window.innerHeight);
     let saver: ReturnType<typeof prepareOpeningPages> | null = null;
     const start = () => {

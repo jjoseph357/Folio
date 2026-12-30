@@ -117,6 +117,7 @@ test('a score with an empty PDF on this device gets it back from the cloud', asy
   expect(before).toBeGreaterThan(0);
   await pdfSize(true);
   await page.reload();
-  await page.locator('article', { hasText: 'Nocturne' }).click();
+  // The card itself, not the picture of the library shown while Folio starts.
+  await page.locator('article[data-score-id]', { hasText: 'Nocturne' }).click();
   await expect.poll(() => pdfSize(false), { timeout: 20_000 }).toBe(before);
 });

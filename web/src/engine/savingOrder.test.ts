@@ -60,6 +60,19 @@ describe('cardsNearScreen', () => {
   });
 });
 
+describe('after the saved pictures were cleared', () => {
+  it('only scores opened or added since are drawn ahead, on screen or not', () => {
+    const scores = [
+      { id: 'old', lastOpenedAt: 50, addedAt: 10 },
+      { id: 'opened', lastOpenedAt: 150, addedAt: 10 },
+      { id: 'new', lastOpenedAt: 0, addedAt: 120 },
+    ];
+    const cards = scores.map((s, i) => ({ scoreId: s.id, top: i * 100, bottom: i * 100 + 90 }));
+    expect(likelyToOpenNext(scores, cards, 1000, 100).map((s) => s.id)).toEqual(['opened', 'new']);
+    expect(likelyToOpenNext(scores, cards, 1000)).toHaveLength(3);
+  });
+});
+
 describe('cardsAround', () => {
   const page = (count: number, scrolled: number) => {
     let measured = 0;

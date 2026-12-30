@@ -61,6 +61,19 @@ const MAX_PACKAGE_BYTES = 300 * 1024 * 1024;
 const SHARE_STORE_BUDGET_BYTES = 420 * 1024 * 1024;
 const PACKAGE_UPLOAD_TTL_MS = 60 * 60 * 1000; // unfinished uploads are dropped after an hour
 const PACKAGE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // unclaimed packages are dropped after 2 weeks
+const SCORE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // a score a friend never added, after 30 days
+/** Scores sent before there was a limit get their 30 days from here. */
+const SCORE_TTL_SINCE = Date.UTC(2026, 11, 31);
+/** Removed at most this many at a time (each is a few queries); the rest go next time. */
+const SWEEP_AT_ONCE = 20;
+
+/** When something sent to a friend goes if they never add it. A Share ID (no friend) stays. */
+function expiresAt(m: Record<string, unknown>): number | undefined {
+  if (!m.toUserId || typeof m.createdAt !== 'number') return undefined;
+  return m.kind === 'library'
+    ? m.createdAt + PACKAGE_TTL_MS
+    : Math.max(m.createdAt, SCORE_TTL_SINCE) + SCORE_TTL_MS;
+}
 
 let presenceTableReady: Promise<unknown> | null = null;
 function ensurePresenceTable(db: D1Database): Promise<unknown> {
@@ -298,7 +311,7 @@ export async function handleListFriends(
         }
       })
       .filter((m): m is Record<string, unknown> => m !== null)
-      .map(publicShare),
+      .map((m) => publicShare({ ...m, expiresAt: expiresAt(m) })),
   );
 
   // Most checks find nothing new. The app sends back the version it already has, and then
@@ -701,15 +714,28 @@ async function deleteShares(db: D1Database, ids: string[]): Promise<void> {
   }
 }
 
-/** Drops uploads that never finished, and libraries that were never picked up. */
-async function sweepTransfers(db: D1Database, now: number): Promise<void> {
+/**
+ * Drops uploads that never finished, and scores and libraries a friend never picked up. Runs
+ * once a day and whenever something is sent. Share IDs and the drop box are left alone.
+ */
+export async function sweepTransfers(db: D1Database, now: number): Promise<void> {
   const stale = await db
     .prepare(
       `SELECT id FROM shares
        WHERE (json_extract(meta_json, '$.pending') IS NOT NULL AND created_at < ?)
-          OR (json_extract(meta_json, '$.kind') = 'library' AND created_at < ?)`,
+          OR (json_extract(meta_json, '$.kind') = 'library' AND created_at < ?)
+          OR (COALESCE(json_extract(meta_json, '$.kind'), 'score') <> 'library'
+              AND to_user_id IS NOT NULL AND to_user_id NOT LIKE 'drop:%'
+              AND MAX(created_at, ?) < ?)
+       ORDER BY created_at LIMIT ?`,
     )
-    .bind(now - PACKAGE_UPLOAD_TTL_MS, now - PACKAGE_TTL_MS)
+    .bind(
+      now - PACKAGE_UPLOAD_TTL_MS,
+      now - PACKAGE_TTL_MS,
+      SCORE_TTL_SINCE,
+      now - SCORE_TTL_MS,
+      SWEEP_AT_ONCE,
+    )
     .all<{ id: string }>();
   await deleteShares(
     db,
@@ -814,7 +840,7 @@ async function checkSendLimits(
     const stored = ((results[next++] as D1Result<{ mine: number; net: number }>).results ?? [])[0];
     if (Math.max(stored?.mine ?? 0, stored?.net ?? 0) + uploadBytes > LIMITS.storedBytes) {
       return tooMany(
-        `You already have ${mb(Math.max(stored?.mine ?? 0, stored?.net ?? 0))} waiting for friends to add. Once they've added it there's room again (unclaimed sets of scores clear after two weeks), or save these as a file.`,
+        `You already have ${mb(Math.max(stored?.mine ?? 0, stored?.net ?? 0))} waiting for friends to add. Once they've added it there's room again (what nobody adds clears by itself: sets of scores after two weeks, single scores after 30 days), or save these as a file.`,
       );
     }
   }

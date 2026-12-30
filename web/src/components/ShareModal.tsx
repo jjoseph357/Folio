@@ -370,6 +370,9 @@ export const ShareModal: React.FC<ShareModalProps> = ({
                   })}
                   <FriendListFooter list={list} />
                 </div>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  A friend has 30 days to add it. After that it is removed from Folio’s server.
+                </p>
               </div>
             )}
 

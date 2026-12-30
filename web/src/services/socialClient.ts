@@ -81,6 +81,8 @@ export interface SharedScoreMeta {
   annotationsJson: PageAnnotations & { recordings?: ScoreRecording[] };
   jumpMarkersJson: JumpMarker[];
   createdAt: number;
+  /** When it goes from the server if the friend never adds it (none: it stays). */
+  expiresAt?: number;
   /** 'library': several scores sent together as one package (see sendPackageToFriend). */
   kind?: 'library' | 'score';
   scoreCount?: number;

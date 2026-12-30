@@ -1,6 +1,6 @@
 // Friends, sharing and the Share-sheet drop box: the live server's own code and database
 // layout, in memory. These are the rules that keep strangers out and other people's data in.
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { memoryServer, type MemoryServer } from './memoryServer';
 
 let server: MemoryServer;
@@ -218,6 +218,58 @@ describe('sending scores', () => {
     expect(huge.data.error).toContain('301 MB');
     for (let i = 0; i < 25; i++) expect((await send('user-ana', benSeenByAna, bytesOf(10))).status).toBe(200);
     expect((await send('user-ana', benSeenByAna, bytesOf(10))).status).toBe(429);
+  });
+
+  describe('what nobody picks up', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const sentAt = Date.UTC(2027, 2, 1);
+    const later = async (days: number) => {
+      vi.setSystemTime(sentAt + days * DAY);
+      await server.daily();
+    };
+    beforeEach(() => void vi.useFakeTimers({ now: sentAt, toFake: ['Date'] }));
+    afterEach(() => void vi.useRealTimers());
+
+    it('a score goes 30 days after it was sent, and says so before', async () => {
+      const { benSeenByAna } = await friends();
+      await send('user-ana', benSeenByAna, bytesOf(10));
+      await later(29);
+      const [waiting] = (await seenBy('user-ben')).inbox;
+      expect(waiting.expiresAt).toBe(sentAt + 30 * DAY);
+      await later(31);
+      expect((await seenBy('user-ben')).inbox).toEqual([]);
+      expect(server.rows('SELECT * FROM share_pdf_chunks')).toHaveLength(0);
+    });
+
+    it('a friend it was sent on to later still has their 30 days', async () => {
+      const { benSeenByAna } = await friends();
+      const cleo = (await add('user-ana', await person('user-cleo', 'Cleo'))).data.friend.userId;
+      const { share } = (await send('user-ana', benSeenByAna, bytesOf(10))).data;
+      await later(20);
+      await server.call('POST', `/api/packages/${share.id}/forward`, { userId: 'user-ana', toUserIds: [cleo] });
+      await later(31);
+      expect((await seenBy('user-ben')).inbox).toEqual([]);
+      const [forCleo] = (await seenBy('user-cleo')).inbox;
+      expect((await server.call('GET', `/api/packages/${forCleo.id}/parts/0`)).status).toBe(200);
+    });
+
+    it('a Share ID and the drop box stay, and a score from before the limit gets its 30 days', async () => {
+      const { benSeenByAna } = await friends();
+      const { share } = (await send('user-ana', null, bytesOf(10))).data;
+      await server.call('POST', '/api/drop/a-long-secret-drop-key-1234', '%PDF-1.4 a very small score');
+      await later(400);
+      expect((await server.call('GET', `/api/packages/${share.id}/parts/0`)).status).toBe(200);
+      expect((await server.call('GET', '/api/drop/a-long-secret-drop-key-1234')).data.drops).toHaveLength(1);
+
+      vi.setSystemTime(Date.UTC(2026, 5, 1));
+      await send('user-ana', benSeenByAna, bytesOf(10));
+      vi.setSystemTime(Date.UTC(2027, 0, 29));
+      await server.daily();
+      expect((await seenBy('user-ben')).inbox).toHaveLength(1);
+      vi.setSystemTime(Date.UTC(2027, 1, 1));
+      await server.daily();
+      expect((await seenBy('user-ben')).inbox).toEqual([]);
+    });
   });
 
   it('what a removed friend had sent is cleared', async () => {

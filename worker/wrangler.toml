@@ -14,6 +14,10 @@ binding = "DB"
 database_name = "folio-db"
 database_id = "5dc6edb9-4303-4229-b182-638b27feb287"
 
+# Once a day: removes what was sent and never picked up (sweepTransfers in src/social.ts).
+[triggers]
+crons = ["23 9 * * *"]
+
 # Google sign-in that lasts (see src/googleOAuth.ts). The client ID is public; the secret is
 # set apart with `npx wrangler secret put GOOGLE_CLIENT_SECRET` and never kept in this file.
 [vars]

@@ -227,7 +227,7 @@ test.describe(`a library of ${SCORES} scores`, () => {
   });
 
   test('opening the windows of the library', async ({ page }) => {
-    for (const label of ['Transfer and Backup Library', 'Edit playlists and tags', 'Import', 'Browse & choose color theme']) {
+    for (const label of ['Backup, Transfer and Storage', 'Edit playlists and tags', 'Import', 'Browse & choose color theme']) {
       within(await timed(page, press(label), `document.querySelector('dialog[open]')`, () => closeWindows(page), 3), { shown: 50 });
     }
   });

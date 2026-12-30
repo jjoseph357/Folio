@@ -68,7 +68,10 @@ export function likelyToOpenNext<S extends Dated>(
   scores: readonly S[],
   cards: readonly CardOnPage[],
   windowHeight: number,
+  /** When the saved pictures were cleared to free space: only scores opened or added since. */
+  clearedAt = 0,
 ): S[] {
+  if (clearedAt > 0) scores = scores.filter((s) => Math.max(s.lastOpenedAt, s.addedAt) > clearedAt);
   const byId = new Map(scores.map((s) => [s.id, s]));
   const onScreen: S[] = [];
   const below: S[] = [];

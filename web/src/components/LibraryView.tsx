@@ -2441,8 +2441,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <button
             type="button"
             onClick={onOpenBackup}
-            title="Transfer & Backup Entire Library"
-            aria-label="Transfer and Backup Library"
+            title="Backup, Transfer & Storage"
+            aria-label="Backup, Transfer and Storage"
             className="flex h-8 w-8 items-center justify-center rounded-full sm:h-9 sm:w-9 border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)]"
           >
             <ArrowLeftRight className="h-4 w-4" />

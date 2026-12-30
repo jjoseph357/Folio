@@ -690,7 +690,7 @@ export const SocialModal: React.FC<SocialModalProps> = ({
                         ? `${item.scoreCount ?? ''} score${item.scoreCount === 1 ? '' : 's'}${item.title && !/^\d+ scores$/.test(item.title) ? ` · ${item.title}` : ''}`
                         : item.title}
                     </p>
-                    <p className="truncate text-[11px] text-[var(--text-muted)]" aria-live="polite">
+                    <p className="break-words text-[11px] text-[var(--text-muted)]" aria-live="polite">
                       {busyId === item.id && packageProgress ? (
                         packageProgress
                       ) : (
@@ -700,6 +700,9 @@ export const SocialModal: React.FC<SocialModalProps> = ({
                           {item.kind === 'library'
                             ? formatBackupBytes(item.totalBytes ?? 0)
                             : `${item.pageCount}p`}
+                          {item.expiresAt && !isAdded
+                            ? ` · Here until ${new Date(item.expiresAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`
+                            : ''}
                         </>
                       )}
                     </p>

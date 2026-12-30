@@ -62,6 +62,8 @@ export interface MemoryServer {
   fetch(request: Request): Promise<Response>;
   /** Asks the server for something and reads the answer. `from` is the caller's network. */
   call(method: string, path: string, body?: unknown, from?: string): Promise<{ status: number; data: any }>;
+  /** What the live server does by itself once a day. */
+  daily(): Promise<void>;
   /** Looks into the database. */
   rows(sql: string): Array<Record<string, unknown>>;
 }
@@ -114,6 +116,7 @@ export function memoryServer(): MemoryServer {
       }
       return { status: res.status, data };
     },
+    daily: () => worker.scheduled(null, { DB: d1 } as never),
     rows: (sql) => db.prepare(sql).all() as Array<Record<string, unknown>>,
   };
   return server;
