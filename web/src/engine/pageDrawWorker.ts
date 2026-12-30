@@ -5,6 +5,7 @@
  * frame, a tap or a page turn, and several workers draw pages side by side at once.
  * The finished picture goes back as an ImageBitmap, handed over without a copy.
  */
+import { drawsLargeScans, takeLargeScans } from './largeScans';
 import { isOneColor, isSmallForPicture } from './pictureCheck';
 import { computeFitCssWidth, readerPicture } from './pixelSize';
 
@@ -63,7 +64,7 @@ const running = new Map<number, { cancel(): void }>();
 class OffscreenCanvasFactory {
   create(width: number, height: number) {
     const canvas = new OffscreenCanvas(Math.max(1, width), Math.max(1, height));
-    return { canvas, context: canvas.getContext('2d', { willReadFrequently: true }) };
+    return { canvas, context: drawsLargeScans(canvas.getContext('2d', { willReadFrequently: true })) };
   }
   reset(pair: { canvas: OffscreenCanvas }, width: number, height: number) {
     pair.canvas.width = Math.max(1, width);
@@ -175,8 +176,9 @@ async function draw(req: number, docId: string, pageNumber: number, size: DrawSi
     const canvas = new OffscreenCanvas(width * shrink, height * shrink);
     // Drawn on the graphics chip, like a page canvas: scans are shrunk there, and the
     // finished picture stays there, ready for the screen with no copy.
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx = drawsLargeScans(canvas.getContext('2d', { alpha: false }));
     if (!ctx) throw new Error('Canvas 2D context unavailable');
+    takeLargeScans(page, pdfjs!.OPS);
     // For scans, which PDF.js shrinks on to the page.
     ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#ffffff';
@@ -247,7 +249,8 @@ async function isPageEmpty(docId: string, pageNumber: number): Promise<boolean> 
     const base = page.getViewport({ scale: 1 });
     const vp = page.getViewport({ scale: Math.min(400 / base.width, 2000 / base.height) });
     const canvas = new OffscreenCanvas(Math.max(1, Math.round(vp.width)), Math.max(1, Math.round(vp.height)));
-    const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })!;
+    const ctx = drawsLargeScans(canvas.getContext('2d', { alpha: false, willReadFrequently: true }))!;
+    takeLargeScans(page, pdfjs!.OPS);
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     await page.render({

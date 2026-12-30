@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ChevronLeft, FileUp, Loader2, Play, Plus, X } from 'lucide-react';
-import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
-import { openPdfPreview, renderPreviewPage } from '../../engine/pdfPreview';
+import { openPdfPreview, type PdfPreview } from '../../engine/pdfPreview';
 import type { ImslpFileItem } from '../../services/imslpClient';
 import { editionTitle } from './format';
 
@@ -30,7 +29,7 @@ export const ImportPreview: React.FC<ImportPreviewProps> = ({
   onImport,
   onPlay,
 }) => {
-  const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
+  const [doc, setDoc] = useState<PdfPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState(defaultTitle);
   const [composer, setComposer] = useState(defaultComposer);
@@ -46,7 +45,7 @@ export const ImportPreview: React.FC<ImportPreviewProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    let opened: PDFDocumentProxy | null = null;
+    let opened: PdfPreview | null = null;
     setDoc(null);
     setError(null);
     openPdfPreview(bytes)
@@ -200,7 +199,7 @@ export const ImportPreview: React.FC<ImportPreviewProps> = ({
 const TILE_PX = 420;
 
 const PageTile: React.FC<{
-  doc: PDFDocumentProxy;
+  doc: PdfPreview;
   pageNumber: number;
   enqueue: (job: () => Promise<void>) => Promise<void>;
   onOpen: () => void;
@@ -222,7 +221,7 @@ const PageTile: React.FC<{
         enqueue(async () => {
           const canvas = canvasRef.current;
           if (!canvas) return;
-          await renderPreviewPage(doc, pageNumber, canvas, TILE_PX);
+          await doc.draw(pageNumber, canvas, TILE_PX);
           setAspect(canvas.width / Math.max(1, canvas.height));
           setRendered(true);
         });
@@ -258,7 +257,7 @@ const PageTile: React.FC<{
 };
 
 const PageZoom: React.FC<{
-  doc: PDFDocumentProxy;
+  doc: PdfPreview;
   pageNumber: number;
   pageCount: number;
   onChange: (page: number) => void;
@@ -273,7 +272,7 @@ const PageZoom: React.FC<{
     const canvas = canvasRef.current;
     if (!canvas) return;
     const px = Math.min(2000, Math.round(1100 * (window.devicePixelRatio || 1)));
-    renderPreviewPage(doc, pageNumber, canvas, px)
+    doc.draw(pageNumber, canvas, px)
       .catch(() => undefined)
       .finally(() => {
         if (!cancelled) setLoading(false);

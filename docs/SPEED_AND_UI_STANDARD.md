@@ -55,7 +55,7 @@ These are the reasons for the numbers above. Don't undo one without measuring th
 **A picture can empty itself.** While an iPad is off or another app is in front, iPadOS can empty every picture and canvas Folio holds on the graphics chip. They keep their size, draw nothing, and nobody is told. Pages came back white, and stayed white after a restart, because the empty pictures had been saved. `engine/pictureCheck.ts` deals with it, and `web/e2e/returning.spec.ts` checks it.
 - Whatever keeps a picture or a canvas for longer than a moment registers it with `watchPictures()`. On every return all of them are looked at in one small read (about 2 ms; the first time 13 ms, or 46 ms at 4× slower CPU), and the empty ones are drawn again.
 - Never save a picture without knowing that something is on it. The worker that encodes it says so (`empty`). An empty one is kept only if the page itself, drawn afresh, has nothing on it.
-- A saved picture without the `checked` mark is from an older version. If its file is too small to hold music, look at it before showing it.
+- A saved picture whose `checked` mark isn't `PICTURE_CHECK` is from an older version. If its file is too small to hold music, look at it before showing it. If a version ever saves white pages again, raise the number: that is what heals the iPads that have them.
 - When a page's picture is dropped, also drop whatever says the page is done (`diskCheckedPages`), or it is never drawn again.
 
 **Show something now, sharpen later.**
@@ -137,6 +137,7 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 - **Zoomed in far, only what is on the screen is drawn** (`engine/pagePart.ts`). Past 10 megapixels for all pages up together, a page keeps its ordinary picture and ink, and the part on the screen, with a quarter of a screen around it, lies over them in the screen's own pixels (`SharpPart.tsx`, a second `InkLayers.tsx`, and the canvas under the pen). So notes and ink are sharp at any zoom, for no more memory. A new part starts from what is already drawn of it, never from blank, and never changes while the pen is down. While a pinch shrinks the page the part stays as it is, as the page is still laid out at its old size: all that comes into view would be hundreds of megapixels. Anything drawn on a page works in the page's own pixels, shifted to the part. `e2e/zoom.spec.ts` checks it.
 - **Memory has a limit.** An iPad closes a page that takes too much, and all of iPadOS may freeze first (it did: four scores held 1.7 GB of page pictures, and pinching out from 15× made 0.9 GB of canvases at once). `e2e/memory.spec.ts` counts it.
   - All open scores together keep at most 256 MB of page pictures (`PICTURE_BUDGET` in `engine/pdfRenderer.ts`; 512 MB where the browser says there is plenty). No more is drawn ahead than fits. A closed score keeps only the pages it opens on.
+  - No canvas over 16.8 megapixels (`CANVAS_PIXELS` in `engine/pagePart.ts`), wherever it is made: an iPad draws nothing on it and gives no error. PDF.js unpacks a scan whole on to one, so a page scanned at 1,200 dpi (154 megapixels) was white on every iPad and fine on a computer. `engine/largeScans.ts` averages such scans straight from memory, only the part shown, and black-and-white ones stored as masks too. `e2e/scans.spec.ts` checks it with canvases limited as on an iPad: use its `likeAnIPad` for anything that makes a canvas from a file.
   - A canvas gives its memory back as it leaves the page: use `hooks/useCanvas.ts`. Safari otherwise holds on to it for a while.
   - Nothing that paints (a canvas, a background, a shadow, a clip, a blend) is laid out larger than about a screen. Something that has to look larger is enlarged with a transform.
 - The pages can be enlarged until one is eight times its width when it has the screen to itself, however many are up (`maxZoomFor`). The further in, the finer the pen is followed and saved.
@@ -233,6 +234,7 @@ GitHub runs the same tests, and the Rust core's, on every push to `main`. If one
 | Rules and calculations; the friends, sharing and IMSLP server code | `src/**/*.test.ts`, `server/*.test.ts` |
 | Reading: turns, touch, ink, auto-scroll, full screen, start | `e2e/reader.spec.ts`, `layouts`, `zoom`, `returning` |
 | How much picture memory is held, zoomed in and over several scores | `e2e/memory.spec.ts` |
+| Scans too large for an iPad's canvas | `e2e/scans.spec.ts`, `src/engine/largeScans.test.ts` |
 | Undo, stamps, text, jump buttons, hiding marks, PDF export | `e2e/marks.spec.ts` |
 | Library: search, sort, details, favorites, selecting, deleting | `e2e/library.spec.ts` (tags, playlists and themes: `reader`) |
 | Backup, friends, sync, IMSLP, no network | `e2e/friends.spec.ts`, `sync`, `imslp`, `offline` |
@@ -285,4 +287,5 @@ Fix these when you are working nearby.
 - The memory limits were measured in Chrome, sized as a 13-inch iPad. Safari's own use on a real iPad hasn't been measured.
 - Pictures emptied while an iPad is off are only imitated in the tests (Chrome keeps its own). A real iPad left off for hours hasn't been tried.
 - After zooming in to 350% or more on one page, the notes take 0.2–0.3 s to get sharp (they show softer until then), 80 ms of it waiting for the fingers to rest. A move of more than a quarter of a screen in one go shows softer notes at the edge for a moment.
+- Scans too large for an iPad were tried in Chrome with canvases limited as on an iPad, not on one.
 - Apple Pencil, Safari and the feel on a real iPad can't be tested automatically. Check them by hand.

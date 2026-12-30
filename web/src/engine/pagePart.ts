@@ -36,7 +36,7 @@ const WHOLE_MAX_WIDTH = 3400;
 /** What a part may take with the room around it. */
 const PART_PIXELS = 9_000_000;
 /** The largest canvas an iPad can hold. */
-const CANVAS_PIXELS = 16_777_216;
+export const CANVAS_PIXELS = 16_777_216;
 /** Room drawn around what is on the screen, on each side, as a share of the screen. */
 const ROOM_AROUND = 0.25;
 

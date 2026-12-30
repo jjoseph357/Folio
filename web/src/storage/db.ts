@@ -26,10 +26,10 @@ export interface CachedPageRecord {
   blob: Blob;
   updatedAt: number;
   /**
-   * Its picture was looked at as it was saved. Without this it is from an older version, which
-   * could save a page as white (see engine/pictureCheck.ts).
+   * PICTURE_CHECK if its picture was looked at as it was saved. Anything else is from an older
+   * version, which could save a page as white (see engine/pictureCheck.ts).
    */
-  checked?: boolean;
+  checked?: number | boolean;
 }
 
 interface FolioDB extends DBSchema {
@@ -68,10 +68,10 @@ export interface CachedThumbRecord {
   blob: Blob;
   updatedAt: number;
   /**
-   * Its picture was looked at as it was saved. Without this it is from an older version, which
-   * could save a page as white (see engine/pictureCheck.ts).
+   * PICTURE_CHECK if its picture was looked at as it was saved. Anything else is from an older
+   * version, which could save a page as white (see engine/pictureCheck.ts).
    */
-  checked?: boolean;
+  checked?: number | boolean;
 }
 
 interface PageCacheDB extends DBSchema {

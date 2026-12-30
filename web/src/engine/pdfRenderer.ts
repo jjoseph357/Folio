@@ -28,6 +28,7 @@ import {
   checkPictures,
   findEmpty,
   isSmallForPicture,
+  PICTURE_CHECK,
   returnCount,
   watchPictures,
   type Picture,
@@ -171,7 +172,7 @@ async function inspectInWorkers(
       encodeInWorker(small, type, 0.88),
     ]);
     if ((full?.empty || thumb?.empty) && !(await isPageEmpty(doc, pageNumber))) throw new Error('Picture lost');
-    const about = { key: `${scoreId}:${pageNumber}`, scoreId, pageNumber, updatedAt: Date.now(), checked: true };
+    const about = { key: `${scoreId}:${pageNumber}`, scoreId, pageNumber, updatedAt: Date.now(), checked: PICTURE_CHECK };
     if (full) putCachedPageRecord({ ...about, width, height, aspectRatio, blob: full.blob }).catch(() => undefined);
     if (thumb) putThumbRecord({ ...about, pxWidth, blob: thumb.blob }).catch(() => undefined);
     return thumb && thumb.blob;
@@ -250,7 +251,7 @@ export async function inspectAndThumbnailPdf(
             aspectRatio: aspect1,
             blob: page1Blob,
             updatedAt: Date.now(),
-            checked: true,
+            checked: PICTURE_CHECK,
           }).catch(() => undefined);
         }
 
@@ -275,7 +276,7 @@ export async function inspectAndThumbnailPdf(
               pxWidth: tCanvas.width,
               blob: thumb1Blob,
               updatedAt: Date.now(),
-              checked: true,
+              checked: PICTURE_CHECK,
             }).catch(() => undefined);
           }
           tCanvas.width = 0;
@@ -315,7 +316,7 @@ export async function inspectAndThumbnailPdf(
               aspectRatio: aspect2,
               blob: page2Blob,
               updatedAt: Date.now(),
-              checked: true,
+              checked: PICTURE_CHECK,
             }).catch(() => undefined);
           }
           const t2 = document.createElement('canvas');
@@ -337,7 +338,7 @@ export async function inspectAndThumbnailPdf(
                 pxWidth: t2.width,
                 blob: thumb2Blob,
                 updatedAt: Date.now(),
-                checked: true,
+                checked: PICTURE_CHECK,
               }).catch(() => undefined);
             }
             t2.width = 0;
@@ -679,7 +680,7 @@ export class PdfRenderEngine {
         }
 
         // Saved white by an older version (see pictureCheck.ts): drawn and saved again.
-        const maybeEmpty = !rec.checked && isSmallForPicture(rec.blob.size, rec.width * rec.height);
+        const maybeEmpty = rec.checked !== PICTURE_CHECK && isSmallForPicture(rec.blob.size, rec.width * rec.height);
         if (this.destroyed || (maybeEmpty && (findEmpty([bitmap])?.has(bitmap) ?? true))) {
           this.disposeBitmap(bitmap);
           return null;
@@ -902,7 +903,7 @@ export class PdfRenderEngine {
     if (!this.scoreId || this.destroyed) return this.getCachedThumbnails();
     this.thumbsFromDisk ??= getScoreThumbnails(this.scoreId).then(async (records) => {
       for (const rec of records) {
-        const maybeEmpty = !rec.checked && isSmallForPicture(rec.blob.size, 1.3 * rec.pxWidth ** 2);
+        const maybeEmpty = rec.checked !== PICTURE_CHECK && isSmallForPicture(rec.blob.size, 1.3 * rec.pxWidth ** 2);
         if (maybeEmpty && (await isEmptyFile(rec.blob))) continue;
         if (this.destroyed) return;
         const existing = this.thumbCache.get(rec.pageNumber);
@@ -964,7 +965,7 @@ export class PdfRenderEngine {
               pxWidth,
               blob,
               updatedAt: Date.now(),
-              checked: true,
+              checked: PICTURE_CHECK,
             }).catch(() => undefined);
           }
         } else if (canvas) {
@@ -1490,7 +1491,7 @@ export class PdfRenderEngine {
       aspectRatio: rendered.aspectRatio,
       blob,
       updatedAt: Date.now(),
-      checked: true,
+      checked: PICTURE_CHECK,
     });
   }
 
@@ -1561,7 +1562,7 @@ export class PdfRenderEngine {
       pxWidth,
       blob,
       updatedAt: Date.now(),
-      checked: true,
+      checked: PICTURE_CHECK,
     }).catch(() => undefined);
   }
 

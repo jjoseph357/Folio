@@ -16,6 +16,13 @@ export interface PictureHolder {
 }
 
 /**
+ * Marks a saved picture as looked at. Raised when a version turns out to have saved white pages
+ * all the same (true: pages with scans too large for an iPad, see largeScans.ts), so that those
+ * are looked at again.
+ */
+export const PICTURE_CHECK = 2;
+
+/**
  * Whether a saved picture's file is so small for its size that nothing may be on it. All white
  * takes about 0.016 bytes a pixel as a JPEG (0.027 with full color), a page of music about 0.2.
  */

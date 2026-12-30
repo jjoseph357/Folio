@@ -1,5 +1,6 @@
 // Shared helpers for the reader tests: a generated score, a page that can't reach the
 // internet, and small readers of what is on screen and what is saved.
+import { deflateSync } from 'node:zlib';
 import { expect, type CDPSession, type Page } from '@playwright/test';
 import type { ScoreRecord } from '../src/types/score';
 
@@ -36,7 +37,11 @@ export function makeScorePdf(pages: number, empty: number[] = []): Buffer {
   }
   objects[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R >>`;
   objects[pagesObj - 1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] /Count ${pages} >>`;
+  return pdfFile(objects, catalog);
+}
 
+/** A PDF of these objects, numbered from 1. */
+function pdfFile(objects: string[], catalog: number): Buffer {
   let out = '%PDF-1.4\n';
   const offsets: number[] = [];
   objects.forEach((body, i) => {
@@ -48,6 +53,48 @@ export function makeScorePdf(pages: number, empty: number[] = []): Buffer {
   for (const o of offsets) out += `${String(o).padStart(10, '0')} 00000 n \n`;
   out += `trailer\n<< /Size ${objects.length + 1} /Root ${catalog} 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return Buffer.from(out, 'latin1');
+}
+
+/**
+ * A scanned score: each US Letter page one black-and-white picture, `width` pixels wide, with
+ * staves whose lines are `dpi / 100` pixels thick, and as many black squares as its number.
+ * As a `mask`, as scanners often store them, the black is painted in the page's color.
+ */
+export function makeScanPdf(pages: number, width: number, mask = false): Buffer {
+  const height = Math.round((width * 11) / 8.5);
+  const stride = (width + 7) >> 3;
+  const inch = width / 8.5;
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', ''];
+  const kids: number[] = [];
+  for (let n = 1; n <= pages; n++) {
+    // White; a mask paints where the bit is 0, so black is 0 in both.
+    const bits = Buffer.alloc(stride * height, 0xff);
+    const black = (x: number, y: number, w: number, h: number) => {
+      const from = Math.round((x * inch) / 8);
+      const to = Math.round(((x + w) * inch) / 8);
+      for (let row = Math.round(y * inch); row < Math.round((y + h) * inch); row++) {
+        bits.fill(0, row * stride + from, row * stride + to);
+      }
+    };
+    for (let i = 0; i < n; i++) black(1 + i * 0.6, 1, 0.4, 0.4);
+    for (let staff = 0; staff < 6; staff++) {
+      for (let line = 0; line < 5; line++) black(0.8, 2.5 + staff * 1.2 + line * 0.12, 6.9, 0.02);
+    }
+    const data = deflateSync(bits, { level: 1 }).toString('latin1');
+    const about = mask ? '/ImageMask true' : '/ColorSpace /DeviceGray';
+    objects.push(
+      `<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /BitsPerComponent 1 ${about} /Filter /FlateDecode /Length ${data.length} >>\nstream\n${data}\nendstream`,
+    );
+    const ops = 'q 0.2 0 0 rg 612 0 0 792 0 0 cm /Im Do Q';
+    objects.push(`<< /Length ${ops.length} >>\nstream\n${ops}\nendstream`);
+    kids.push(
+      objects.push(
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im ${objects.length - 1} 0 R >> >> /Contents ${objects.length} 0 R >>`,
+      ),
+    );
+  }
+  objects[1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] /Count ${pages} >>`;
+  return pdfFile(objects, 1);
 }
 
 /** Lets the page reach only the local test server: no Folio server, no IMSLP, nothing else. */
@@ -66,6 +113,11 @@ export async function blockOutside(page: Page): Promise<string[]> {
 
 /** Imports a generated score into an empty library and opens it in the reader. */
 export async function importAndOpen(page: Page, pages = 8, title = 'Test Etude', empty: number[] = []): Promise<void> {
+  await importFileAndOpen(page, makeScorePdf(pages, empty), title);
+}
+
+/** Imports this PDF into an empty library and opens it in the reader. */
+export async function importFileAndOpen(page: Page, buffer: Buffer, title = 'Test Etude'): Promise<void> {
   await page.goto('./');
   const dialog = page.getByRole('dialog', { name: 'Import Sheet Music' });
   // An empty library may open the Import window by itself.
@@ -74,7 +126,7 @@ export async function importAndOpen(page: Page, pages = 8, title = 'Test Etude',
   await dialog.locator('input[type=file]').setInputFiles({
     name: `${title}.pdf`,
     mimeType: 'application/pdf',
-    buffer: makeScorePdf(pages, empty),
+    buffer,
   });
   await dialog.getByRole('button', { name: 'Add to Library' }).click();
   await page.locator('[data-score-id]').first().waitFor({ timeout: 30_000 });

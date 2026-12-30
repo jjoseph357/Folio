@@ -2,7 +2,7 @@ import type { PDFPageProxy } from 'pdfjs-dist/types/src/display/api';
 import { getScorePdf } from '../storage/db';
 import { getCachedPdfBytes } from './enginePool';
 import { loadPdfjs } from './pdfjs';
-import { openPdfPreview } from './pdfPreview';
+import { openPdfHere } from './pdfPreview';
 
 /** What the score details show about the file itself. */
 export interface PdfFileInfo {
@@ -119,7 +119,8 @@ function tidyDpi(dpi: number): number {
 }
 
 async function readInfo(bytes: Uint8Array): Promise<PdfFileInfo> {
-  const doc = await openPdfPreview(bytes);
+  // Only what is on the pages is read, not drawn: a large scan needn't be put on a canvas.
+  const doc = await openPdfHere(bytes, { isOffscreenCanvasSupported: false });
   try {
     const first = await doc.getPage(1);
     const viewport = first.getViewport({ scale: 1 });
