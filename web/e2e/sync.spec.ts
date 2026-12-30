@@ -82,3 +82,41 @@ test('scores, marks and deletions go from one device to the other', async ({ pag
   await expect.poll(async () => (await cardTitles(phone)).sort()).toEqual(['Etude', 'Nocturne']);
   await context.close();
 });
+
+test('a score with an empty PDF on this device gets it back from the cloud', async ({ page }) => {
+  await signIn(page, new FakeDropbox());
+  await importScores(page, { Nocturne: 2 });
+  await sync(page, 'Turn On Sync');
+  /** The size of the one PDF kept on the device; with `empty`, leaves it empty first. */
+  const pdfSize = (empty: boolean) =>
+    page.evaluate(
+      (empty) =>
+        new Promise<number>((resolve, reject) => {
+          const req = indexedDB.open('folio-sheet-music-v1');
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const db = req.result;
+            const tx = db.transaction('pdfs', 'readwrite');
+            const store = tx.objectStore('pdfs');
+            let size = -1;
+            store.openCursor().onsuccess = (e) => {
+              const cursor = (e.target as IDBRequest<IDBCursorWithValue | null>).result;
+              if (!cursor) return;
+              if (empty) cursor.update(new ArrayBuffer(0));
+              size = empty ? 0 : (cursor.value as ArrayBuffer).byteLength;
+            };
+            tx.oncomplete = () => {
+              db.close();
+              resolve(size);
+            };
+          };
+        }),
+      empty,
+    );
+  const before = await pdfSize(false);
+  expect(before).toBeGreaterThan(0);
+  await pdfSize(true);
+  await page.reload();
+  await page.locator('article', { hasText: 'Nocturne' }).click();
+  await expect.poll(() => pdfSize(false), { timeout: 20_000 }).toBe(before);
+});

@@ -44,6 +44,14 @@ export interface LocalStore {
   hash?(score: ScoreRecord): string;
 }
 
+/** A PDF in the sync folder. */
+export interface CloudPdf {
+  /** When it was written (ms). */
+  at: number;
+  /** Bytes; 0 for one whose upload was cut off. */
+  size: number;
+}
+
 /** The sync folder in the cloud. */
 export interface SyncTransport {
   readManifest(): Promise<{ manifest: SyncManifest; rev: string } | null>;
@@ -57,8 +65,8 @@ export interface SyncTransport {
   readScore(id: string): Promise<ScoreFile | null>;
   writeScore(id: string, file: ScoreFile): Promise<void>;
   deleteScore(id: string): Promise<void>;
-  /** PDFs in the folder: file name → when it was written (ms). */
-  listPdfs(): Promise<Map<string, number>>;
+  /** PDFs in the folder, by file name. */
+  listPdfs(): Promise<Map<string, CloudPdf>>;
   readPdf(pdfHash: string): Promise<Uint8Array | null>;
   writePdf(pdfHash: string, bytes: Uint8Array): Promise<void>;
   deletePdf(fileName: string): Promise<void>;
@@ -124,6 +132,8 @@ export interface SyncOptions {
    * since. If the cloud is still at it, there is nothing to do.
    */
   quickCheckRev?: string;
+  /** Scores whose PDF on this device is empty: it is fetched again. */
+  fetchPdfs?: ReadonlySet<string>;
   /** Waited for before each score, so a sync doesn't stutter what is being scrolled. */
   pause?: () => Promise<void>;
 }
@@ -379,7 +389,13 @@ export async function runSync(
       (m.action === 'push' || m.action === 'merge') &&
       !pdfsNamed.has(byId.get(m.id)?.pdfHash ?? ''),
   );
-  const pdfs = needsPdfList || gcDue ? await transport.listPdfs() : new Map<string, number>();
+  const pdfs = needsPdfList || gcDue ? await transport.listPdfs() : new Map<string, CloudPdf>();
+  /** The PDF from the cloud. An empty one is an upload that was cut off: never kept. */
+  const fetchPdf = async (pdfHash: string | undefined): Promise<Uint8Array> => {
+    const pdf = pdfHash ? await transport.readPdf(pdfHash) : null;
+    if (!pdf || pdf.length === 0) throw new Error('PDF missing in the cloud');
+    return pdf;
+  };
 
   // Receiving before sending, so a library spread over several devices fills in fast.
   moves.sort((a, b) => rank(a.action) - rank(b.action));
@@ -400,15 +416,15 @@ export async function runSync(
     const pdfHash = doc.pdfHash;
     if (!pdfHash) throw new Error('PDF missing');
     const name = pdfFileName(pdfHash);
-    if (!pdfsNamed.has(pdfHash) && !pdfs.has(name)) {
+    if (!pdfsNamed.has(pdfHash) && !pdfs.get(name)?.size) {
       // Two scores can share a PDF: send it once.
       let up = uploading.get(name);
       if (!up) {
         up = (async () => {
           const bytes = await store.getPdf(id);
-          if (!bytes) throw new Error('PDF missing');
+          if (!bytes || bytes.length === 0) throw new Error('PDF missing');
           await transport.writePdf(pdfHash, bytes);
-          pdfs.set(name, now());
+          pdfs.set(name, { at: now(), size: bytes.length });
         })();
         uploading.set(name, up);
         up.catch(() => uploading.delete(name));
@@ -444,12 +460,7 @@ export async function runSync(
       const pdfChanged = merged.pdfHash !== s.pdfHash;
       const thumb = pdfChanged ? (file.thumb ?? null) : await store.getThumb(id);
       if (h !== L.h) {
-        let pdf: Uint8Array | null = null;
-        if (pdfChanged) {
-          if (!merged.pdfHash) throw new Error('PDF missing in the cloud');
-          pdf = await transport.readPdf(merged.pdfHash);
-          if (!pdf) throw new Error('PDF missing in the cloud');
-        }
+        const pdf = pdfChanged ? await fetchPdf(merged.pdfHash) : null;
         await store.saveScore(
           {
             ...merged,
@@ -479,12 +490,8 @@ export async function runSync(
         updatedAt: file.t,
         thumbnailDataUrl: file.thumb ?? undefined,
       };
-      let pdf: Uint8Array | null = null;
-      if (!existing || existing.pdfHash !== file.doc.pdfHash) {
-        if (!file.doc.pdfHash) throw new Error('PDF missing in the cloud');
-        pdf = await transport.readPdf(file.doc.pdfHash);
-        if (!pdf) throw new Error('PDF missing in the cloud');
-      }
+      const pdf =
+        !existing || existing.pdfHash !== file.doc.pdfHash ? await fetchPdf(file.doc.pdfHash) : null;
       await store.saveScore(record, pdf);
       setScoreBase(id, R.h, { ...file.doc, id });
       result.received++;
@@ -542,6 +549,32 @@ export async function runSync(
     });
   }
 
+  // ── PDFs left empty: here by an older version that received one, or in the cloud by an
+  // upload that was cut off after the list of scores named it. ──
+  const emptyInCloud = new Set([...pdfsNamed].filter((h) => pdfs.get(pdfFileName(h))?.size === 0));
+  const mend = !opts.signal?.aborted && (emptyInCloud.size > 0 || (opts.fetchPdfs?.size ?? 0) > 0);
+  for (const s of mend ? await store.listScores() : []) {
+    const wanted = opts.fetchPdfs?.has(s.id) === true;
+    if (!s.pdfHash || (!wanted && !emptyInCloud.has(s.pdfHash))) continue;
+    await opts.pause?.();
+    if (opts.signal?.aborted) break;
+    try {
+      const here = await store.getPdf(s.id);
+      if (!here || here.length === 0) {
+        if (!wanted) continue;
+        const pdf = await fetchPdf(s.pdfHash);
+        await store.saveScore({ ...s, thumbnailDataUrl: (await store.getThumb(s.id)) ?? undefined }, pdf);
+        result.changedHere = true;
+      } else if (emptyInCloud.has(s.pdfHash)) {
+        await transport.writePdf(s.pdfHash, here);
+        emptyInCloud.delete(s.pdfHash);
+      }
+    } catch (err) {
+      if (err instanceof SyncAuthError) throw err;
+      result.failed++;
+    }
+  }
+
   // ── PDFs no score uses any more. Only old ones: another device may have just sent a PDF
   // and not yet written the manifest that names it. ──
   if (gcDue && !opts.signal?.aborted) {
@@ -551,8 +584,8 @@ export async function runSync(
         .map((e) => pdfFileName(e.pdf!)),
     );
     const cutoff = now() - opts.pdfCleanupAgeMs!;
-    for (const [name, at] of pdfs) {
-      if (used.has(name) || at > cutoff) continue;
+    for (const [name, pdf] of pdfs) {
+      if (used.has(name) || pdf.at > cutoff) continue;
       try {
         await transport.deletePdf(name);
       } catch (err) {

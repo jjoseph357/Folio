@@ -16,6 +16,7 @@ import {
   listPlaylists,
   listScores,
   loadThumbnail,
+  onEmptyPdf,
   onLocalLibraryChange,
   saveScoreWithPdf,
   savePlaylist,
@@ -254,6 +255,8 @@ class LibrarySync {
   private interval: ReturnType<typeof setInterval> | null = null;
   private lastCheckAt = 0;
   private stopListening: (() => void) | null = null;
+  /** Scores found with an empty PDF on this device: the next sync fetches it again. */
+  private emptyPdfs = new Set<string>();
 
   constructor() {
     const config = readConfig();
@@ -279,11 +282,20 @@ class LibrarySync {
     this.onLibraryChanged = onLibraryChanged;
     if (!this.started) {
       this.started = true;
-      this.stopListening = onLocalLibraryChange((change) => {
+      const stopChanges = onLocalLibraryChange((change) => {
         if (!readConfig()) return;
         addDirty({ s: change.scoreIds ?? [], p: change.playlists === true });
         this.schedule(EDIT_DELAY_MS, 'edit');
       });
+      const stopEmpty = onEmptyPdf((id) => {
+        if (this.emptyPdfs.has(id) || !readConfig()) return;
+        this.emptyPdfs.add(id);
+        void this.request('manual');
+      });
+      this.stopListening = () => {
+        stopChanges();
+        stopEmpty();
+      };
       document.addEventListener('visibilitychange', this.onVisibility);
       window.addEventListener('online', this.onOnline);
       window.addEventListener('folio-cloud-signin', this.onSignIn);
@@ -472,6 +484,7 @@ class LibrarySync {
         shownPhase = latest.phase;
         this.set({ state: 'syncing', provider, progress: latest, lastSyncAt: config.lastSyncAt ?? null });
       };
+      const fetchPdfs = new Set(this.emptyPdfs);
       result = await runSync(
         syncTransportFor(provider, { signal: abort.signal }),
         deviceLibrary,
@@ -479,7 +492,8 @@ class LibrarySync {
         {
           signal: abort.signal,
           pdfCleanupAgeMs: gcDue ? GC_AGE_MS : undefined,
-          quickCheckRev,
+          quickCheckRev: fetchPdfs.size > 0 ? undefined : quickCheckRev,
+          fetchPdfs,
           pause: () => whenCalm(300, 5000),
           onProgress: (progress) => {
             // The quick check stays quiet: nothing on screen changes for it.
@@ -495,6 +509,7 @@ class LibrarySync {
           },
         },
       );
+      if (result.failed === 0) for (const id of fetchPdfs) this.emptyPdfs.delete(id);
       if (this.abort !== abort || readConfig()?.provider !== provider) return;
       const now = Date.now();
       writeConfig({

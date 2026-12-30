@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   cachedScoreHash,
   forgetScoreHash,
@@ -66,7 +66,7 @@ class MemoryCloud implements SyncTransport {
   }
   async listPdfs() {
     this.check();
-    return new Map([...this.pdfs].map(([k, v]) => [k, v.at]));
+    return new Map([...this.pdfs].map(([k, v]) => [k, { at: v.at, size: v.bytes.length }]));
   }
   async readPdf(hash: string) {
     this.check();
@@ -631,5 +631,50 @@ describe('runSync between two devices', () => {
     expect(await pc.sync(cloud)).toMatchObject({ sent: 0, received: 0 });
     expect(performance.now() - again).toBeLessThan(500);
     expect(performance.now() - t0).toBeLessThan(5000);
+  });
+});
+
+// ── PDFs left empty by an upload that was cut off ─────────────────────────────
+
+describe('empty PDFs in the cloud', () => {
+  async function emptied() {
+    const cloud = new MemoryCloud();
+    const ipad = new Device();
+    ipad.add('a', 'Berceuse', [1, 2, 3]);
+    await ipad.sync(cloud);
+    const name = [...cloud.pdfs.keys()][0];
+    cloud.pdfs.set(name, { bytes: new Uint8Array(), at: cloud.clock });
+    return { cloud, ipad, name };
+  }
+
+  it('one is never received: the score waits until its PDF is there', async () => {
+    const { cloud, name } = await emptied();
+    const laptop = new Device();
+    expect(await laptop.sync(cloud)).toMatchObject({ received: 0, failed: 1 });
+    expect(laptop.titles()).toEqual([]);
+    cloud.pdfs.set(name, { bytes: new Uint8Array([1, 2, 3]), at: cloud.clock });
+    expect(await laptop.sync(cloud)).toMatchObject({ received: 1, failed: 0 });
+    expect(laptop.pdfBytes.get('a')).toEqual(new Uint8Array([1, 2, 3]));
+  });
+
+  it('the daily look at the folder sends its content again', async () => {
+    const { cloud, ipad, name } = await emptied();
+    await ipad.sync(cloud, { pdfCleanupAgeMs: 1000 });
+    expect(cloud.pdfs.get(name)?.bytes).toEqual(new Uint8Array([1, 2, 3]));
+  });
+
+  it('a device whose own copy is empty sends nothing, and fetches it when asked', async () => {
+    const { cloud, ipad, name } = await emptied();
+    const laptop = new Device();
+    laptop.scores = structuredClone(ipad.scores);
+    laptop.base = structuredClone(ipad.base);
+    laptop.pdfBytes.set('a', new Uint8Array());
+    const put = vi.spyOn(cloud, 'writePdf');
+    expect(await laptop.sync(cloud, { pdfCleanupAgeMs: 1000, fetchPdfs: new Set(['a']) })).toMatchObject({ failed: 1 });
+    expect(put).not.toHaveBeenCalled();
+    await ipad.sync(cloud, { pdfCleanupAgeMs: 1000 });
+    expect(cloud.pdfs.get(name)?.bytes).toHaveLength(3);
+    expect(await laptop.sync(cloud, { fetchPdfs: new Set(['a']) })).toMatchObject({ failed: 0, changedHere: true });
+    expect(laptop.pdfBytes.get('a')).toEqual(new Uint8Array([1, 2, 3]));
   });
 });

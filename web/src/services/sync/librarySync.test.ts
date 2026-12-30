@@ -11,6 +11,7 @@ const mem = vi.hoisted(() => ({
   pdfs: new Map<string, Uint8Array>(),
   playlists: new Map<string, PlaylistRecord>(),
   listeners: new Set<(c: { scoreIds?: string[]; playlists?: boolean }) => void>(),
+  emptyPdf: new Set<(id: string) => void>(),
   listed: 0,
 }));
 
@@ -28,7 +29,16 @@ vi.mock('../../storage/db', () => {
       return [...mem.scores.values()].map((s) => structuredClone(s));
     },
     getScore: async (id: string) => structuredClone(mem.scores.get(id)),
-    getScorePdf: async (id: string) => mem.pdfs.get(id)?.slice() ?? null,
+    getScorePdf: async (id: string) => {
+      const pdf = mem.pdfs.get(id)?.slice() ?? null;
+      if (pdf?.length !== 0) return pdf;
+      for (const fn of mem.emptyPdf) fn(id);
+      return null;
+    },
+    onEmptyPdf: (fn: (id: string) => void) => {
+      mem.emptyPdf.add(fn);
+      return () => mem.emptyPdf.delete(fn);
+    },
     loadThumbnail: async () => null,
     saveScoreWithPdf: async (s: ScoreRecord, pdf: Uint8Array, o?: { fromSync?: boolean }) => {
       put(s, o?.fromSync);
@@ -112,6 +122,7 @@ beforeEach(() => {
   mem.pdfs.clear();
   mem.playlists.clear();
   mem.listeners.clear();
+  mem.emptyPdf.clear();
   mem.listed = 0;
   docListeners.clear();
   page.visibilityState = 'visible';
@@ -204,6 +215,20 @@ describe('library sync controller', () => {
     await settle(sync);
     expect(dbx.requests).toContain('POST /2/files/upload');
     expect(dbx.requests).not.toContain('POST /2/files/get_metadata');
+    sync.dispose();
+  });
+
+  it('a score whose PDF is empty on this device gets it from the cloud', async () => {
+    const sync = await openApp();
+    sync.enable('dropbox');
+    await settle(sync);
+    mem.pdfs.set('a', new Uint8Array());
+    const { getScorePdf } = await import('../../storage/db');
+    expect(await getScorePdf('a')).toBeNull(); // as opening the score does
+    await vi.advanceTimersByTimeAsync(100);
+    await settle(sync);
+    expect(mem.pdfs.get('a')).toEqual(new Uint8Array([1, 2]));
+    expect(sync.getState()).toMatchObject({ state: 'idle', failed: 0 });
     sync.dispose();
   });
 

@@ -526,7 +526,20 @@ export async function getScore(id: string): Promise<ScoreRecord | undefined> {
 export async function getScorePdf(id: string): Promise<Uint8Array | null> {
   const db = await getDb();
   const buf = await db.get('pdfs', id);
+  if (buf && buf.byteLength === 0) {
+    // Received from a sync whose upload had been cut off (older versions kept those).
+    for (const fn of emptyPdfListeners) fn(id);
+    return null;
+  }
   return buf ? new Uint8Array(buf) : null;
+}
+
+const emptyPdfListeners = new Set<(id: string) => void>();
+
+/** Calls `fn` when a score's PDF turns out to be empty on this device. Returns a function to stop. */
+export function onEmptyPdf(fn: (id: string) => void): () => void {
+  emptyPdfListeners.add(fn);
+  return () => emptyPdfListeners.delete(fn);
 }
 
 // ── Changes, for sync ───────────────────────────────────────────────────────────

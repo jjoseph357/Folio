@@ -16,7 +16,7 @@ import {
   type ScoreFile,
   type SyncManifest,
 } from './syncCore';
-import { SyncAuthError, SyncConflictError, type SyncTransport } from './syncEngine';
+import { SyncAuthError, SyncConflictError, type CloudPdf, type SyncTransport } from './syncEngine';
 
 type Fetch = typeof fetch;
 
@@ -202,7 +202,7 @@ export function dropboxTransport(opts: { fetch?: Fetch; signal?: AbortSignal } =
       await remove(`${DBX_ROOT}/scores/${scoreFileName(id)}`);
     },
     async listPdfs() {
-      const out = new Map<string, number>();
+      const out = new Map<string, CloudPdf>();
       let res = await authed(`${DBX_API}/list_folder`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -216,13 +216,16 @@ export function dropboxTransport(opts: { fetch?: Fetch; signal?: AbortSignal } =
         }
         if (!res.ok) throw await failure(res, 'Dropbox list');
         const data = (await res.json()) as {
-          entries: Array<{ '.tag': string; name: string; server_modified?: string }>;
+          entries: Array<{ '.tag': string; name: string; size?: number; server_modified?: string }>;
           cursor: string;
           has_more: boolean;
         };
         for (const e of data.entries) {
           if (e['.tag'] !== 'file') continue;
-          out.set(e.name, e.server_modified ? Date.parse(e.server_modified) : 0);
+          out.set(e.name, {
+            at: e.server_modified ? Date.parse(e.server_modified) : 0,
+            size: e.size ?? 0,
+          });
         }
         if (!data.has_more) return out;
         res = await authed(`${DBX_API}/list_folder/continue`, {
@@ -258,9 +261,20 @@ interface DriveFile {
   name: string;
   modifiedTime?: string;
   version?: string;
+  /** Bytes, as text. */
+  size?: string;
   trashed?: boolean;
   parents?: string[];
 }
+
+const FILE_FIELDS = 'id,name,modifiedTime,version,size';
+
+/**
+ * Drive makes a file first and takes its content after, so an upload that is cut off leaves
+ * an empty one. Sync never writes an empty file itself: one counts as not sent yet, and the
+ * next upload fills it.
+ */
+const isEmptyFile = (f: DriveFile): boolean => !(Number(f.size) > 0);
 
 // Where the manifest was last seen, so a quick check asks Drive about one file instead of
 // looking for the folder and listing it.
@@ -301,7 +315,7 @@ export function googleDriveTransport(
     do {
       const url =
         `${DRIVE}?q=${encodeURIComponent(q)}&spaces=drive&pageSize=1000` +
-        `&fields=${encodeURIComponent('nextPageToken,files(id,name,modifiedTime,version)')}` +
+        `&fields=${encodeURIComponent(`nextPageToken,files(${FILE_FIELDS})`)}` +
         extra +
         (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '');
       const res = await authed(url);
@@ -341,8 +355,11 @@ export function googleDriveTransport(
       const folder = await getFolder();
       const files = await listAll(`'${folder}' in parents and trashed = false`, '&orderBy=createdTime');
       const map = new Map<string, DriveFile>();
-      // Same name twice (two devices wrote at once): the first one made wins.
-      for (const f of files) if (!map.has(f.name)) map.set(f.name, f);
+      // Same name twice (two devices wrote at once): the first one made that has content wins.
+      for (const f of files) {
+        const had = map.get(f.name);
+        if (!had || (isEmptyFile(had) && !isEmptyFile(f))) map.set(f.name, f);
+      }
       return map;
     })();
     index.catch(() => {
@@ -352,7 +369,7 @@ export function googleDriveTransport(
   }
 
   async function meta(id: string): Promise<DriveFile | null> {
-    const res = await authed(`${DRIVE}/${encodeURIComponent(id)}?fields=id,name,modifiedTime,version`);
+    const res = await authed(`${DRIVE}/${encodeURIComponent(id)}?fields=${FILE_FIELDS}`);
     if (res.status === 404) return null;
     if (!res.ok) throw await failure(res, 'Google Drive file');
     return (await res.json()) as DriveFile;
@@ -380,7 +397,7 @@ export function googleDriveTransport(
     const idx = await getIndex();
     let file = idx.get(name);
     if (!file) {
-      const res = await authed(`${DRIVE}?fields=id,name,modifiedTime,version`, {
+      const res = await authed(`${DRIVE}?fields=${FILE_FIELDS}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, parents: [await getFolder()] }),
@@ -390,7 +407,7 @@ export function googleDriveTransport(
       idx.set(name, file);
     }
     const res = await authed(
-      `${DRIVE_UPLOAD}/${encodeURIComponent(file.id)}?uploadType=media&fields=id,name,modifiedTime,version`,
+      `${DRIVE_UPLOAD}/${encodeURIComponent(file.id)}?uploadType=media&fields=${FILE_FIELDS}`,
       { method: 'PATCH', headers: { 'Content-Type': body.type }, body },
     );
     if (!res.ok) throw await failure(res, 'Google Drive upload');
@@ -430,7 +447,8 @@ export function googleDriveTransport(
       if (!current) return null;
       rememberManifest(file.id, await getFolder());
       const got = await readBytes(MANIFEST_FILE);
-      if (!got) return null;
+      // Empty: its first upload was cut off, so there is no list yet.
+      if (!got || got.bytes.length === 0) return null;
       return {
         manifest: parseManifest(JSON.parse(new TextDecoder().decode(got.bytes))),
         rev: current.version ?? '',
@@ -442,7 +460,8 @@ export function googleDriveTransport(
       if (prevRev === null) {
         // Must not exist yet: look again in case another device just made it.
         index = null;
-        if ((await getIndex()).has(MANIFEST_FILE)) throw new SyncConflictError();
+        const there = (await getIndex()).get(MANIFEST_FILE);
+        if (there && !isEmptyFile(there)) throw new SyncConflictError();
       } else {
         // Drive has no conditional write, so check the version just before writing.
         // The window is a fraction of a second, and a lost update is pushed again next time.
@@ -464,9 +483,13 @@ export function googleDriveTransport(
       await removeByName(scoreFileName(id));
     },
     async listPdfs() {
-      const out = new Map<string, number>();
+      const out = new Map<string, CloudPdf>();
       for (const [name, f] of await getIndex()) {
-        if (name.startsWith('pdf-')) out.set(name, f.modifiedTime ? Date.parse(f.modifiedTime) : 0);
+        if (!name.startsWith('pdf-')) continue;
+        out.set(name, {
+          at: f.modifiedTime ? Date.parse(f.modifiedTime) : 0,
+          size: isEmptyFile(f) ? 0 : Number(f.size),
+        });
       }
       return out;
     },

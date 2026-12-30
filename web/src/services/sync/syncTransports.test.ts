@@ -247,6 +247,43 @@ describe('Google Drive transport', () => {
     expect(await fresh.readPdf('fp:4')).toEqual(new Uint8Array([4]));
   });
 
+  it('a PDF whose upload was cut off is sent again, and never saved as a blank score', async () => {
+    const ipad = new Device();
+    ipad.add('a', 'Berceuse', [1, 2, 3]);
+    drive.dropUpload = (name) => name.startsWith('pdf-');
+    expect(await runSync(googleDriveTransport(), ipad, ipad.baseIo)).toMatchObject({ sent: 0, failed: 1 });
+    drive.dropUpload = null;
+    expect(await runSync(googleDriveTransport(), ipad, ipad.baseIo)).toMatchObject({ sent: 1, failed: 0 });
+    const laptop = new Device();
+    await runSync(googleDriveTransport(), laptop, laptop.baseIo);
+    expect(laptop.pdfBytes.get('a')).toEqual(new Uint8Array([1, 2, 3]));
+    // Into the file that was left empty, not a second one beside it.
+    expect(drive.names().filter((n) => n.startsWith('pdf-'))).toHaveLength(1);
+  });
+
+  it('sync goes on after the very first list of scores was cut off', async () => {
+    const ipad = new Device();
+    ipad.add('a', 'Berceuse', [1, 2, 3]);
+    ipad.tags.push('Romantic');
+    drive.dropUpload = (name) => name === 'manifest.json';
+    await expect(runSync(googleDriveTransport(), ipad, ipad.baseIo)).rejects.toThrow();
+    drive.dropUpload = null;
+    expect(await runSync(googleDriveTransport(), ipad, ipad.baseIo)).toMatchObject({ sent: 1, failed: 0 });
+    const laptop = new Device();
+    await runSync(googleDriveTransport(), laptop, laptop.baseIo);
+    expect(laptop.titles()).toEqual(['Berceuse']);
+    expect(laptop.tags).toEqual(['Romantic']);
+    expect(drive.names().filter((n) => n === 'manifest.json')).toHaveLength(1);
+  });
+
+  it('a file with content is used before an empty one of the same name', async () => {
+    const t = googleDriveTransport();
+    await t.writePdf('fp:1', new Uint8Array([1]));
+    const full = [...drive.files.values()].find((f) => f.name.startsWith('pdf-'))!;
+    drive.files.set('older', { ...full, id: 'older', bytes: new Uint8Array(), createdTime: 0 });
+    expect(await googleDriveTransport().readPdf('fp:1')).toEqual(new Uint8Array([1]));
+  });
+
   it('finds a file another device wrote after this run read the folder', async () => {
     const reader = googleDriveTransport();
     expect(await reader.readScore('x')).toBeNull(); // reads the folder

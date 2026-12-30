@@ -208,6 +208,7 @@ export class FakeDropbox {
           entries: page.map((f) => ({
             '.tag': 'file',
             name: f.path.split('/').pop(),
+            size: f.bytes.length,
             server_modified: new Date(f.modified).toISOString(),
           })),
           cursor: JSON.stringify([folder, start + size]),
@@ -242,6 +243,8 @@ export class FakeDrive {
   requests: string[] = [];
   pageSize = 1000;
   clock = Date.UTC(2026, 0, 1);
+  /** The connection drops while the content of these files is on its way. */
+  dropUpload: ((name: string) => boolean) | null = null;
   private idN = 0;
 
   handle(req: FakeRequest): FakeResponse | null {
@@ -288,6 +291,7 @@ export class FakeDrive {
       return json(200, this.meta(f));
     }
     if (req.method === 'PATCH' && upload) {
+      if (this.dropUpload?.(f.name)) return null;
       f.bytes = req.body ?? new Uint8Array();
       f.version += 1;
       f.modifiedTime = this.clock;
@@ -307,6 +311,7 @@ export class FakeDrive {
       mimeType: f.mimeType,
       parents: f.parents,
       version: String(f.version),
+      ...(f.mimeType.includes('google-apps') ? {} : { size: String(f.bytes.length) }),
       modifiedTime: new Date(f.modifiedTime).toISOString(),
     };
   }
