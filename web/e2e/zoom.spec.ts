@@ -20,8 +20,8 @@ const MIDDLE: [number, number] = [410, 520];
 const zoomNow = (page: Page) =>
   page.evaluate(() => parseInt(document.querySelector('[aria-label="Reset Zoom"]')!.textContent!, 10));
 
-/** Two fingers moving apart about a point, until the pages are `times` larger. */
-async function pinch(cdp: CDPSession, [x, y]: [number, number], times: number): Promise<void> {
+/** Two fingers moving apart about a point, until the pages are `times` larger. They rest there before they lift, or not. */
+async function pinch(cdp: CDPSession, [x, y]: [number, number], times: number, rest = true): Promise<void> {
   const from = 40;
   const at = (d: number) => [
     { x: x - d, y, radiusX: 6, radiusY: 6, force: 0.5, id: 1 },
@@ -32,7 +32,7 @@ async function pinch(cdp: CDPSession, [x, y]: [number, number], times: number): 
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(from * times ** (i / 20)) });
   }
   // The pages follow the fingers smoothly: resting lets them catch up.
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; rest && i < 20; i++) {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(from * times + (i % 2)) });
   }
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
@@ -137,14 +137,15 @@ test('pages are read while the fingers still pinch, and drawn the moment they li
   await page.waitForTimeout(1500);
   const cdp = await page.context().newCDPSession(page);
 
-  await pinch(cdp, MIDDLE, 5);
+  // The fingers never rest: where they do for a moment, the pages are drawn before they lift.
+  await pinch(cdp, MIDDLE, 7, false);
   const first = await asked();
   const readBy = new Map(first.filter((m) => m.t === 'prepare' && !m.lifted).map((m) => [m.page, m.worker]));
   expect([...readBy.keys()].sort()).toEqual([1, 2]);
   // Each by a worker of its own, which then draws that page, in and out again.
   expect(new Set(readBy.values()).size).toBe(Math.min(2, await page.evaluate(() => Math.max(1, navigator.hardwareConcurrency - 1))));
   for (const times of [1, 0.6, 1.5]) {
-    if (times !== 1) await pinch(cdp, MIDDLE, times);
+    if (times !== 1) await pinch(cdp, MIDDLE, times, false);
     const draws = (await asked()).filter((m) => m.size === 'part');
     expect(draws.some((m) => m.lifted), `a part drawn as the fingers lift (× ${times})`).toBe(true);
     for (const m of draws) expect(m.worker).toBe(readBy.get(m.page));
