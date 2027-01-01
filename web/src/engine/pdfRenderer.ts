@@ -14,6 +14,7 @@ import {
   isPageEmpty,
   maxDrawWorkers,
   openInWorkers,
+  prepareInWorkers,
   pageDrawingInWorkers,
   replaceDrawWorkers,
   warmDrawWorkers,
@@ -1727,6 +1728,14 @@ export class PdfRenderEngine {
   /** Whether parts of zoomed pages can be drawn: only the drawing workers do that. */
   get drawsParts(): boolean {
     return pageDrawingInWorkers() && !this.doc;
+  }
+
+  /**
+   * These pages are about to be zoomed: the workers read them while the fingers still move, so
+   * that only painting them is left when they lift.
+   */
+  prepareZoom(pages: number[]): void {
+    if (this.drawsParts && this.hasDocument() && !this.destroyed) prepareInWorkers(this.docKey, pages);
   }
 
   /** The finest picture of a page in memory, to stand in while a part of it is drawn. */

@@ -109,6 +109,50 @@ const inkAt = (page: Page, [x, y]: [number, number]) =>
     [x, y],
   );
 
+test('pages are read while the fingers still pinch, and drawn the moment they lift', async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as { asked: Array<{ t: string; page: number; size?: string; worker: number; lifted: boolean }> };
+    w.asked = [];
+    let lifted = false;
+    const ids = new Map<Worker, number>();
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, msg: { t?: string; page: number; size?: { kind: string } }, ...rest: never[]) {
+      if (!ids.has(this)) ids.set(this, ids.size);
+      if (msg?.t === 'draw' || msg?.t === 'prepare') {
+        w.asked.push({ t: msg.t, page: msg.page, size: msg.size?.kind, worker: ids.get(this)!, lifted });
+      }
+      return post.call(this, msg, ...rest);
+    } as typeof post;
+    window.addEventListener('pointerdown', (e) => e.isPrimary && (w.asked = []), true);
+    // Only what is asked for before the next task counts: nothing may wait for a timer.
+    window.addEventListener('pointerup', () => {
+      lifted = true;
+      setTimeout(() => (lifted = false), 0);
+    }, true);
+  });
+  const asked = () => page.evaluate(() => (window as unknown as { asked: Array<{ t: string; page: number; size?: string; worker: number; lifted: boolean }> }).asked);
+  await importAndOpen(page, 4);
+  await setLayout(page, 2);
+  await expectPages(page, [1, 2]);
+  await page.waitForTimeout(1500);
+  const cdp = await page.context().newCDPSession(page);
+
+  await pinch(cdp, MIDDLE, 5);
+  const first = await asked();
+  const readBy = new Map(first.filter((m) => m.t === 'prepare' && !m.lifted).map((m) => [m.page, m.worker]));
+  expect([...readBy.keys()].sort()).toEqual([1, 2]);
+  // Each by a worker of its own, which then draws that page, in and out again.
+  expect(new Set(readBy.values()).size).toBe(Math.min(2, await page.evaluate(() => Math.max(1, navigator.hardwareConcurrency - 1))));
+  for (const times of [1, 0.6, 1.5]) {
+    if (times !== 1) await pinch(cdp, MIDDLE, times);
+    const draws = (await asked()).filter((m) => m.size === 'part');
+    expect(draws.some((m) => m.lifted), `a part drawn as the fingers lift (× ${times})`).toBe(true);
+    for (const m of draws) expect(m.worker).toBe(readBy.get(m.page));
+    await expectSharp(page);
+    await page.waitForTimeout(300);
+  }
+});
+
 test('with two pages up, a pinch goes as close to the music as with one, and it is sharp', async ({ page }) => {
   await importAndOpen(page, 4);
   const cdp = await page.context().newCDPSession(page);

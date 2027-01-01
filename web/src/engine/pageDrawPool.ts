@@ -25,6 +25,10 @@ interface Job {
   req: number;
   /** The score file it needs (a draw), or null (an encode). */
   doc: string | null;
+  /** The page it draws. */
+  page?: number;
+  /** Whether the worker keeps that page ready afterwards, as it will be drawn again. */
+  keeps?: boolean;
   priority: DrawPriority;
   seq: number;
   message: () => { msg: ToDrawWorker; transfer: Transferable[] };
@@ -40,6 +44,8 @@ interface DrawWorker {
   opened: Map<string, Promise<number | null>>;
   openDone: Map<string, (n: number | null) => void>;
   job: Job | null;
+  /** The page it was last told to keep ready, being zoomed (see pageKey). */
+  kept: string | null;
 }
 
 const IDLE_STOP_MS = 60_000;
@@ -120,7 +126,7 @@ function workersFor(priority: DrawPriority): number {
 function spawn(): DrawWorker {
   const worker = new Worker(new URL('./pageDrawWorker.ts', import.meta.url), { type: 'module' });
   let ready!: (ok: boolean) => void;
-  const w: DrawWorker = { worker, ok: new Promise((r) => (ready = r)), opened: new Map(), openDone: new Map(), job: null };
+  const w: DrawWorker = { worker, ok: new Promise((r) => (ready = r)), opened: new Map(), openDone: new Map(), job: null, kept: null };
   worker.onmessage = (event: MessageEvent<FromDrawWorker>) => {
     const msg = event.data;
     if (!msg || typeof msg !== 'object' || !('t' in msg)) return;
@@ -203,6 +209,41 @@ function ensureDocIn(w: DrawWorker, doc: string): Promise<number | null> | null 
   return opened;
 }
 
+const pageKey = (doc: string, page: number) => `${page} ${doc}`;
+
+/**
+ * The free worker to give this to: the one that has the page ready; else one that has the score,
+ * leaving alone those that keep a page ready for a zoom, if there are others.
+ */
+function freeWorker(doc: string | null, page?: number): DrawWorker | undefined {
+  const key = doc !== null && page !== undefined ? pageKey(doc, page) : null;
+  const worth = (w: DrawWorker) =>
+    (key !== null && w.kept === key ? 4 : 0) + (doc !== null && w.opened.has(doc) ? 2 : 0) + (w.kept === null ? 1 : 0);
+  let best: DrawWorker | undefined;
+  for (const w of workers) if (!w.job && (!best || worth(w) > worth(best))) best = w;
+  return best;
+}
+
+/**
+ * These pages are about to be zoomed: each is read now, by a worker of its own, which then has it
+ * ready to be drawn at any size.
+ */
+export function prepareInWorkers(doc: string, pages: number[]): void {
+  if (!pageDrawingInWorkers() || !docBytes.has(doc)) return;
+  const keys = new Set(pages.map((p) => pageKey(doc, p)));
+  for (const w of workers) if (w.kept !== null && !keys.has(w.kept)) w.kept = null;
+  for (const page of pages) {
+    const key = pageKey(doc, page);
+    let w = workers.find((x) => x.kept === key) ?? freeWorker(doc, page);
+    // One that keeps another of these pages is not free for this one.
+    if (!w || (w.kept !== null && w.kept !== key)) w = workers.length < maxDrawWorkers() ? spawn() : undefined;
+    if (!w || !ensureDocIn(w, doc)) continue;
+    w.kept = key;
+    send(w, { t: 'prepare', doc, page });
+  }
+  pump();
+}
+
 function pump(): void {
   if (idleTimer !== null) {
     window.clearTimeout(idleTimer);
@@ -212,11 +253,7 @@ function pump(): void {
   queue.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
   while (queue.length) {
     const job = queue[0];
-    // A free worker that already has this score, else any free one, else a new one.
-    let w =
-      workers.find((x) => !x.job && (job.doc === null || x.opened.has(job.doc))) ??
-      workers.find((x) => !x.job) ??
-      (workers.length < workersFor(job.priority) ? spawn() : null);
+    let w = freeWorker(job.doc, job.page) ?? (workers.length < workersFor(job.priority) ? spawn() : null);
     if (!w) break;
     queue.shift();
     if (job.doc !== null && !ensureDocIn(w, job.doc)) {
@@ -225,6 +262,7 @@ function pump(): void {
       continue;
     }
     if (job.doc !== null) lastDoc = job.doc;
+    if (job.keeps) w.kept = pageKey(job.doc!, job.page!);
     w.job = job;
     job.worker = w;
     const { msg, transfer } = job.message();
@@ -314,6 +352,7 @@ export function closeInWorkers(doc: string): void {
   });
   for (const w of workers) {
     if (!w.opened.delete(doc)) continue;
+    w.kept = null;
     w.openDone.get(doc)?.(null);
     w.openDone.delete(doc);
     if (w.job?.doc === doc) send(w, { t: 'cancel', req: w.job.req });
@@ -341,6 +380,8 @@ export function drawInWorker(doc: string, page: number, size: DrawSize, priority
     job = {
       req,
       doc,
+      page,
+      keeps: size.kind === 'part',
       priority,
       seq: nextSeq++,
       message: () => ({ msg: { t: 'draw', req, doc, page, size }, transfer: [] }),

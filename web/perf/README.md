@@ -78,7 +78,9 @@ node perf/battery.mjs D:\path\to\score.pdf
 
 ## Zooming in
 
-`node perf/zoom.mjs <file.pdf>` zooms in with one and two pages up, moves the page about, and says how sharp the picture on the screen is (picture pixels for each pixel of the screen: 1 is sharp, less is stretched), how soon it is finished, the longest frame and the long tasks, and how many megapixels the reader's canvases hold. It needs the same build as `battery.mjs`. Settings: `APP`, `THROTTLE`, `ZOOMS` (`3.5,8`) and `PAGES` (`1,2`).
+`node perf/zoom.mjs <file.pdf> [more.pdf ...]` pinches in and out with two fingers, moves the page about, and says how soon after the fingers lift every page on the screen is sharp (`sharp ms`: a picture with exactly the screen's pixels is up; 0 is before they lifted, or nothing new to draw). `asked+drawn` lists the last round's drawings: the kind (`p`art or whole page for the `r`eader), when it was asked for, counted from the lift, and how long it took. It also gives the longest frame, the long tasks, and how many megapixels the reader's canvases hold.
+
+It serves the build itself, so no server is needed, and it reaches nothing else. To compare, keep a copy of the old `dist` and take turns: `$env:DIST = "D:\temp\old-dist"`. Settings: `DIST` (`dist`), `THROTTLE`, `PAGES` (`1,2`), `ZOOMS` (`2,5,2.5,1.5,1`, pinched to one after another), `ROUNDS` (`3`) and `START` (the page to zoom, `1`).
 
 ## Libraries of every size, scores of every kind
 

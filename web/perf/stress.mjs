@@ -54,7 +54,7 @@ async function withApp(run) {
       const draw = CanvasRenderingContext2D.prototype.drawImage;
       CanvasRenderingContext2D.prototype.drawImage = function (src, ...rest) {
         const host = this.canvas?.closest?.('[data-page]');
-        if (host && this.canvas.parentElement === host)
+        if (host && this.canvas.matches('[data-page] > div:first-child > canvas:first-child'))
           window.__draws.push({ page: host.dataset.page, t: performance.now(), src: src.width, dst: this.canvas.width, h: this.canvas.height });
         return draw.call(this, src, ...rest);
       };

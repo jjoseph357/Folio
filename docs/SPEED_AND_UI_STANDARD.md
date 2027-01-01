@@ -21,7 +21,7 @@ A frame is 16.7 ms on a 60 Hz screen and 8.3 ms on the iPad's 120 Hz screen. "Lo
 | Drag in the color picker of a highlight | the dots in the window, next frame; the library once the finger rests | no long task | – / 4 ms a frame, worst 25 (was about 100 a frame) |
 | Back to the library | the library, next frame | no long task | 8–16 ms / 41–80 ms |
 | First turn after opening a heavy score | the new page | ≤ 100 ms | 3–263 ms (still being improved) |
-| Zoom in, then move about | the pages follow the fingers; sharp once they rest | no long task; sharp ≤ 100 ms after moving | moving: longest frame 3–6 ms (33 once, in a scan), sharp again after 34–66 ms / 6–11 ms, 64–82 ms |
+| Zoom in or out, then move about | the pages follow the fingers; sharp as they lift | no long task; sharp ≤ 100 ms after lifting or moving | 600 dpi scan: 13–76 ms / 9–82 ms, the first zoom 102–109 / 138–148 (was 125–426 / 144–493); ordinary scan: 4–44 / 8–42 ms (was 115–219 / 116–238), the first 72–87 / 30–134; engraved: 28–58 / 30–89 ms (was 148–181 / 143–208); back to 100%: at once; after moving 3–39 / 7–56 ms (was 33–75 / 43–87) |
 | Typing in search, filters, sort | results, next frame | ≤ 50 ms | 100 scores: 5–35 ms; 1,500: 8–31 ms / 33–128 ms |
 | Tap a tag to filter by it, alone or with others | the scores that have them all, next frame | ≤ 50 ms | 9–21 ms / 48–75 ms (was 13–21 / 53–109) |
 | Opening a menu, window or panel | the window, next frame | ≤ 50 ms | Themes, the largest: 40 ms / 270–290 ms; Tags & Playlists with 40 tags: 17–19 ms / about 90 ms |
@@ -133,11 +133,15 @@ Folio is used on a music stand, at arm's length, often in poor light, by someone
 - Nothing may take a pixel from a page's box: a line between pages is laid over them, never a border.
 - The size drawn ahead must be the size shown, to the pixel, or every page is drawn twice: both come from `pageRoom` in `engine/enginePool.ts`.
 - Keep within the 12-megapixel canvas limit on iPad (`computeClampedPixelSize`). Above that, Safari shows a blank canvas.
-- After zooming in, draw the page again at the new size. A zoomed old bitmap may show only while the new one draws.
+- After zooming, in or out, draw the page again at the new size. A zoomed old bitmap may show only while the new one draws.
+- **Zooming waits for nothing it can do earlier.**
+  - The pages are read while the fingers still pinch (`prepareZoom`), and drawn in the same moment the fingers lift (`settleAt` in `ReaderView.tsx`). Only a wheel or trackpad, which never says it has ended, is given 80 ms.
+  - The worker that read a page keeps it read (commands and unpacked scans, 40 MB at most, for a minute) and gets every next drawing of it. Other work goes to other workers (`freeWorker` in `engine/pageDrawPool.ts`).
+  - A black-and-white scan is never unpacked whole for a part of it: `engine/largeScans.ts` writes out only the pixels seen, looked up 8 to 16 at a time. Enlarged, it must look exactly as PDF.js draws it: compare screenshots of old and new pixel by pixel when changing it.
 - **Zoomed in far, only what is on the screen is drawn** (`engine/pagePart.ts`). Past 10 megapixels for all pages up together, a page keeps its ordinary picture and ink, and the part on the screen, with a quarter of a screen around it, lies over them in the screen's own pixels (`SharpPart.tsx`, a second `InkLayers.tsx`, and the canvas under the pen). So notes and ink are sharp at any zoom, for no more memory. A new part starts from what is already drawn of it, never from blank, and never changes while the pen is down. While a pinch shrinks the page the part stays as it is, as the page is still laid out at its old size: all that comes into view would be hundreds of megapixels. Anything drawn on a page works in the page's own pixels, shifted to the part. `e2e/zoom.spec.ts` checks it.
 - **Memory has a limit.** An iPad closes a page that takes too much, and all of iPadOS may freeze first (it did: four scores held 1.7 GB of page pictures, and pinching out from 15× made 0.9 GB of canvases at once). `e2e/memory.spec.ts` counts it.
   - All open scores together keep at most 256 MB of page pictures (`PICTURE_BUDGET` in `engine/pdfRenderer.ts`; 512 MB where the browser says there is plenty). No more is drawn ahead than fits. A closed score keeps only the pages it opens on.
-  - No canvas over 16.8 megapixels (`CANVAS_PIXELS` in `engine/pagePart.ts`), wherever it is made: an iPad draws nothing on it and gives no error. PDF.js unpacks a scan whole on to one, so a page scanned at 1,200 dpi (154 megapixels) was white on every iPad and fine on a computer. `engine/largeScans.ts` averages such scans straight from memory, only the part shown, and black-and-white ones stored as masks too. `e2e/scans.spec.ts` checks it with canvases limited as on an iPad: use its `likeAnIPad` for anything that makes a canvas from a file.
+  - No canvas over 16.8 megapixels (`CANVAS_PIXELS` in `engine/pagePart.ts`), wherever it is made: an iPad draws nothing on it and gives no error. PDF.js unpacks a scan whole on to one, so a page scanned at 1,200 dpi (154 megapixels) was white on every iPad and fine on a computer. `engine/largeScans.ts` averages such scans straight from memory, only the part shown, and all black-and-white scans, those stored as masks too. `e2e/scans.spec.ts` checks it with canvases limited as on an iPad: use its `likeAnIPad` for anything that makes a canvas from a file.
   - A canvas gives its memory back as it leaves the page: use `hooks/useCanvas.ts`. Safari otherwise holds on to it for a while.
   - Nothing that paints (a canvas, a background, a shadow, a clip, a blend) is laid out larger than about a screen. Something that has to look larger is enlarged with a transform.
 - The pages can be enlarged until one is eight times its width when it has the screen to itself, however many are up (`maxZoomFor`). The further in, the finer the pen is followed and saved.
@@ -224,7 +228,7 @@ GitHub runs the same tests, and the Rust core's, on every push to `main`. If one
 
 - **Every feature has a test** that uses it as a person would: press, type, draw, then look at what is on screen *and* at what was saved, also after a restart. `npm run test:coverage` lists the code no browser test runs.
 - **Every fixed bug gets a test** that fails without the fix. Run it against the old code once to see it fail.
-- **Every time budget above that can be tested is tested**, in `e2e/speed.spec.ts`: turning pages, opening, going back, search, windows, scrolling, starting, and doing nothing at rest. A new budget gets a line there. Don't widen a limit to make a test pass: find out what became slow.
+- **Every time budget above that can be tested is tested**, in `e2e/speed.spec.ts`: turning pages, zooming, opening, going back, search, windows, scrolling, starting, and doing nothing at rest. A new budget gets a line there. Don't widen a limit to make a test pass: find out what became slow.
 - **A new test has to be able to fail.** Break the feature on purpose, see the test fail, and put it back.
 - A gap found while writing a test, and not fixed at once, is written as `test.fail` with the reason, and listed under Known gaps.
 - Tests reach no real service. The browser in them can't look up any address but this computer's. IMSLP's answers are made up, Dropbox is `services/sync/fakeClouds.ts`, and friends and sharing talk to the server's real code with its database in memory (`web/server/memoryServer.ts`).
@@ -241,6 +245,7 @@ GitHub runs the same tests, and the Rust core's, on every push to `main`. If one
 | Recordings: adding, playing, starting over, repeating and keeping that, small and large, minimizing, pedals, where the player goes | `e2e/recordings.spec.ts` (YouTube is `e2e/fakeYouTube.ts`) |
 | Metronome, practice notes, turning by sound, sound and camera off | `e2e/practice.spec.ts`, `listening`, `battery` |
 | Every window can be closed, and every control in it has a name | `e2e/windows.spec.ts` |
+| Which drawing worker gets what | `src/engine/pageDrawPool.test.ts` |
 | Time budgets | `e2e/speed.spec.ts` |
 
 Also check that the built app contains no local API address: `Select-String -Path dist/assets/index-*.js -Pattern '127.0.0.1:8787'` must find nothing.
@@ -286,6 +291,6 @@ Fix these when you are working nearby.
 - Turning pages by sound was tested with made-up piano music, quiet, noisy, faster, slower and uneven, into a stand-in microphone. A real iPad and a real instrument haven't been tried. When a page's ending comes earlier on the same page, Folio says it may turn early.
 - The memory limits were measured in Chrome, sized as a 13-inch iPad. Safari's own use on a real iPad hasn't been measured.
 - Pictures emptied while an iPad is off are only imitated in the tests (Chrome keeps its own). A real iPad left off for hours hasn't been tried.
-- After zooming in to 350% or more on one page, the notes take 0.2–0.3 s to get sharp (they show softer until then), 80 ms of it waiting for the fingers to rest. A move of more than a quarter of a screen in one go shows softer notes at the edge for a moment.
+- The first zoom into a page waits for the page to be read if the pinch is shorter than that takes: a 1,200 dpi scan (154 megapixels) is sharp 0.6–0.7 s after it, and 0.05–0.08 s after every zoom from then on. Color scans over 40 MB unpacked (600 dpi) aren't kept, so they are read again for each zoom. A move of more than a quarter of a screen in one go shows softer notes at the edge for a moment.
 - Scans too large for an iPad were tried in Chrome with canvases limited as on an iPad, not on one.
 - Apple Pencil, Safari and the feel on a real iPad can't be tested automatically. Check them by hand.

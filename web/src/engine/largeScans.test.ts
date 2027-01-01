@@ -50,6 +50,11 @@ describe('averaging a scan from memory', () => {
     }
   });
 
+  it('keeps colors as they are at full size, from anywhere in the scan', () => {
+    const rgb = { width: 3, height: 2, kind: 2, data: Uint8Array.from({ length: 18 }, (_, i) => i * 10) };
+    expect([...averagePixels(rgb, { x: 1, y: 1, width: 2, height: 1 }, 1)]).toEqual([120, 130, 140, 255, 150, 160, 170, 255]);
+  });
+
   it('paints a mask in its color, clear where the mask is', () => {
     const out = averagePixels(scanOf(['##..', '##.#']), { x: 0, y: 0, width: 4, height: 2 }, 2, [9, 8, 7]);
     expect([...out]).toEqual([9, 8, 7, 255, 9, 8, 7, 64]);

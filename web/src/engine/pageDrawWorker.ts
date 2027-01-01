@@ -23,6 +23,8 @@ export type ToDrawWorker =
   | { t: 'init'; options: Record<string, unknown>; workerSrc: string }
   | { t: 'open'; doc: string; bytes: Uint8Array }
   | { t: 'draw'; req: number; doc: string; page: number; size: DrawSize }
+  /** Reads a page that is about to be drawn, and keeps it ready. */
+  | { t: 'prepare'; doc: string; page: number }
   | { t: 'encode'; req: number; bitmap: ImageBitmap; type: string; quality: number }
   | { t: 'picture'; req: number; file: Blob; maxPixels: number }
   | { t: 'isEmpty'; req: number; doc: string; page: number }
@@ -140,11 +142,73 @@ async function init(options: Record<string, unknown>, workerSrc: string): Promis
 
 let ready: Promise<boolean> = Promise.resolve(false);
 
+type PdfPage = Awaited<ReturnType<PdfDoc['getPage']>>;
+
+/**
+ * The page being zoomed, kept as PDF.js read it: its drawing commands and unpacked scans. Every
+ * step of the zoom, and every part moved to, is then only painted, not read all over again.
+ */
+let kept: { doc: string; page: PdfPage; timer: number } | null = null;
+/** Let go of this long after it was last drawn. */
+const KEEP_MS = 60_000;
+/** The most its scans may take (a phone photo is 36 MB). Larger ones go as soon as they are drawn. */
+const KEEP_BYTES = 40_000_000;
+/** A larger one that was read for a zoom that never came. */
+const KEEP_LARGE_MS = 5_000;
+
+function scanBytes(page: PdfPage): number {
+  let bytes = 0;
+  for (const [, object] of page.objs as Iterable<[string, { data?: ArrayLike<number> & { byteLength?: number } } | null]>) {
+    bytes += object?.data?.byteLength ?? 0;
+  }
+  return bytes;
+}
+
+function letGo(): void {
+  if (!kept) return;
+  clearTimeout(kept.timer);
+  const { page } = kept;
+  kept = null;
+  page.cleanup();
+}
+
+/** Keeps this page from now on, in place of the one before. */
+function keep(doc: string, page: PdfPage, ms = KEEP_MS): void {
+  if (kept?.page !== page) letGo();
+  if (kept) clearTimeout(kept.timer);
+  kept = { doc, page, timer: scope.setTimeout(letGo, ms) };
+}
+
+/** A page is done with for now: what was read of it goes, unless it is the one kept. */
+function doneWith(doc: string, page: PdfPage): void {
+  if (kept?.page !== page) page.cleanup();
+  else if (scanBytes(page) > KEEP_BYTES) letGo();
+  else keep(doc, page);
+}
+
+async function prepare(docId: string, pageNumber: number): Promise<void> {
+  const doc = await docs.get(docId);
+  const page = await doc?.getPage(pageNumber);
+  if (!page || !docs.has(docId)) return;
+  keep(docId, page);
+  takeLargeScans(page, pdfjs!.OPS);
+  // PDF.js reads a page only to draw it: this draws nothing, and leaves it read.
+  const canvas = new OffscreenCanvas(1, 1);
+  await page.render({
+    canvas: canvas as unknown as HTMLCanvasElement,
+    canvasContext: canvas.getContext('2d') as unknown as CanvasRenderingContext2D,
+    viewport: page.getViewport({ scale: 0.001 }),
+    operationsFilter: () => false,
+  }).promise;
+  if (kept?.page === page && scanBytes(page) > KEEP_BYTES) keep(docId, page, KEEP_LARGE_MS);
+}
+
 async function draw(req: number, docId: string, pageNumber: number, size: DrawSize): Promise<void> {
   const doc = await docs.get(docId);
   if (!doc) throw new Error('Document not open');
   if (cancelled.has(req)) throw cancelError();
   const page = await doc.getPage(pageNumber);
+  if (size.kind === 'part') keep(docId, page);
   try {
     if (cancelled.has(req)) throw cancelError();
     const base = page.getViewport({ scale: 1 });
@@ -210,7 +274,7 @@ async function draw(req: number, docId: string, pageNumber: number, size: DrawSi
       [bitmap],
     );
   } finally {
-    page.cleanup();
+    doneWith(docId, page);
   }
 }
 
@@ -260,7 +324,7 @@ async function isPageEmpty(docId: string, pageNumber: number): Promise<boolean> 
     }).promise;
     return isOneColor(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
   } finally {
-    page.cleanup();
+    doneWith(docId, page);
   }
 }
 
@@ -320,6 +384,8 @@ scope.onmessage = (event: MessageEvent<ToDrawWorker>) => {
       live.add(msg.req);
       draw(msg.req, msg.doc, msg.page, msg.size).catch((err: unknown) => {
         const e = err as Error;
+        // What went wrong may be in what was read of the page: the next draw starts afresh.
+        if (e?.name !== 'RenderingCancelledException') letGo();
         post({
           t: 'failed',
           req: msg.req,
@@ -330,6 +396,10 @@ scope.onmessage = (event: MessageEvent<ToDrawWorker>) => {
         live.delete(msg.req);
         cancelled.delete(msg.req);
       });
+      return;
+    case 'prepare':
+      // Nothing waits for it. If the page can't be read, the draw tries again, and says so.
+      prepare(msg.doc, msg.page).catch(letGo);
       return;
     case 'encode':
       void encode(msg.req, msg.bitmap, msg.type, msg.quality);
@@ -350,6 +420,7 @@ scope.onmessage = (event: MessageEvent<ToDrawWorker>) => {
     case 'close': {
       const doc = docs.get(msg.doc);
       docs.delete(msg.doc);
+      if (kept?.doc === msg.doc) letGo();
       doc?.then((d) => d.destroy()).catch(() => undefined);
       return;
     }

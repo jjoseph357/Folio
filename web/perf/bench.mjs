@@ -162,7 +162,7 @@ try {
   await send('Page.addScriptToEvaluateOnNewDocument', {
     source: `(() => { window.__draws = []; const d = CanvasRenderingContext2D.prototype.drawImage;
       CanvasRenderingContext2D.prototype.drawImage = function (src, ...rest) { const c = this.canvas; const host = c && c.closest && c.closest('[data-page]');
-        if (host && c.parentElement === host) window.__draws.push({ page: host.dataset.page, t: performance.now(), src: src.width, dst: c.width, c });
+        if (host && c.matches('[data-page] > div:first-child > canvas:first-child')) window.__draws.push({ page: host.dataset.page, t: performance.now(), src: src.width, dst: c.width, c });
         return d.call(this, src, ...rest); }; })();`,
   });
   const pageErrors = [];
@@ -243,7 +243,7 @@ try {
 
   const HELPERS = `(() => {
     const sharpOn = (p, t0) => window.__draws.some((d) => d.t >= t0 && d.page === p.dataset.page && d.src >= d.dst * 0.9);
-    const pageState = (p) => { const img = p.querySelector('img'); const cv = [...p.querySelectorAll('canvas')].find((c) => c.parentElement === p);
+    const pageState = (p) => { const img = p.querySelector('img'); const cv = p.querySelector(':scope > div:first-child > canvas:first-child');
       const ds = window.__draws.filter((d) => d.c === cv && d.page === p.dataset.page);
       return { pic: !!(img?.complete && img.naturalWidth) || ds.length > 0, sharp: ds.some((d) => d.src >= d.dst * 0.9) }; };
     const shownPages = () => [...document.querySelectorAll('[data-page]')];

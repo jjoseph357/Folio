@@ -11,13 +11,16 @@
  * where a black-and-white one takes a single bit each: only those seen, only as finely as they
  * are shown, and in bands.
  *
+ * Ordinary black-and-white scans are drawn this way too, as it is several times as fast: PDF.js
+ * unpacks all of the scan again each time, for a part of a zoomed page as well. They look the same.
+ *
  * PDF.js offers no way in, so this steps in at three places: where it reads a decoded picture,
  * where a page's drawing commands arrive, and where a picture is put on the canvas.
  */
 import { CANVAS_PIXELS } from './pagePart';
 
-/** A mask this large is a scan: a smaller one is a drawing or a letter. */
-const SCAN_MASK_PIXELS = 1_000_000;
+/** A black-and-white picture or mask this large is a scan: a smaller one is a drawing or a letter. */
+const SCAN_PIXELS = 1_000_000;
 /** The most of a scan on a canvas at once, once it is averaged. */
 const BAND_PIXELS = 4_000_000;
 /** The most pixels each way made into one. */
@@ -52,15 +55,124 @@ class LargeScan {
   close() {}
 }
 
-let bitCounts: Uint8Array | null = null;
+/**
+ * For blocks of `by` × `by`: how many of them the bits looked up at once hold, and for all those
+ * bits, how many are set in each block (8 bits for each, the first block lowest).
+ */
+interface BlockCounts {
+  blocks: number;
+  counts: Uint32Array;
+}
+const blockCounts = new Map<number, BlockCounts>();
 
-/** How many bits are set in every number of 16 bits. */
-function countBits(): Uint8Array {
-  if (!bitCounts) {
-    bitCounts = new Uint8Array(65536);
-    for (let i = 1; i < 65536; i++) bitCounts[i] = bitCounts[i >> 1] + (i & 1);
+function countsFor(by: number): BlockCounts {
+  let known = blockCounts.get(by);
+  if (!known) {
+    // At most 16 bits at a time, and a block's count (by × by at most) fits in its 8 bits.
+    const blocks = by <= 4 ? 4 : by <= 8 ? 2 : 1;
+    const bits = blocks * by;
+    const counts = new Uint32Array(1 << bits);
+    for (let i = 1; i < counts.length; i++) {
+      const last = 31 - Math.clz32(i & -i);
+      counts[i] = counts[i & (i - 1)] + (1 << (8 * (blocks - 1 - Math.floor(last / by))));
+    }
+    known = { blocks, counts };
+    blockCounts.set(by, known);
   }
-  return bitCounts;
+  return known;
+}
+
+/** A pixel for each share of white (`of` + 1 of them, none to all), as canvas pixels in one number. */
+function pixelsByWhite(of: number, mask: boolean, [r, g, b]: readonly number[]): Uint32Array {
+  return Uint32Array.from({ length: of + 1 }, (_, n) => {
+    const white = Math.round((255 * n) / of);
+    return mask ? r | (g << 8) | (b << 16) | ((255 - white) << 24) : (white * 0x010101) | (255 << 24);
+  });
+}
+
+/** averagePixels for scans with a bit a pixel, which most sheet music is. */
+function averageBits(
+  { data, width, kind }: ScanPixels,
+  area: Area,
+  by: number,
+  color: readonly number[],
+  out: Uint32Array,
+  cols: number,
+  right: number,
+  bottom: number,
+): void {
+  const stride = (width + 7) >> 3;
+  const mask = kind === undefined;
+
+  if (by === 1) {
+    // Eight pixels for each byte, just written out.
+    const [black, white] = pixelsByWhite(1, mask, color);
+    const eight = new Uint32Array(256 * 8);
+    for (let i = 0; i < eight.length; i++) eight[i] = (i >> 3) & (128 >> (i & 7)) ? white : black;
+    for (let y = area.y, row = 0; y < bottom; y++, row++) {
+      const line = y * stride;
+      let o = row * cols;
+      let x = area.x;
+      for (; x < right && x & 7; x++) out[o++] = eight[data[line + (x >> 3)] * 8 + (x & 7)];
+      for (let at = line + (x >> 3); x + 8 <= right; x += 8, at++, o += 8) {
+        const e = data[at] * 8;
+        out[o] = eight[e];
+        out[o + 1] = eight[e + 1];
+        out[o + 2] = eight[e + 2];
+        out[o + 3] = eight[e + 3];
+        out[o + 4] = eight[e + 4];
+        out[o + 5] = eight[e + 5];
+        out[o + 6] = eight[e + 6];
+        out[o + 7] = eight[e + 7];
+      }
+      for (; x < right; x++) out[o++] = eight[data[line + (x >> 3)] * 8 + (x & 7)];
+    }
+    return;
+  }
+
+  const { blocks, counts } = countsFor(by);
+  const bits = blocks * by;
+  const all = counts.length - 1;
+  // Three bytes are read at once: the last ones of a line, and what is left over, one by one.
+  const groups = Math.max(0, Math.floor((Math.min(right, (stride - 2) * 8) - area.x) / bits));
+  const grouped = groups * blocks;
+  const inGroups = new Uint32Array(groups);
+  const inRest = new Uint16Array(cols - grouped);
+  let pixels = pixelsByWhite(by * by, mask, color);
+  for (let row = 0, top = area.y; top < bottom; row++, top += by) {
+    const end = Math.min(bottom, top + by);
+    if (end - top < by) pixels = pixelsByWhite(by * (end - top), mask, color);
+    inGroups.fill(0);
+    inRest.fill(0);
+    for (let y = top; y < end; y++) {
+      const line = y * stride;
+      for (let i = 0, x = area.x; i < groups; i++, x += bits) {
+        const at = line + (x >> 3);
+        inGroups[i] += counts[(((data[at] << 16) | (data[at + 1] << 8) | data[at + 2]) >> (24 - (x & 7) - bits)) & all];
+      }
+      for (let x = area.x + grouped * by; x < right; x++) {
+        if (data[line + (x >> 3)] & (128 >> (x & 7))) inRest[Math.floor((x - area.x) / by) - grouped]++;
+      }
+    }
+    let o = row * cols;
+    if (blocks === 1) {
+      for (let i = 0; i < groups; i++) out[o++] = pixels[inGroups[i]];
+    } else {
+      for (let i = 0; i < groups; i++) {
+        const n = inGroups[i];
+        out[o++] = pixels[n & 255];
+        out[o++] = pixels[(n >> 8) & 255];
+        if (blocks === 2) continue;
+        out[o++] = pixels[(n >> 16) & 255];
+        out[o++] = pixels[n >>> 24];
+      }
+    }
+    for (let i = 0; i < inRest.length; i++) {
+      // The last block may be cut off by the scan's edge.
+      const wide = Math.min(by, right - area.x - (grouped + i) * by);
+      out[o++] = (wide < by ? pixelsByWhite(wide * (end - top), mask, color) : pixels)[inRest[i]];
+    }
+  }
 }
 
 /**
@@ -85,37 +197,16 @@ export function averagePixels(
   const bottom = Math.min(scan.height, area.y + area.height, Math.floor(data.length / stride));
 
   if (bits) {
-    const counts = countBits();
-    const set = new Uint16Array(cols);
-    const fullCols = Math.floor((right - area.x) / by);
-    const mask = (1 << by) - 1;
-    for (let row = 0; row < rows; row++) {
-      const top = area.y + row * by;
-      const end = Math.min(bottom, top + by);
-      if (end <= top) break;
-      set.fill(0);
-      for (let y = top; y < end; y++) {
-        const start = y * stride;
-        for (let col = 0, x = area.x; col < cols; col++, x += by) {
-          const n = col < fullCols ? by : right - x;
-          const at = start + (x >> 3);
-          const three = (data[at] << 16) | (data[at + 1] << 8) | data[at + 2];
-          const shift = 24 - (x & 7) - n;
-          set[col] += counts[(three >> shift) & (n === by ? mask : (1 << n) - 1)];
-        }
-      }
-      for (let col = 0, o = row * cols * 4; col < cols; col++, o += 4) {
-        const of = (col < fullCols ? by : right - area.x - col * by) * (end - top);
-        const white = (255 * set[col]) / of;
-        if (kind === undefined) {
-          out[o] = color[0];
-          out[o + 1] = color[1];
-          out[o + 2] = color[2];
-          out[o + 3] = 255 - white;
-        } else {
-          out[o] = out[o + 1] = out[o + 2] = white;
-          out[o + 3] = 255;
-        }
+    averageBits(scan, area, by, color, new Uint32Array(out.buffer), cols, right, bottom);
+    return out;
+  }
+  if (by === 1) {
+    const whole = new Uint32Array(out.buffer);
+    for (let y = area.y; y < bottom; y++) {
+      let o = (y - area.y) * cols;
+      for (let x = area.x, i = y * stride + x * channels; x < right; x++, i += channels) {
+        const alpha = channels === 4 ? data[i + 3] : 255;
+        whole[o++] = data[i] | (data[i + 1] << 8) | (data[i + 2] << 16) | (alpha << 24);
       }
     }
     return out;
@@ -206,6 +297,9 @@ function drawScan(ctx: Context, drawImage: DrawImage, scan: ScanPixels, x: numbe
   const m = { a: t.a * sx, b: t.b * sx, c: t.c * sy, d: t.d * sy, e: t.a * x + t.c * y + t.e, f: t.b * x + t.d * y + t.f };
   const by = averageBy(m);
   const color = rgbOf(ctx.fillStyle);
+  // PDF.js shows the pixels of a scan enlarged beyond them as they are, with hard edges. (It can't
+  // say so of a mask, and the largest scans have always been smoothed.)
+  const smooth = scan.kind === undefined || scan.width * scan.height > CANVAS_PIXELS || ctx.imageSmoothingEnabled;
 
   const band = (part: Area): void => {
     const area = pixelsSeen(m, scan, part, by);
@@ -226,7 +320,7 @@ function drawScan(ctx: Context, drawImage: DrawImage, scan: ScanPixels, x: numbe
     ctx.rect(part.x, part.y, part.width, part.height);
     ctx.clip();
     ctx.setTransform(m.a, m.b, m.c, m.d, m.e, m.f);
-    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingEnabled = smooth;
     ctx.imageSmoothingQuality = 'high';
     drawImage(piece, 0, 0, area.width / by, area.height / by, area.x, area.y, area.width, area.height);
     ctx.restore();
@@ -280,8 +374,10 @@ function watchObjects(objs: Objects): Set<string> {
   objs.get = (id, callback) => {
     const found = get(id, callback) as (ScanPixels & { interpolate?: boolean }) | null;
     if (!found?.data || !(found.width > 0 && found.height > 0)) return found;
-    const large = found.kind === undefined ? masks.has(id) : found.width * found.height > CANVAS_PIXELS;
-    if (!large) return found;
+    const pixels = found.width * found.height;
+    const taken =
+      found.kind === undefined ? masks.has(id) : pixels > (found.kind === GRAY_1BPP ? SCAN_PIXELS : CANVAS_PIXELS);
+    if (!taken) return found;
     const { width, height, interpolate } = found;
     return { width, height, interpolate, bitmap: new LargeScan(found) };
   };
@@ -304,7 +400,7 @@ export function takeLargeScans(page: object, ops: PdfOps): void {
       if (fn === ops.setFillColorN) patterns = true;
       if (fn !== ops.paintImageMaskXObject || patterns) return;
       const [mask] = chunk.argsArray[i] as [{ data?: unknown; width: number; height: number }];
-      if (typeof mask?.data !== 'string' || mask.width * mask.height < SCAN_MASK_PIXELS) return;
+      if (typeof mask?.data !== 'string' || mask.width * mask.height < SCAN_PIXELS) return;
       (mask.data.startsWith('g_') ? sharedMasks : masks).add(mask.data);
       chunk.fnArray[i] = ops.paintImageXObject;
       chunk.argsArray[i] = [mask.data, mask.width, mask.height];

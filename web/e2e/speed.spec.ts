@@ -7,7 +7,7 @@
 // perf/bench.mjs stays the way to measure: it uses a real library, and shows trends.
 import { expect, test, type Page } from './base';
 import { addFirstRecording, fakeYouTube, recordings } from './fakeYouTube';
-import { bigLibrary, blockOutside, expectPages, importScores, openScore, setLayout } from './fixtures';
+import { bigLibrary, blockOutside, expectPages, importFileAndOpen, importScores, makeScanPdf, openScore, setLayout } from './fixtures';
 
 const SLACK = process.env.CI ? 3 : 1;
 /** Nothing may keep the page from answering for longer than this. */
@@ -156,6 +156,32 @@ test.describe('reading', () => {
     const before = () => page.evaluate(() => ((window as never as { wasPage?: string }).wasPage = document.querySelector<HTMLElement>('[data-page]')!.dataset.page));
     within(await timed(page, key('ArrowLeft'), turned, before), { shown: FRAME, frame: FRAME });
   });
+});
+
+test('zooming a page scanned at 600 dpi: sharp again in a blink, in and out', async ({ page }) => {
+  // A picture put on a page in its own pixels, neither stretched nor shrunk, is a sharp one.
+  await page.addInitScript(() => {
+    const w = window as unknown as { sharp: number };
+    w.sharp = 0;
+    const draw = CanvasRenderingContext2D.prototype.drawImage as (...args: unknown[]) => void;
+    CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, ...args: unknown[]) {
+      const [picture, , , width] = args as [unknown, number, number, number?];
+      if (picture instanceof ImageBitmap && this.canvas.closest('[data-page]') && this.getTransform().a === 1) {
+        if (width === undefined || width === picture.width) w.sharp++;
+      }
+      return draw.apply(this, args);
+    } as never;
+  });
+  await blockOutside(page);
+  await importFileAndOpen(page, makeScanPdf(1, 5_100));
+  await setLayout(page, 1);
+  await expectPages(page, [1]);
+  await page.waitForTimeout(1500);
+  const sharp = `window.sharp > window.was`;
+  const note = (k: string) => `window.was = window.sharp; ${key(k)}`;
+  // Each step in is to a size not drawn before, and the steps out are from parts of the page.
+  within(await timed(page, note('+'), sharp, undefined, 7), { shown: 70 });
+  within(await timed(page, note('-'), sharp, undefined, 3), { shown: 70 });
 });
 
 test('at rest nothing runs: no frames, no requests, hardly a timer', async ({ page }) => {
